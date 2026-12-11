@@ -51,6 +51,7 @@ Feature: The plan of each make target
       | bench-micro       | MAX_CONNECTIONS=200                     | --max-connections 200                        |
       | bench-micro       | STEP=validation                         | --step validation                            |
       | bench-micro       | SIZES=0,100                             | --sizes 0,100                                |
+      | bench-micro       | CPU=2                                   | --cpu 2                                      |
       | bench-latency     | OUTPUT=out.json                         | npm run qa:latency -- --output out.json      |
       | bench-latency     | BASELINE=base.json                      | --baseline base.json                         |
       | chaos             | EVENTS=400                              | CHAOS_EVENTS=400 npm run test:chaos          |
@@ -86,6 +87,7 @@ Feature: The plan of each make target
       | bench-micro   |                                | --max-connections  |
       | bench-micro   |                                | --step             |
       | bench-micro   |                                | --sizes            |
+      | bench-micro   |                                | --cpu              |
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
       | chaos         |                                | CHAOS_EVENTS       |

@@ -14,12 +14,22 @@ import { pauseWatcher } from './watcher.js';
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
   ?? `.agents/benchmarks/micro/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const ROUNDS = 40;
+// The CPU quota of the database container (make bench-micro CPU=...). The default is the
+// project limit. A larger quota removes the quota pauses from short rounds (RFC 0035, B1).
+const cpuQuota = value =>
+{
+  if (value === null) return databaseLimits.cpu;
+  if (!/^\d+(\.\d+)?$/.test(value.trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
+  return Number(value);
+};
+const CPU = cpuQuota(option('--cpu'));
+const limits = { ...databaseLimits, cpu: CPU };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
 // crash delay.
@@ -617,7 +627,7 @@ async function registrationStep()
   try
   {
     server = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-      .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+      .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
       .withDatabase('registration_base').withUsername('micro_admin').withPassword('qa-only')
       .withStartupTimeout(120000)
@@ -746,7 +756,7 @@ if (requested.every(name => name === 'registration'))
     const measured = await registrationStep();
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
       commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
-      database_limits: databaseLimits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
+      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
@@ -2537,7 +2547,7 @@ let container, client;
 try
 {
   container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
     .withDatabase('micro').withUsername('micro_admin').withPassword('qa-only')
     .withStartupTimeout(120000)
@@ -2740,7 +2750,9 @@ ${measure}$micro$;`);
     {
       for (let index = 0; index < paceDesigns.length; index++)
       {
-        const design = paceDesigns[(index + round) % paceDesigns.length];
+        // A CPU quota other than the default is the method of runs 4 and 5 of B1: the designs in
+        // a balanced order. The default keeps the cycle of runs 1 to 3 (RFC 0035).
+        const design = CPU === databaseLimits.cpu ? paceDesigns[(index + round) % paceDesigns.length] : balanced(paceDesigns, round)[index];
         const ddl = design === 'count_index' ? paceIndex : control;
         await client.query(ddl.create);
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
@@ -4301,7 +4313,7 @@ FROM
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
     commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
-    database_limits: databaseLimits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
+    database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
