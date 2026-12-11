@@ -325,6 +325,46 @@ control is from 0.98 to 1.02.
 Then the overall run (`make bench PROFILE=capacity`) of the chosen design against now.
 Judge on the isolated steps first (ADR A09).
 
+### Benchmark runs: limits, set before the run (2026-12-11)
+
+These limits replace the column "Limit" above. The developer asked on 2026-12-11 that a
+benchmark compare the designs, and that a limit only remove a design that is too slow.
+
+**Host.** sds-01 (Intel i7-11700KF, 16 threads), through the swarm adapter
+(`node .agents/qa/swarm.js micro <step> <name>`). The database has 0.5 CPU and 1 GiB. A run
+starts only when the 1-minute and the 5-minute load of sds-01 are below 1.0. The report
+records the host and the load. The microseconds are not compared with the runs of RFC 0057,
+which ran on another host.
+
+**Sizes.** 5 rounds of warm-up and 40 rounds, in a balanced order. A round of
+`watcher-setting` is 30000 idle rounds, of `setting-cache` 500000 reads, and of
+`setting-retry` 200000 conflicts, so that a round lasts many CPU quota periods of 100 ms.
+`setting-read` keeps 2000 appends and 50 batches of 100. `job-interval` has 8 rows of 20 s
+windows after one row of warm-up.
+
+**Validity.** A ratio step is valid when the median of its control over the reference is
+from 0.98 to 1.02; for `setting-read`, in each part. `job-interval` is valid when the share
+of its control, less the paused share of the same row, has a median from -0.10 % to +0.10 %
+of one core, and each window has the expected runs: `alter_job` 1 to 3, `fixed_skip` 19 to
+21, `paused` and `control` 0. A step gets at most 3 runs. The first valid run is the result.
+Each run gets a row in the results, also a run that is not valid.
+
+**Comparison.** Only designs in one run are compared. A design is better than another only
+when the difference of their medians over the reference is larger than the p25 to p75 of the
+control over the reference. Otherwise the two are equally fit, and the simpler design is
+chosen: the lookup before the cache. `guc` is a reference only (ADR C02).
+
+**Upper limits.** A design is removed when it is too slow against a real time of the same
+path:
+
+| Step              | A design is removed when                                                                                                                              |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `watcher-setting` | The read adds more than 50 % of the idle round of the constant in the same run (`setting_minus_constant_median_us` over `constant_median_us`)         |
+| `setting-read`    | Its median over the constant is above 1.50, in one part or both: the read adds more than 50 % of the append that it guards                            |
+| `setting-cache`   | It does not see the change in the next call, or one read takes more than 50 % of the median append of the constant in `setting-read` on the same host |
+| `setting-retry`   | The lookup adds more than 5 ms to a conflict, 50 % of the pause of 10 ms that follows it                                                              |
+| `job-interval`    | Its share, less the paused share, is above 1 % of one core, the limit of the jobs of the connection watcher (RFC 0057, run e)                         |
+
 ## Open questions for the developer
 
 1. Which candidates become settings? All, or only the job intervals, the pacer values and

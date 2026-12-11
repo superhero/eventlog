@@ -2,7 +2,7 @@ import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { loadavg } from 'node:os';
+import { cpus, hostname, loadavg } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
@@ -1642,8 +1642,11 @@ BEGIN
   IF design = 'time' AND cached IS NOT NULL AND cached <> '' AND NULLIF(checked, '')::TIMESTAMPTZ > pg_catalog.clock_timestamp() - INTERVAL '1 second' THEN
     RETURN cached::INTEGER;
   END IF;
-  PERFORM
-    pg_catalog.set_config('qa_micro.cache_checked', pg_catalog.clock_timestamp()::TEXT, FALSE);
+  -- Only the design time reads the time of its last check, so only it writes it.
+  IF design = 'time' THEN
+    PERFORM
+      pg_catalog.set_config('qa_micro.cache_checked', pg_catalog.clock_timestamp()::TEXT, FALSE);
+  END IF;
   RETURN qa_micro_setting_limit ('cache');
 END;
 $micro$;
@@ -3647,8 +3650,8 @@ $seed$;`);
   // The read of a setting at the start of a run (RFC 0058, "Benchmark plan"): an idle round of
   // the connection watcher that reads its interval from system_settings, against the interval
   // as a constant, with a control, in a balanced order. The job is paused, so its runs do not
-  // hold the lock. Limits set before the run: the run is valid when the control is from 0.98 to
-  // 1.02. The read stays when it adds at most 10 microseconds to a round.
+  // hold the lock. The limits are in RFC 0058, "Benchmark runs: limits, set before the run".
+  // A round is 30000 idle rounds, so it lasts many CPU quota periods.
   const watcherSetting = {};
   if (selected.has('watcher-setting'))
   {
@@ -3661,13 +3664,18 @@ $seed$;`);
     {
       for (const name of balanced(designs, round))
       {
-        const { microseconds } = (await client.query(`CALL qa_micro_watcher_${name === 'setting' ? 'setting' : 'constant'} (5000, NULL);`)).rows[0];
+        const { microseconds } = (await client.query(`CALL qa_micro_watcher_${name === 'setting' ? 'setting' : 'constant'} (30000, NULL);`)).rows[0];
         if (round >= 5) rounds.watcher_setting[name].push(microseconds);
       }
     }
     for (const form of Object.keys(forms)) await client.query(`DROP PROCEDURE qa_micro_watcher_${form};`);
     await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
     watcherSetting.watcher_setting = summaries(rounds.watcher_setting);
+    // The time that the read adds to a round, round by round, against the round of the constant.
+    const added = rounds.watcher_setting.setting.map((value, round) => value - rounds.watcher_setting.constant[round]);
+    const noise = rounds.watcher_setting.control.map((value, round) => value - rounds.watcher_setting.constant[round]);
+    Object.assign(watcherSetting.watcher_setting, { setting_minus_constant_median_us: at(added, 0.5), setting_minus_constant_p25_us: at(added, 0.25),
+      setting_minus_constant_p75_us: at(added, 0.75), control_minus_constant_p25_us: at(noise, 0.25), control_minus_constant_p75_us: at(noise, 0.75) });
   }
   // The settings on the paths of the system (RFC 0058, "Benchmark plan"). The steps read the
   // stand-in keys qa_micro.body_limit and qa_micro.retry_pause_ms, which this block inserts
@@ -3680,10 +3688,8 @@ $seed$;`);
     await client.query("SET qa_micro.body_limit = '1048576';");
   }
   // A setting on the hot path (RFC 0058, "setting-read"): one append and a batch of 100, with
-  // the body limit read in four ways, with a control, in a balanced order. Limits set before
-  // the run: the run is valid when the control is from 0.98 to 1.02. A design that reads the
-  // setting stays a candidate when its median over the constant is at most 1.02, for one append
-  // and for a batch.
+  // the body limit read in four ways, with a control, in a balanced order. The limits are in RFC
+  // 0058, "Benchmark runs: limits, set before the run".
   const settingRead = {};
   if (selected.has('setting-read'))
   {
@@ -3707,9 +3713,9 @@ $seed$;`);
     await client.query("DROP PROCEDURE qa_micro_setting_read;");
   }
   // The caches of a session (RFC 0058, "setting-cache"): the read alone, with a control, in a
-  // balanced order. The time of a read is recorded, with no limit. Then another session changes
-  // the value, and each design reads once more. The limit, set before the run: a design is a
-  // candidate only when it sees the change in that next call.
+  // balanced order, 500000 reads in a round. Then another session changes the value, and each
+  // design reads once more. A design is a candidate only when it sees the change in that next
+  // call. The limits are in RFC 0058, "Benchmark runs: limits, set before the run".
   const settingCache = {};
   if (selected.has('setting-cache'))
   {
@@ -3721,7 +3727,7 @@ $seed$;`);
     {
       for (const name of balanced(designs, round))
       {
-        const { microseconds } = (await client.query("CALL qa_micro_setting_cache ($1, 50000, NULL);", [name === 'control' ? 'version' : name])).rows[0];
+        const { microseconds } = (await client.query("CALL qa_micro_setting_cache ($1, 500000, NULL);", [name === 'control' ? 'version' : name])).rows[0];
         if (round >= 5) rounds.setting_cache[name].push(microseconds);
       }
     }
@@ -3751,8 +3757,9 @@ $seed$;`);
     await client.query("DROP FUNCTION qa_micro_setting_cached;");
   }
   // The pause of the write retry (RFC 0058, "setting-retry"): the conflict handler with the pause
-  // as a constant against a lookup, with a control, in a balanced order. The time is recorded,
-  // with no limit: only a conflict pays the read, and the pause after it is 10 ms or more.
+  // as a constant against a lookup, with a control, in a balanced order, 200000 conflicts in a
+  // round. Only a conflict pays the read, and the pause after it is 10 ms or more. The limits are
+  // in RFC 0058, "Benchmark runs: limits, set before the run".
   const settingRetry = {};
   if (selected.has('setting-retry'))
   {
@@ -3763,7 +3770,7 @@ $seed$;`);
     {
       for (const name of balanced(designs, round))
       {
-        const { microseconds } = (await client.query("CALL qa_micro_setting_retry ($1, 20000, NULL);", [name])).rows[0];
+        const { microseconds } = (await client.query("CALL qa_micro_setting_retry ($1, 200000, NULL);", [name])).rows[0];
         if (round >= 5) rounds.setting_retry[name].push(microseconds);
       }
     }
@@ -3780,8 +3787,11 @@ $seed$;`);
   // The interval of a pg_cron job (RFC 0058, "job-interval"): the CPU share of the database
   // container in windows of 20 seconds, as run d of RFC 0057 measured the watcher. The states
   // are: the job paused; the job at 10 seconds, as cron.alter_job sets it; and a fixed job at 1
-  // second that skips each run until 10 seconds have passed. The other jobs are paused. The
-  // share is recorded, with no limit: a skipped run still starts a pg_cron process.
+  // second that skips each run until 10 seconds have passed. The other jobs are paused. The state
+  // control is the job paused again. A balanced order of 4 states gives rows of 4; 8 rows count,
+  // after one row of warm-up. The share of a state is its CPU less that of the paused window of
+  // the same row, in one core. The limits are in RFC 0058, "Benchmark runs: limits, set before
+  // the run".
   const jobInterval = {};
   if (selected.has('job-interval'))
   {
@@ -3792,14 +3802,14 @@ $seed$;`);
     await client.query(intervalProcedures);
     const { jobid } = (await client.query("SELECT\n  cron.schedule ('qa micro interval', '10 seconds', 'CALL qa_micro_interval_run ()') AS jobid;")).rows[0];
     const windowSeconds = 20;
-    const states = ['paused', 'alter_job', 'fixed_skip'];
+    const states = ['paused', 'control', 'alter_job', 'fixed_skip'];
     const shares = Object.fromEntries(states.map(state => [state, []]));
     const counts = Object.fromEntries(states.map(state => [state, []]));
-    for (let repetition = 0; repetition < 6 + 1; repetition++)
+    for (let repetition = 0; repetition < 8 + 1; repetition++)
     {
       for (const state of balanced(states, repetition))
       {
-        if (state === 'paused') await setJob(jobid, { active: false });
+        if (state === 'paused' || state === 'control') await setJob(jobid, { active: false });
         else if (state === 'alter_job') await setJob(jobid, { schedule: '10 seconds', command: 'CALL qa_micro_interval_run ()', active: true });
         else await setJob(jobid, { schedule: '1 seconds', command: 'CALL qa_micro_interval_skip ()', active: true });
         // The new schedule takes effect within a few seconds; then the window starts.
@@ -3811,6 +3821,7 @@ $seed$;`);
         const usage = await containerCpu(container) - startCpu;
         const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
         const { runs } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\nWHERE\n  d.jobid = $1\n  AND d.start_time >= $2;", [jobid, opened])).rows[0];
+        console.log(`job-interval row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${runs} runs`);
         // The first repetition is a warm-up.
         if (repetition >= 1)
         {
@@ -3823,9 +3834,14 @@ $seed$;`);
     await client.query("DROP PROCEDURE qa_micro_interval_skip;\n\nDROP PROCEDURE qa_micro_interval_run;\n\nDROP TABLE qa_micro_interval_last;");
     for (const id of others) await setJob(id, { active: true });
     await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
-    jobInterval.job_interval = Object.fromEntries(states.map(state => [state, {
-      share_median: at(shares[state], 0.5), share_p25: at(shares[state], 0.25), share_p75: at(shares[state], 0.75),
-      runs_median: at(counts[state], 0.5), window_seconds: windowSeconds }]));
+    rounds.job_interval = { ...shares, runs: counts };
+    jobInterval.job_interval = { paused_share_median: at(shares.paused, 0.5), window_seconds: windowSeconds };
+    for (const state of states.filter(name => name !== 'paused'))
+    {
+      const net = shares[state].map((share, index) => share - shares.paused[index]);
+      Object.assign(jobInterval.job_interval, { [`${state}_share_median`]: at(net, 0.5), [`${state}_share_p25`]: at(net, 0.25),
+        [`${state}_share_p75`]: at(net, 0.75), [`${state}_runs_min`]: Math.min(...counts[state]), [`${state}_runs_max`]: Math.max(...counts[state]) });
+    }
   }
   // The connection watcher as a loop against the job of one run for each round (RFC 0057, run
   // e), with the limits of RFC 0057, "Benchmark plan", set before the run.
@@ -4289,6 +4305,7 @@ FROM
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
     commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
+    host: { name: hostname(), cpu_model: cpus()[0]?.model, cpus: cpus().length },
     database_limits: databaseLimits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
@@ -4300,7 +4317,7 @@ FROM
     ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-  const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
+  const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
   console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
   console.log(`Report: ${output}`);
 }
