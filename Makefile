@@ -170,7 +170,7 @@ bench-compare: node_modules/.package-lock.json
 	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all)
 
 bench-micro: qa-build
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS))
 
 bench-latency: qa-build
 	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE))
@@ -470,7 +470,7 @@ PERFORMANCE
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -559,6 +559,12 @@ PERFORMANCE
                        the checkpoint of option E2: a queue item with an
                        appended and with a projected checkpoint, against no
                        checkpoint and one confirmation (RFC 0057, question 5)
+        due-drain      the drain of a due backlog after downtime: the step
+                       alone, with the pacer paused, for D due rows and k
+                       free consumers (RFC 0035); only with STEP
+        due-drain-pacer
+                       the same drain by the pacer job, with a consumer
+                       session (RFC 0035); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 6 hours. Estimates for
       each step alone: validation about 1 minute, closed-check about 1,
@@ -569,7 +575,8 @@ PERFORMANCE
       about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
       about 2, watcher-loop about 105, watcher-setting about 2, setting-read
       about 2, setting-cache about 1, job-interval about 8, setting-retry
-      about 1, attempt-checkpoint about 15 (not measured yet), and dead-letter-sort about 90.
+      about 1, attempt-checkpoint about 15 (not measured yet), dead-letter-sort about 90,
+      due-drain about 120 to 210, and due-drain-pacer about 90.
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
@@ -579,6 +586,9 @@ PERFORMANCE
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).
+      CELLS gives the cells of the due-drain steps as <D>x<k> (D due rows from 1 to
+      1,000,000, k consumers from 1 to 200), each once; without it, the
+      cells of RFC 0035 run.
       When: to compare designs of one step. Run one step alone, when no other
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and

@@ -1,0 +1,456 @@
+import pg from 'pg';
+import { loadavg } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// The drain of a due backlog after downtime (RFC 0035, "Drain of a due backlog"). Part A
+// (`due-drain`) pauses the pacer and calls the step of one group in a loop, with stand-in
+// consumers that confirm and finish each assignment, so it measures the step alone. Part B
+// (`due-drain-pacer`) lets the real pacer job drain the backlog, while a second session
+// consumes. Each repeat has a new group with a finalized history, work that is not due yet and
+// D due rows whose time has passed, in a due order that differs from the event order.
+
+// The cells of part A: D due rows, k free consumers, the repeats, the cap in minutes, and the
+// steps of a cell that only times single steps.
+const partACells = [
+  ...[1, 10, 100].map(consumers => ({ size: 1000, consumers, repeats: 5, cap: 30 })),
+  ...[1, 10, 100, 200].map(consumers => ({ size: 10000, consumers, repeats: 3, cap: 30 })),
+  ...[10, 100, 200].map(consumers => ({ size: 100000, consumers, repeats: 3, cap: 30 })),
+  { size: 100000, consumers: 1, repeats: 1, cap: 120 },
+  ...[1, 100].map(consumers => ({ size: 1000000, consumers, repeats: 1, cap: null, steps: 10 })),
+];
+const partBCells = [
+  ...[[1000, 1], [10000, 10], [10000, 100]].map(([size, consumers]) => ({ size, consumers, repeats: 3, cap: 60 })),
+  ...[[10000, 1], [100000, 10], [100000, 100]].map(([size, consumers]) => ({ size, consumers, repeats: 1, cap: 60 })),
+];
+const historyRows = 100000;
+const laterRows = 10000;
+// The upper limit: a step holds the group lock, and a writer of the group waits for it. The
+// writers of the benchmarks give up after a lock_timeout of 750 ms (SOP 0006).
+const lockHoldLimitMs = 750;
+const noiseRepeats = 5;
+const driftRepeats = 3;
+const chunkSeconds = 50;
+
+// The cells of `--cells` (make bench-micro CELLS=...): `<D>x<k>`, separated by commas. Each
+// runs once in each selected part. D is from 1 to 1,000,000 and k from 1 to 200. A cell of
+// 1,000,000 rows times 10 steps only, in part A.
+export function dueCells(value)
+{
+  if (value === null) return null;
+  const cells = value.split(',').map(part => part.trim()).map(part =>
+  {
+    const match = /^(\d+)x(\d+)$/u.exec(part);
+    if (!match) throw new Error(`--cells: "${part}" is not <D>x<k>; give cells such as 1000x1,10000x10`);
+    const [size, consumers] = [Number(match[1]), Number(match[2])];
+    if (size < 1 || size > 1000000) throw new Error(`--cells: ${size} due rows is not from 1 to 1,000,000`);
+    if (consumers < 1 || consumers > 200) throw new Error(`--cells: ${consumers} consumers is not from 1 to 200`);
+    return { size, consumers, repeats: 1, cap: size >= 1000000 ? null : 30, ...size >= 1000000 && { steps: 10 } };
+  });
+  if (!cells.length) throw new Error('--cells: give at least one cell, such as 1000x1');
+  return cells;
+}
+
+// The read of a batch of the step, as in consumer_queues_assign_waiting (lineage 0057). The
+// copy must stay the same as the lineage, so the plan in the report is the timed one.
+const dueBatchSource = `SELECT
+                ready.event_id
+              FROM
+              (
+                SELECT
+                  q.event_id
+                FROM
+                  consumer_queues AS q
+                WHERE
+                  q.consumer_group_name = group_name
+                  AND q.consumer_id IS NULL
+                  AND q.consumer_due_queued_event IS NOT NULL
+                  AND q.consumer_due_queued_event <= clock
+                  AND q.consumer_expired_queued_event IS NULL
+                  AND (q.consumer_deadline_queued_event IS NULL
+                    OR q.consumer_deadline_queued_event > clock)
+                  AND q.event_id > due_after OFFSET 0
+              ) AS ready
+              ORDER BY
+                ready.event_id
+              LIMIT due_batch_size`;
+const squeeze = text => text.replace(/\s+/gu, ' ').trim();
+const dueBatchStatement = squeeze(dueBatchSource).replace(/\bgroup_name\b/gu, '$1').replace(/\bclock\b/gu, '$2')
+  .replace(/\bdue_after\b/gu, '$3').replace(/\bdue_batch_size\b/gu, '100');
+
+// Part A: steps of one group, each in its own transaction, then the stand-in consumers confirm
+// and finish each assignment. It stops after run_for seconds, after max_steps steps, when no
+// row is left, or when a step assigns nothing.
+const drainProcedure = `CREATE PROCEDURE qa_micro_due_drain (group_name TEXT, run_for DOUBLE PRECISION, max_steps INTEGER, INOUT remaining BIGINT, INOUT step_us DOUBLE PRECISION[] DEFAULT NULL, INOUT assigned INTEGER[] DEFAULT NULL, INOUT consumer_us DOUBLE PRECISION DEFAULT NULL, INOUT stalled BOOLEAN DEFAULT NULL)
+LANGUAGE plpgsql
+AS $micro$
+DECLARE
+  ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => run_for);
+  started TIMESTAMPTZ;
+  stepped TIMESTAMPTZ;
+  item RECORD;
+  chosen INTEGER;
+  confirmed UUID;
+  appended UUID;
+BEGIN
+  step_us := '{}';
+  assigned := '{}';
+  consumer_us := 0;
+  stalled := FALSE;
+  WHILE remaining > 0 AND pg_catalog.clock_timestamp() < ending AND (max_steps IS NULL OR pg_catalog.cardinality(step_us) < max_steps) LOOP
+    started := pg_catalog.clock_timestamp();
+    CALL consumer_queues_step (group_name, pg_catalog.clock_timestamp());
+    COMMIT;
+    stepped := pg_catalog.clock_timestamp();
+    chosen := 0;
+    FOR item IN
+      SELECT
+        q.event_id,
+        q.consumer_id
+      FROM
+        consumer_queues AS q
+      WHERE
+        q.consumer_group_name = group_name
+        AND q.consumer_id IS NOT NULL
+        AND q.consumer_confirmed_queued_event IS NULL
+        AND q.consumer_dead_lettered_queued_event IS NULL
+      ORDER BY
+        q.event_id
+    LOOP
+      confirmed := NULL;
+      CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
+      appended := NULL;
+      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', item.consumer_id, 'event_id', item.event_id), appended, item.consumer_id);
+      chosen := chosen + 1;
+    END LOOP;
+    COMMIT;
+    step_us := step_us || (EXTRACT(EPOCH FROM stepped - started) * 1000000)::DOUBLE PRECISION;
+    assigned := assigned || chosen;
+    consumer_us := consumer_us + (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - stepped) * 1000000)::DOUBLE PRECISION;
+    remaining := remaining - chosen;
+    IF chosen = 0 THEN
+      stalled := TRUE;
+      EXIT;
+    END IF;
+  END LOOP;
+END;
+$micro$;`;
+
+// Part B: the consumer session. It confirms and finishes each assignment of the group, and
+// waits 10 ms when it finds none, until it has consumed the target or run_for ends.
+const consumeProcedure = `CREATE PROCEDURE qa_micro_due_consume (group_name TEXT, run_for DOUBLE PRECISION, target BIGINT, INOUT consumed BIGINT)
+LANGUAGE plpgsql
+AS $micro$
+DECLARE
+  ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => run_for);
+  item RECORD;
+  chosen INTEGER;
+  confirmed UUID;
+  appended UUID;
+BEGIN
+  WHILE consumed < target AND pg_catalog.clock_timestamp() < ending LOOP
+    chosen := 0;
+    FOR item IN
+      SELECT
+        q.event_id,
+        q.consumer_id
+      FROM
+        consumer_queues AS q
+      WHERE
+        q.consumer_group_name = group_name
+        AND q.consumer_id IS NOT NULL
+        AND q.consumer_confirmed_queued_event IS NULL
+        AND q.consumer_dead_lettered_queued_event IS NULL
+      ORDER BY
+        q.event_id
+    LOOP
+      confirmed := NULL;
+      CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
+      appended := NULL;
+      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', item.consumer_id, 'event_id', item.event_id), appended, item.consumer_id);
+      chosen := chosen + 1;
+    END LOOP;
+    COMMIT;
+    consumed := consumed + chosen;
+    IF chosen = 0 THEN
+      PERFORM
+        pg_catalog.pg_sleep(0.01);
+      COMMIT;
+    END IF;
+  END LOOP;
+END;
+$micro$;`;
+
+const at = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))] : null;
+const spread = values => values.length ? (Math.max(...values) - Math.min(...values)) / at(values, 0.5) : null;
+
+export async function dueDrain({ client, container, partA, partB, cells, planSummary })
+{
+  const report = {};
+  await client.query("SET statement_timeout = 0;");
+  await client.query(drainProcedure);
+  await client.query(consumeProcedure);
+  const definition = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('consumer_queues_assign_waiting(TEXT[], UUID, TIMESTAMPTZ)'::REGPROCEDURE) AS definition;")).rows[0].definition;
+  if (!squeeze(definition).includes(squeeze(dueBatchSource))) throw new Error('due-drain: the batch read of consumer_queues_assign_waiting changed; update dueBatchSource');
+  // Many stand-in consumers share the few server processes that stay open, as in the watcher
+  // steps, so the uniqueness of the process and its start time is dropped.
+  const constraint = (await client.query("SELECT\n  c.conname\nFROM\n  pg_catalog.pg_constraint AS c\nWHERE\n  c.conrelid = 'connections'::REGCLASS\n  AND c.contype = 'u';")).rows[0]?.conname;
+  if (constraint) await client.query(`ALTER TABLE connections
+  DROP CONSTRAINT ${constraint};`);
+  const facts = { history_rows: historyRows, later_rows: laterRows, lock_hold_limit_ms: lockHoldLimitMs, seeds: [] };
+  let ordinal = 0;
+  const seed = async (prefix, size, consumers, base) =>
+  {
+    const group = `qa-drain-${prefix}-${size}x${consumers}-${++ordinal}`;
+    const started = Date.now();
+    await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [group]);
+    await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [group]);
+    await client.query("WITH live AS\n(\n  SELECT\n    l.pid,\n    l.backend_start,\n    pg_catalog.row_number() OVER (ORDER BY l.pid) AS ordinal,\n    pg_catalog.count(*) OVER () AS live\n  FROM\n    pg_catalog.pg_stat_activity AS l\n  WHERE\n    l.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')\n),\nadded AS\n(\n  SELECT\n    pg_catalog.uuidv7 () AS consumer_id,\n    n\n  FROM\n    pg_catalog.generate_series(1, $2::INTEGER) AS n\n),\nconnected AS\n(\n  INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\n  SELECT\n    a.consumer_id,\n    l.pid,\n    l.backend_start,\n    SESSION_USER\n  FROM\n    added AS a\n    JOIN live AS l ON l.ordinal = a.n % l.live + 1\n  RETURNING\n    connection_id\n)\n  INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, pg_session_user)\n  SELECT\n    $1,\n    c.connection_id,\n    pg_catalog.now(),\n    SESSION_USER\n  FROM\n    connected AS c;", [group, consumers]);
+    // One row through the entry point, due later. The seed must give its rows the same columns.
+    await client.query("CALL log_insert_and_queue_due ($1, 'check', 'created', '1.0', '{}'::JSONB, pg_catalog.now() + INTERVAL '1 day', NULL, NULL);", [group]);
+    await client.query("BEGIN;");
+    await client.query("SET LOCAL session_replication_role = REPLICA;");
+    // The finalized history, spread over the consumers.
+    await client.query("WITH ids AS\n(\n  SELECT\n    pg_catalog.array_agg(c.consumer_id ORDER BY c.consumer_id) AS ids\n  FROM\n    consumers AS c\n  WHERE\n    c.consumer_group_name = $1\n),\nseeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    'h' || n,\n    'created',\n    '1.0',\n    jsonb_build_object('token', n)\n  FROM\n    generate_series(1, $2::INTEGER) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event)\n  SELECT\n    $1,\n    s.event_id,\n    $1,\n    i.ids[substring(s.root FROM 2)::INTEGER % pg_catalog.cardinality(i.ids) + 1],\n  pg_catalog.now() - INTERVAL '2 days',\n  pg_catalog.now() - INTERVAL '2 days',\n  pg_catalog.now() - INTERVAL '1 day'\nFROM\n  seeded AS s\n  CROSS JOIN ids AS i;", [group, historyRows]);
+    // Work that is not due yet: one row less, for the row of the entry point.
+    await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    'w' || n,\n    'created',\n    '1.0',\n    jsonb_build_object('token', n)\n  FROM\n    generate_series(1, $2::INTEGER - 1) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event)\n  SELECT\n    $1,\n    s.event_id,\n    $1,\n    pg_catalog.now() + INTERVAL '1 day' + substring(s.root FROM 2)::INTEGER * INTERVAL '1 millisecond'\nFROM\n  seeded AS s;", [group, laterRows]);
+    // The due rows. A prime step spreads their due times over D microseconds before the base,
+    // in an order that differs from the event order.
+    await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    'd' || n,\n    'created',\n    '1.0',\n    jsonb_build_object('token', n)\n  FROM\n    generate_series(1, $2::INTEGER) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event)\n  SELECT\n    $1,\n    s.event_id,\n    $1,\n    $3::TIMESTAMPTZ - (substring(s.root FROM 2)::BIGINT * 7919 % $2::INTEGER) * INTERVAL '1 microsecond'\n  FROM\n    seeded AS s;", [group, size, base]);
+    await client.query("COMMIT;");
+    const committed = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS committed;")).rows[0].committed;
+    await client.query("VACUUM (ANALYZE) consumer_queues,\nlog;");
+    // The row of the entry point and a seeded row have NULL in the same columns.
+    const { rows: patterns } = await client.query("SELECT\n  q.event_id = e.event_id AS published,\n  (\n    SELECT\n      pg_catalog.array_agg(c.key ORDER BY c.key)\n    FROM\n      pg_catalog.jsonb_each(pg_catalog.to_jsonb (q)) AS c\n    WHERE\n      c.value = 'null'::JSONB\n  ) AS nulls\n  FROM\n    consumer_queues AS q\n    JOIN log AS e ON e.aggregate = $1\n      AND e.root = 'check'\n  WHERE\n    q.consumer_group_name = $1\n    AND\n    (\n      q.event_id = e.event_id\n      OR q.event_id =\n      (\n        SELECT\n          w.event_id\n        FROM\n          log AS w\n        WHERE\n          w.aggregate = $1\n          AND w.root = 'w1'\n      )\n    );", [group]);
+    if (patterns.length !== 2 || JSON.stringify(patterns[0].nulls) !== JSON.stringify(patterns[1].nulls)) throw new Error(`due-drain: a seeded row differs from a row of log_insert_and_queue_due: ${JSON.stringify(patterns)}`);
+    facts.seeds.push({ group, size, consumers, seconds: (Date.now() - started) / 1000 });
+    return { group, committed };
+  };
+  const dueReads = async () =>
+  {
+    await client.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
+    await client.query("SELECT\n  pg_catalog.pg_stat_clear_snapshot();");
+    return Number((await client.query("SELECT\n  i.idx_tup_read\nFROM\n  pg_catalog.pg_stat_user_indexes AS i\nWHERE\n  i.indexrelname = 'consumer_queues_due';")).rows[0].idx_tup_read);
+  };
+  const plans = async (group, base) =>
+  {
+    await client.query(`PREPARE qa_due_batch (TEXT, TIMESTAMPTZ, UUID) AS ${dueBatchStatement};`);
+    const execute = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qa_due_batch (${client.escapeLiteral(group)}, ${client.escapeLiteral(base)}, '00000000-0000-0000-0000-000000000000');`;
+    const result = {};
+    for (const mode of ['force_custom_plan', 'force_generic_plan'])
+    {
+      await client.query(`SET plan_cache_mode = ${mode};`);
+      const plan = planSummary((await client.query(execute)).rows[0]['QUERY PLAN'][0]);
+      result[mode === 'force_custom_plan' ? 'custom' : 'generic'] = { ...plan, valid: plan.indexes.includes('consumer_queues_due') && plan.rows_removed === 0 };
+    }
+    await client.query("RESET plan_cache_mode;");
+    await client.query("DEALLOCATE qa_due_batch;");
+    return result;
+  };
+  // The self-checks of a drained group: each due row assigned once, confirmed and finished, in
+  // the event order, none expired and none left.
+  const verify = async (group, size) =>
+  {
+    const checked = (await client.query("SELECT\n  pg_catalog.count(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL\n    AND q.consumer_recoveries = 0)::INTEGER AS finished,\n  pg_catalog.count(*) FILTER (WHERE q.consumer_expired_queued_event IS NOT NULL)::INTEGER AS expired,\n  pg_catalog.count(*) FILTER (WHERE q.consumer_id IS NULL\n    AND q.consumer_due_queued_event <= pg_catalog.now())::INTEGER AS left_due\nFROM\n  consumer_queues AS q\n  JOIN log AS e ON e.event_id = q.event_id\nWHERE\n  q.consumer_group_name = $1\n  AND e.root LIKE 'd%';", [group])).rows[0];
+    const unordered = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS unordered\nFROM\n(\n  SELECT\n    q.consumer_assigned_queued_event AS assigned,\n    pg_catalog.lag(q.consumer_assigned_queued_event) OVER (ORDER BY q.event_id) AS before\n  FROM\n    consumer_queues AS q\n    JOIN log AS e ON e.event_id = q.event_id\n  WHERE\n    q.consumer_group_name = $1\n    AND e.root LIKE 'd%'\n) AS ordered\nWHERE\n  ordered.assigned < ordered.before;", [group])).rows[0].unordered;
+    if (checked.finished !== size || checked.expired || checked.left_due || unordered) throw new Error(`due-drain: group ${group} failed its self-checks: ${JSON.stringify({ size, ...checked, unordered })}`);
+  };
+  // The rows that a cap or a cell of single steps left: no later step may take them.
+  const retire = async group =>
+  {
+    await client.query("BEGIN;");
+    await client.query("SET LOCAL session_replication_role = REPLICA;");
+    await client.query("UPDATE\n  consumer_queues AS q\nSET\n  consumer_expired_queued_event = pg_catalog.now()\nWHERE\n  q.consumer_group_name = $1\n  AND q.consumer_id IS NULL\n  AND q.consumer_due_queued_event IS NOT NULL\n  AND q.consumer_expired_queued_event IS NULL;", [group]);
+    await client.query("COMMIT;");
+  };
+  // One repeat of part A.
+  const drain = async (prefix, cell, withPlans) =>
+  {
+    const base = (await client.query("SELECT\n  pg_catalog.clock_timestamp() - INTERVAL '1 hour' AS base;")).rows[0].base;
+    const { group } = await seed(prefix, cell.size, cell.consumers, base);
+    const result = { group, load_start: loadavg()[0] };
+    if (withPlans) result.plans = await plans(group, new Date().toISOString());
+    const readsBefore = await dueReads();
+    const steps = [], assigned = [];
+    let remaining = cell.size, consumerUs = 0, stalled = false;
+    const started = performance.now();
+    while (remaining > 0 && !stalled && (!cell.steps || steps.length < cell.steps))
+    {
+      if (cell.cap && performance.now() - started > cell.cap * 60000) break;
+      // A literal call, not a prepared one, so the procedure can commit, as in the other steps.
+      const out = (await client.query(`CALL qa_micro_due_drain (${client.escapeLiteral(group)}, ${chunkSeconds}, ${cell.steps ? cell.steps - steps.length : 'NULL'}, ${remaining}, NULL, NULL, NULL, NULL);`)).rows[0];
+      steps.push(...out.step_us.map(Number));
+      assigned.push(...out.assigned.map(Number));
+      consumerUs += Number(out.consumer_us);
+      remaining = Number(out.remaining);
+      stalled = out.stalled;
+    }
+    const seconds = (performance.now() - started) / 1000;
+    const reads = await dueReads() - readsBefore;
+    if (stalled && remaining > 0) throw new Error(`due-drain: a step of ${group} assigned nothing, with ${remaining} due rows left`);
+    const drained = remaining === 0;
+    if (drained) await verify(group, cell.size);
+    else await retire(group);
+    if (drained && steps.length !== Math.ceil(cell.size / cell.consumers)) throw new Error(`due-drain: ${group} took ${steps.length} steps, not ${Math.ceil(cell.size / cell.consumers)}`);
+    const stride = Math.max(1, Math.ceil(steps.length / 500));
+    let left = cell.size;
+    const samples = [];
+    steps.forEach((us, index) =>
+    {
+      if (index % stride === 0) samples.push([left, us / 1000]);
+      left -= assigned[index];
+    });
+    return { ...result, drained, rows_left: remaining, drain_seconds: seconds, step_seconds: steps.reduce((a, b) => a + b, 0) / 1e6,
+      consumer_seconds: consumerUs / 1e6, steps: steps.length, longest_step_ms: Math.max(...steps) / 1000, p95_step_ms: at(steps, 0.95) / 1000,
+      median_step_ms: at(steps, 0.5) / 1000, due_index_reads: reads, reads_over_model: reads / (cell.size * cell.size / (2 * cell.consumers)),
+      samples, load_end: loadavg()[0] };
+  };
+  if (partA)
+  {
+    await pausePacer(client);
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    // The noise control: cell 1000x10 as reference and as control, in the order ABBA, before
+    // the cells; and the drift: the same cell again after them.
+    const noiseCell = { size: 1000, consumers: 10, cap: 30 };
+    const noise = { reference: [], control: [] };
+    for (let index = 0; index < 2 * noiseRepeats; index++)
+    {
+      const side = [0, 3].includes(index % 4) ? 'reference' : 'control';
+      noise[side].push((await drain(`noise-${side}`, noiseCell, false)).drain_seconds);
+    }
+    const ratios = noise.reference.map((value, index) => noise.control[index] / value);
+    const control = { reference_seconds: noise.reference, control_seconds: noise.control, control_over_reference_median: at(ratios, 0.5),
+      control_over_reference_p25: at(ratios, 0.25), control_over_reference_p75: at(ratios, 0.75) };
+    control.valid = control.control_over_reference_median >= 0.98 && control.control_over_reference_median <= 1.02;
+    const measured = {};
+    for (const cell of cells ?? partACells)
+    {
+      const name = `${cell.size}x${cell.consumers}`;
+      const repeats = [];
+      for (let repeat = 0; repeat < cell.repeats; repeat++) repeats.push(await drain('a', cell, repeat === 0));
+      const times = repeats.filter(run => run.drained).map(run => run.drain_seconds);
+      const longest = Math.max(...repeats.map(run => run.longest_step_ms));
+      measured[name] = { size: cell.size, consumers: cell.consumers, cap_minutes: cell.cap, single_steps: cell.steps ?? null,
+        drain_median_seconds: at(times, 0.5), drain_min_seconds: times.length ? Math.min(...times) : null, drain_max_seconds: times.length ? Math.max(...times) : null,
+        repeat_spread: cell.repeats >= 3 ? spread(times) : null, longest_step_ms: longest, lock_hold_within_limit: longest <= lockHoldLimitMs, repeats };
+      measured[name].repeats_valid = measured[name].repeat_spread === null || measured[name].repeat_spread <= 0.10;
+    }
+    const drift = [];
+    for (let index = 0; index < driftRepeats; index++) drift.push((await drain('drift', noiseCell, false)).drain_seconds);
+    const driftRatio = at(drift, 0.5) / at([...noise.reference, ...noise.control], 0.5);
+    // The time of a drain against D times the time for each event of the cell 1000xk.
+    for (const cell of Object.values(measured))
+    {
+      const small = measured[`1000x${cell.consumers}`];
+      cell.quadratic_share = small?.drain_median_seconds && cell.drain_median_seconds ? cell.drain_median_seconds / (cell.size * small.drain_median_seconds / 1000) : null;
+    }
+    const largest = Object.fromEntries([...new Set(Object.values(measured).map(cell => cell.consumers))].sort((a, b) => a - b).map(consumers =>
+      [consumers, Math.max(0, ...Object.values(measured).filter(cell => cell.consumers === consumers && cell.lock_hold_within_limit).map(cell => cell.size))]));
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    report.due_drain = { noise_control: control, drift: { seconds: drift, end_over_start_median: driftRatio, flagged: driftRatio < 0.90 || driftRatio > 1.10 },
+      cells: measured, largest_size_within_lock_hold: largest, facts };
+  }
+  if (partB) report.due_drain_pacer = await pacerDrain({ client, container, cells: cells ?? partBCells, seed, verify, retire, facts });
+  await client.query("RESET statement_timeout;");
+  return report;
+}
+
+// Pauses the pacer job, and stops a run that loops: its run goes on for up to 55 seconds.
+async function pausePacer(client)
+{
+  await client.query("SELECT\n  cron.alter_job (j.jobid, active => FALSE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'pacer';");
+  let empty = 0;
+  for (let attempt = 0; attempt < 60; attempt++)
+  {
+    const { running } = (await client.query("SELECT\n  pg_catalog.count(pg_catalog.pg_terminate_backend(a.pid))::INTEGER AS running\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.pid <> pg_catalog.pg_backend_pid()\n  AND a.query LIKE 'CALL consumer_queues_pace%';")).rows[0];
+    empty = running ? 0 : empty + 1;
+    if (empty === 2) return;
+    await delay(1000);
+  }
+  throw new Error('due-drain: the pacer did not stop after its job was paused');
+}
+
+// Waits until a run of the pacer job is active. A QA server can start pg_cron jobs only after a
+// reload of its configuration (RFC 0041), so the wait tries one reload.
+async function resumePacer(client)
+{
+  await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'pacer';");
+  const active = async () => (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS running\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.pid <> pg_catalog.pg_backend_pid()\n  AND a.state = 'active'\n  AND a.query LIKE 'CALL consumer_queues_pace%';")).rows[0].running;
+  for (const reload of [false, true])
+  {
+    if (reload) await client.query("SELECT\n  pg_catalog.pg_reload_conf();");
+    const until = Date.now() + 130000;
+    while (Date.now() < until)
+    {
+      if (await active()) return { reloaded: reload };
+      await delay(500);
+    }
+  }
+  throw new Error('due-drain-pacer: no run of the pacer job started');
+}
+
+// Part B: the real pacer job drains each backlog, while a second session consumes.
+async function pacerDrain({ client, container, cells, seed, verify, retire, facts })
+{
+  const start = await resumePacer(client);
+  const consumer = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
+  await consumer.connect();
+  const measured = {};
+  try
+  {
+    for (const cell of cells.filter(cell => cell.size < 1000000))
+    {
+      const name = `${cell.size}x${cell.consumers}`;
+      const repeats = [];
+      for (let repeat = 0; repeat < cell.repeats; repeat++)
+      {
+        // The due rows pass 60 seconds after the seed starts, so the seed and its VACUUM end first.
+        const base = (await client.query("SELECT\n  pg_catalog.clock_timestamp() + INTERVAL '60 seconds' AS base;")).rows[0].base;
+        const { group, committed } = await seed('b', cell.size, cell.consumers, base);
+        const loadStart = loadavg()[0];
+        let consumed = 0;
+        const until = Date.parse(base) + (cell.cap ?? 60) * 60000;
+        while (consumed < cell.size && Date.now() < until)
+        {
+          const runFor = Math.round(Math.min(50, Math.max(1, (until - Date.now()) / 1000)));
+          consumed = Number((await consumer.query(`CALL qa_micro_due_consume (${consumer.escapeLiteral(group)}, ${runFor}, ${cell.size}, ${consumed});`)).rows[0].consumed);
+        }
+        const drained = consumed === cell.size;
+        if (drained) await verify(group, cell.size);
+        const times = (await client.query("SELECT\n  pg_catalog.min(q.consumer_assigned_queued_event) AS first,\n  pg_catalog.max(q.consumer_assigned_queued_event) AS last\nFROM\n  consumer_queues AS q\n  JOIN log AS e ON e.event_id = q.event_id\nWHERE\n  q.consumer_group_name = $1\n  AND e.root LIKE 'd%';", [group])).rows[0];
+        const from = Math.max(Date.parse(base), Date.parse(committed));
+        const runs = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs,\n  pg_catalog.count(DISTINCT pg_catalog.date_trunc('minute', d.start_time))::INTEGER AS minutes\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.start_time >= $1::TIMESTAMPTZ\n  AND d.start_time <= pg_catalog.clock_timestamp();", [new Date(from).toISOString()])).rows[0];
+        const lastAssigned = times.last ? Date.parse(times.last) : Date.now();
+        const wholeMinutes = Math.floor((lastAssigned - from) / 60000);
+        repeats.push({ group, drained, consumed, seed_late: Date.parse(committed) > Date.parse(base), drain_seconds: drained ? (lastAssigned - from) / 1000 : null,
+          first_to_last_seconds: times.first ? (Date.parse(times.last) - Date.parse(times.first)) / 1000 : null,
+          events_per_second: drained ? cell.size / ((lastAssigned - from) / 1000) : null, pacer_runs: runs.runs, pacer_minutes: runs.minutes,
+          pacer_minutes_missed: Math.max(0, wholeMinutes - runs.minutes), load_start: loadStart, load_end: loadavg()[0] });
+        if (!drained)
+        {
+          await retire(group);
+          break;
+        }
+      }
+      const times = repeats.filter(run => run.drained).map(run => run.drain_seconds);
+      measured[name] = { size: cell.size, consumers: cell.consumers, cap_minutes: cell.cap, drain_median_seconds: at(times, 0.5),
+        drain_min_seconds: times.length ? Math.min(...times) : null, drain_max_seconds: times.length ? Math.max(...times) : null,
+        repeat_spread: cell.repeats >= 3 ? spread(times) : null, repeats };
+      // A cell at its cap leaves rows that would change the next cell, so the part stops.
+      if (repeats.some(run => !run.drained)) break;
+    }
+  }
+  finally
+  {
+    await consumer.end();
+  }
+  // The pacer logs a failed step of a group as a warning in the server log.
+  const logs = spawnSync('docker', ['logs', container.getId()], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const text = `${logs.stdout ?? ''}${logs.stderr ?? ''}`;
+  for (const cell of Object.values(measured))
+  {
+    for (const run of cell.repeats) run.pacer_warnings = text.split('\n').filter(line => line.includes(`the pacer step of group ${run.group} failed`)).length;
+    cell.valid = cell.repeats.every(run => run.pacer_warnings === 0 && run.pacer_minutes_missed === 0);
+  }
+  return { pacer_reloaded: start.reloaded, cells: measured, facts };
+}

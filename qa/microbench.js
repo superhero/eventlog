@@ -11,11 +11,12 @@ import { standInConnections } from './stand-in.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
+import { dueCells, dueDrain } from './due-drain.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -48,6 +49,8 @@ const sizes = value =>
   return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 };
 const SIZES = sizes(option('--sizes'));
+// The cells of the due-drain steps (make bench-micro CELLS=...), or null for their default cells.
+const CELLS = dueCells(option('--cells'));
 // The steps, in the order they run. `--step` (make bench-micro STEP=...) runs only the named
 // ones, so one comparison takes minutes, not the whole run. The pace window runs after the
 // older steps, so a full run gives them the same database as before it was added. The
@@ -80,8 +83,12 @@ const STEPS = {
   'aggregates': 'variant E of the roots projection as built: the trigger cost of each append, alone and in a batch, and the reads at 1 and 10 million events (RFC 0055)',
   'attempt-checkpoint': 'the attempt checkpoint of option E2: a queue item with an appended checkpoint event and with a projected one, against no checkpoint and against one confirmation, and the cost of the projection trigger for items with no checkpoint (RFC 0057, question 5)',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
+  'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
+  'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
 };
-const requested = option('--step') === null ? Object.keys(STEPS) : option('--step').split(',').map(name => name.trim());
+// The drain steps take hours, so a run without STEP leaves them out.
+const onDemand = ['due-drain', 'due-drain-pacer'];
+const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (unknown.length || !requested.length)
 {
@@ -4750,6 +4757,9 @@ WHERE
     await client.query("RESET statement_timeout;");
     deadLetterSort.dead_letter_sort = report;
   }
+  // The drain of a due backlog (RFC 0035): only when STEP names it.
+  const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer')
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary }) : {};
   // Registration (RFC 0038, audit B3), last, in a server of its own.
   let registration = {};
   if (selected.has('registration'))
@@ -4771,7 +4781,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
