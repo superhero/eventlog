@@ -255,20 +255,25 @@ fable review of the merge at high effort found no defects.
 
 - **Hosts:** m3 (Intel i5-4670, 4 CPUs) and sds-01 (Intel i7-11700KF, 16 threads), both
   x86_64. The image is PostgreSQL 18.6 with plv8 3.2.4, built on the pinned 18.6 headers.
-- **Before the fix:** `STEP=validation` crashed in each run: 3 of 3 on sds-01, and each run
-  on m3. The signal was 11 (segmentation fault) or 7 (bus error). The server log:
+- **Before the fix:** `STEP=validation` crashed in each run: 3 of 3 on sds-01 (the kept logs
+  show only "Connection terminated unexpectedly", because they ran before the log print),
+  and in one kept run on m3. One direct read of the container log on m3 gave:
   `client backend (PID 617) was terminated by signal 7: Bus error`, `Failed process was
-  running: SELECT qa_micro_measure () AS rounds;`. Thus the crash is not specific to arm64.
+  running: SELECT qa_micro_measure () AS rounds;`. Signal 11 (segmentation fault) comes from
+  the earlier runs on the Mac. Thus the crash is not specific to arm64.
 - **Cause:** in one plv8 call, `plv8.prepare` after the first call of `connections_identify`
-  stops the server process. The crash is at the same place in each run. It does not depend
-  on the number of prepared statements, the statement, or a garbage collection.
+  stops the server process. The crash is at the same place in each run. Runs that were not
+  kept showed that it does not depend on the number of prepared statements, the statement,
+  or a garbage collection.
   `connections_identify` is a plv8 procedure with `SECURITY DEFINER`. The other plv8 calls
   before it, also `contract_validate` (plv8, not `SECURITY DEFINER`), do not cause it. A
   change of the plv8 user context is the probable cause. It is not proven.
 - **Fix (benchmark only):** `qa_micro_measure ()` prepares all its statements before the
   first call of `connections_identify`. No code of `sql/` or `lineage/` calls `plv8.prepare`,
   so the system does not have this pattern. This change did not check whether a client
-  login can create a plv8 routine with this pattern.
+  login can run this pattern in a `DO` block or in a plv8 routine of its own. `PUBLIC` keeps
+  `USAGE` on the language plv8, so it is probably possible (backlog item
+  `plv8-crash-by-client-login`).
 - **Also:** a failed micro run prints the crash lines of the server log
   (`qa/server-log.js`). Before, the client saw only "Connection terminated unexpectedly".
 - **`make up` on Linux (found in the same check):** `build.js` wrote `1-settings.sql` and

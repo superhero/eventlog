@@ -672,8 +672,9 @@ The limits table and the decision rule above do not change. These items are new:
 
 - **Host:** sds-01 (Intel i7-11700KF, 16 threads), through the swarm adapter of the
   workstation. The database keeps 0.5 CPU and 1 GiB.
-- **Start gate:** the 1-minute and the 5-minute load of sds-01 are below 1.0, and no other
-  benchmark runs. The load at the end is recorded only.
+- **Start gate:** the 1-minute load of sds-01 is below 8, half of its threads, and no other
+  benchmark runs. sds-01 has a steady load of 5 to 10 from other services, so the control
+  decides if a run is valid. The load at the end is recorded only.
 - **Baseline:** ratios are compared only inside one run. Runs 1 and 2 (Apple M5) stay as
   history. Times in µs are not compared between hosts.
 - **Record:** the report gives the host, and for each call the quota pause of the database

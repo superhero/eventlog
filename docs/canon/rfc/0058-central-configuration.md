@@ -332,7 +332,8 @@ benchmark compare the designs, and that a limit only remove a design that is too
 
 **Host.** sds-01 (Intel i7-11700KF, 16 threads), through the swarm adapter
 (`node .agents/qa/swarm.js micro <step> <name>`). The database has 0.5 CPU and 1 GiB. A run
-starts only when the 1-minute and the 5-minute load of sds-01 are below 1.0. The report
+starts only when the 1-minute load of sds-01 is below 8, half of its threads. sds-01 has a
+steady load of 5 to 10 from other services, so the control decides if a run is valid. The report
 records the host and the load. The microseconds are not compared with the runs of RFC 0057,
 which ran on another host.
 

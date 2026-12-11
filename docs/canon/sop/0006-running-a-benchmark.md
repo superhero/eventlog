@@ -103,23 +103,26 @@ fails the validity checks is not evidence.
      about 45, `recovery-parts` about 8, `registration` about 10, `roots` about 45,
      `aggregates` about 15, `idempotent` with `watcher` about 21, `idempotent-lookup`
      about 30, `watcher-idle` about 20, `schedule-skip` about 4, `watcher-lock` about 2,
-     `watcher-xact` about 2, `watcher-loop` about 105, and `attempt-checkpoint` about 15
-     (not measured yet), `dead-letter-sort` about 90, `event-id` about 45 and
-     `event-id-reads` about 120 (estimates). `SIZES=<n>[,<n>]` sets the numbers of
-     consumers of `watcher-loop` (default `100,1000`). Each is an integer from 1 to 1000, and they run
-     in ascending order. `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes in
-     millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets the CPU quota of
-     the database (default 0.5). With a quota other than 0.5, `pace-window` runs its designs in a
-     balanced order (RFC 0035, B1). Run a step alone for a decision, with no other load.
+     `watcher-xact` about 2, `watcher-loop` about 105, `attempt-checkpoint` about 15 (not
+     measured yet), `dead-letter-sort` about 90, `event-id` about 45 and `event-id-reads`
+     about 120 (estimates). `SIZES=<n>[,<n>]` sets the numbers of consumers of
+     `watcher-loop` (default `100,1000`). Each is an integer from 1 to 1000, and they run in
+     ascending order. `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES`
+     sets the log sizes in millions of events (default `1,10`), each an integer from 1 to
+     10. `CPU=<n>` sets the CPU quota of the database (default 0.5). With a quota other than
+     0.5, `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
+     alone for a decision, with no other load. It is enough only when its seed holds what
+     the step reads. For example, a step that searches the queue history needs that history
+     in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
    - `due-drain` and `due-drain-pacer` run only when `STEP` names them: about 120 to 210
      and about 90 minutes. They measure the drain of a due backlog (RFC 0035, "Drain of a
      due backlog"). `CELLS=<D>x<k>[,...]` runs only those cells, each once, for a smoke
      or a rerun. `due-drain` has its own validity checks: a noise control of the cell
      1000x10 as reference and control (median ratio from 0.98 to 1.02), a drift check of
      the same cell after the cells, and the spread of the repeats of a cell.
-     It is enough only when its seed holds what the step reads. For example, a step that
-     searches the queue history needs that history in the seed (RFC 0029). It cannot
-     show contention between writers (RFC 0031).
+   - In a plv8 body of a step, prepare each statement before the first call of a plv8
+     `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
+     server process (RFC 0059).
    - Give every new microbenchmark comparison a control design: the same setup, such as
      the same DDL before each round, with no change. The run is valid only when the
      control's median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read
@@ -129,7 +132,8 @@ fails the validity checks is not evidence.
      the `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`,
      `recovery`, `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`,
      `watcher-idle`, `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `registration`,
-     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and `event-id-reads` steps have a control. The
+     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and
+     `event-id-reads` steps have a control. The
      `registration` control's range is 0.95 to 1.05, because of catalog churn and few
      operations per round (RFC 0038, "Registration cost"). Two steps measure a CPU share
      of one core, not a ratio. In `watcher-loop`, the run is valid when the control's median

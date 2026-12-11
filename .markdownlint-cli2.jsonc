@@ -2,6 +2,6 @@
 {
   "globs": ["**/*.md"],
   // The glossary has one entry on each line, with no heading (SOP 0014).
-  "ignores": ["node_modules/**", "build/**", "dist/**", ".agents/**", "docs/canon/ubiquitous-language.md"],
+  "ignores": ["node_modules/**", "build/**", "dist/**", ".agents/**", ".claude/**", "docs/canon/ubiquitous-language.md"],
   "gitignore": true
 }
