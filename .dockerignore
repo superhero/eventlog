@@ -1,0 +1,14 @@
+node_modules
+build
+!build/config.build.json
+dist
+.git
+
+.qa-runtime
+.agents
+*.zip
+config.*
+!config.schema.json
+!config.default.json
+
+AGENTS.override.md

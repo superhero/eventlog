@@ -1,0 +1,52 @@
+name: PostgreSQL quality
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      QA_RUN_ID: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: make depend
+      # The QA image copies build/config.build.json, which qa-build makes from the defaults.
+      - run: make qa-build
+      - name: Create bounded builder
+        run: >-
+          docker buildx create --name eventlog-qa --driver docker-container
+          --driver-opt memory=4g,memory-swap=4g,cpu-period=100000,cpu-quota=200000
+          --bootstrap
+      - name: Build static tools
+        uses: docker/build-push-action@v7
+        with:
+          builder: eventlog-qa
+          context: .
+          file: qa/Dockerfile.tools
+          tags: eventlog-qa-tools:local
+          load: true
+          cache-from: type=gha,scope=sql-qa-tools
+          cache-to: type=gha,mode=max,scope=sql-qa-tools
+      - run: make check-selftest
+      - run: make lint
+      - name: Build PostgreSQL QA image
+        uses: docker/build-push-action@v7
+        with:
+          builder: eventlog-qa
+          context: .
+          target: qa
+          tags: eventlog-qa-postgres:local
+          load: true
+          cache-from: type=gha,scope=sql-qa-postgres
+          cache-to: type=gha,mode=max,scope=sql-qa-postgres
+      - run: make check-integration
+      - if: always()
+        run: docker buildx stop eventlog-qa

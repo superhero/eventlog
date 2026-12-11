@@ -1,0 +1,330 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
+  <title id="title">eventlog: the system at a glance</title>
+  <desc id="desc">Level 1 overview. The log is a chain of events in the center, older at the left and newer at the right. Clients pass the gate of roles and access. Each append is validated against a contract and goes to the end of the log. The kernel and the structure events build the system. Triggers on each append derive the projections, consumer groups get queued events, and the pacer stores its decisions as events.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
+
+    /* Surfaces: dark green page, blue panels, black outlines */
+    .page { fill: #1A2E24; }
+    .panel { fill: #23384F; stroke: #000000; stroke-width: 3; }
+    .cell { fill: #293F58; stroke: #000000; stroke-width: 3; }
+    .next { fill: #23384F; stroke: #7FB2E5; stroke-width: 3; stroke-dasharray: 12 8; }
+    .door { fill: #1A2E24; }
+    .rule { stroke: #000000; stroke-width: 3; }
+    .flow { fill: none; stroke: #C8CDD2; stroke-width: 3; }
+    .flow-dash { fill: none; stroke: #C8CDD2; stroke-width: 3; stroke-dasharray: 10 7; }
+    .chain-link { fill: none; stroke: #C8CDD2; stroke-width: 6; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chain-head { fill: #C8CDD2; }
+    .icon { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Text */
+    .crumb { font-size: 18px; letter-spacing: 3px; fill: #B0B8C0; }
+    .title { font-size: 56px; font-weight: 700; fill: #E8EBEE; }
+    .lead { font-size: 26px; }
+    .h { font-size: 26px; font-weight: 700; }
+    .h-big { font-size: 40px; font-weight: 700; }
+    .t { font-size: 21px; }
+    .tb { font-size: 21px; font-weight: 700; fill: #E8EBEE; }
+    .ev { font-size: 19px; font-weight: 700; fill: #E8EBEE; }
+    .s { font-size: 18px; fill: #B0B8C0; }
+    .agg { font-size: 16px; fill: #B0B8C0; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 17px; fill: #B0C2D3; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .ink { fill: #0F1B15; font-weight: 700; }
+    .tag { font-size: 22px; font-weight: 700; fill: #0F1B15; }
+    .badge { font-size: 20px; font-weight: 700; fill: #0F1B15; text-anchor: middle; }
+    .pill-text { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .page-no { font-size: 17px; fill: #B0B8C0; }
+
+    /* Component colors: accent (a), stroke (k), dark tint (f) */
+    .a01 { fill: #C8CDD2; } .k01 { stroke: #C8CDD2; }
+    .a02 { fill: #7FB2E5; } .k02 { stroke: #7FB2E5; }
+    .a03 { fill: #B8A4E6; } .k03 { stroke: #B8A4E6; } .f03 { fill: #303D56; }
+    .a04 { fill: #E2B866; } .k04 { stroke: #E2B866; } .f04 { fill: #353F46; }
+    .a05 { fill: #68CFBA; } .k05 { stroke: #68CFBA; } .f05 { fill: #264250; }
+    .a06 { fill: #F09A7A; } .k06 { stroke: #F09A7A; } .f06 { fill: #363C49; }
+    .a07 { fill: #B8D66E; } .k07 { stroke: #B8D66E; } .f07 { fill: #304347; }
+    .a08 { fill: #5CC8E0; } .k08 { stroke: #5CC8E0; }
+    .pill-off { fill: #1A2E24; stroke-width: 2.5; }
+    .arrowhead { fill: #C8CDD2; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <!-- The link from an event to the next event: dots and an arrowhead, from older to newer -->
+    <symbol id="chain-link" viewBox="0 0 48 20" width="48" height="20">
+      <path class="chain-link" d="M7 10 H25.5"/>
+      <path class="chain-head" d="M31 2 L47 10 L31 18 Z"/>
+    </symbol>
+  </defs>
+
+  <!-- Page -->
+  <rect class="page" width="1920" height="1080"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="80" y="64" class="crumb">EVENTLOG · LEVEL 1</text>
+    <text x="80" y="132" class="title">The system at a glance</text>
+    <text x="80" y="182" class="lead">An append-only log of events in PostgreSQL 18, with plv8 and pg_cron.</text>
+  </g>
+
+  <!-- Clients, outside the gate, with their permission roles -->
+  <g id="clients">
+    <g transform="translate(36 206)">
+      <rect class="panel" width="240" height="86" rx="12"/>
+      <text x="16" y="28" class="tb">Producer</text>
+      <text x="16" y="52" class="code">writer_log</text>
+      <text x="16" y="74" class="code">publisher_log</text>
+    </g>
+    <g transform="translate(36 300)">
+      <rect class="panel" width="240" height="62" rx="12"/>
+      <text x="16" y="28" class="tb">Deriver</text>
+      <text x="16" y="52" class="code">deriver_log</text>
+    </g>
+    <g transform="translate(36 776)">
+      <rect class="panel" width="240" height="86" rx="12"/>
+      <text x="16" y="28" class="tb">Reader</text>
+      <text x="16" y="52" class="code">reader_log</text>
+      <text x="16" y="74" class="code">reader_consumer_queue</text>
+    </g>
+    <g transform="translate(36 904)">
+      <rect class="panel" width="240" height="86" rx="12"/>
+      <text x="16" y="28" class="tb">Consumer</text>
+      <text x="16" y="52" class="code">writer_log or</text>
+      <text x="16" y="74" class="code">publisher_log</text>
+    </g>
+  </g>
+
+  <!-- 08 Roles and access: the gate. Each arrow passes through a door. -->
+  <g id="c08">
+    <rect class="a08 rule" x="296" y="227" width="40" height="763" rx="8"/>
+    <rect class="door" x="293" y="240" width="46" height="24"/>
+    <rect class="door" x="293" y="319" width="46" height="24"/>
+    <rect class="door" x="293" y="807" width="46" height="24"/>
+    <rect class="door" x="293" y="925" width="46" height="52"/>
+    <text class="tag mid" transform="translate(323 575) rotate(-90)">08 · Roles and access</text>
+  </g>
+
+  <!-- Flows from the clients through the gate -->
+  <g id="client-flows">
+    <path class="flow" d="M276 252 H1678 V286" marker-end="url(#arrow)"/>
+    <path class="flow" d="M276 331 H372 V252"/>
+    <circle cx="372" cy="252" r="6" class="a01"/>
+    <text x="760" y="240" class="s">append and publish</text>
+    <!-- Reads: one event from the log, and the lists from the projections -->
+    <path class="flow" d="M276 819 H396" marker-end="url(#arrow)"/>
+    <path class="flow" d="M368 819 V560 H394" marker-end="url(#arrow)"/>
+    <circle cx="368" cy="819" r="6" class="a01"/>
+    <text class="code mid" transform="translate(390 680) rotate(-90)">event_read</text>
+    <!-- Consumers: calls in, notifications out -->
+    <path class="flow" d="M276 937 H1030 V908" marker-end="url(#arrow)"/>
+    <path class="flow-dash" d="M1080 904 V964 H280" marker-end="url(#arrow)"/>
+    <text x="420" y="926" class="s">register, confirm, finalize (appended as events)</text>
+    <text x="420" y="986" class="s">NOTIFY after the commit</text>
+  </g>
+
+  <!-- 04 Kernel and structure -->
+  <g id="c04" transform="translate(400 290)">
+    <rect class="panel f04" width="460" height="150" rx="14"/>
+    <circle cx="44" cy="42" r="24" class="a04"/>
+    <text x="44" y="49" class="badge">04</text>
+    <text x="82" y="51" class="h a04">Kernel and structure</text>
+    <text x="28" y="98" class="t">The kernel is the bootstrap.</text>
+    <text x="28" y="128" class="t">Structure events build the rest.</text>
+    <!-- Icon: stacked blocks -->
+    <g class="icon k04" transform="translate(380 82)">
+      <rect x="0" y="34" width="56" height="18" rx="3"/>
+      <rect x="8" y="14" width="40" height="18" rx="3"/>
+      <rect x="16" y="-6" width="24" height="18" rx="3"/>
+    </g>
+  </g>
+  <path class="flow" d="M470 440 V494" marker-end="url(#arrow)"/>
+  <text x="486" y="476" class="s">first events</text>
+
+  <!-- 02 Log: the caption above the chain -->
+  <g id="c02-caption" transform="translate(890 290)">
+    <circle cx="28" cy="42" r="24" class="a02"/>
+    <text x="28" y="49" class="badge">02</text>
+    <text x="66" y="56" class="h-big a02">Log</text>
+    <text x="0" y="98" class="t">The one ordered record of all events.</text>
+    <text x="0" y="128" class="t">No entry point changes or deletes an event.</text>
+    <text x="0" y="158" class="t">The log only grows.</text>
+  </g>
+
+  <!-- 03 Contracts and validation -->
+  <g id="c03" transform="translate(1380 290)">
+    <rect class="panel f03" width="460" height="150" rx="14"/>
+    <circle cx="44" cy="42" r="24" class="a03"/>
+    <text x="44" y="49" class="badge">03</text>
+    <text x="82" y="51" class="h a03">Contracts and validation</text>
+    <text x="28" y="98" class="t">No event without a contract.</text>
+    <text x="28" y="128" class="t">plv8 validates each append.</text>
+    <!-- Icon: shield with a check mark -->
+    <g class="icon k03" transform="translate(392 76)">
+      <path d="M22 0 L44 8 V28 C44 44 32 52 22 58 C12 52 0 44 0 28 V8 Z"/>
+      <path d="M12 29 L20 37 L33 21"/>
+    </g>
+  </g>
+  <path class="flow" d="M1678 440 V494" marker-end="url(#arrow)"/>
+  <text x="1662" y="476" class="s end">valid events</text>
+
+  <!-- 02 Log: the chain of events. Older at the left, newer at the right. -->
+  <g id="c02-chain">
+    <g transform="translate(400 500)">
+      <rect class="cell f04" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">system</text>
+      <text x="73" y="45" class="agg mid">contract</text>
+      <text x="73" y="80" class="ev mid">contract</text>
+      <text x="73" y="102" class="ev mid">registered</text>
+    </g>
+    <use href="#chain-link" x="546" y="550"/>
+    <g transform="translate(594 500)">
+      <rect class="cell f04" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">system derived</text>
+      <text x="73" y="45" class="agg mid">behavior</text>
+      <text x="73" y="80" class="ev mid">table</text>
+      <text x="73" y="102" class="ev mid">created</text>
+    </g>
+    <use href="#chain-link" x="740" y="550"/>
+    <g transform="translate(788 500)">
+      <rect class="cell" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">system</text>
+      <text x="73" y="45" class="agg mid">connection</text>
+      <text x="73" y="80" class="ev mid">connection</text>
+      <text x="73" y="102" class="ev mid">registered</text>
+    </g>
+    <use href="#chain-link" x="934" y="550"/>
+    <g transform="translate(982 500)">
+      <rect class="cell" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">order</text>
+      <text x="73" y="80" class="ev mid">placed</text>
+    </g>
+    <use href="#chain-link" x="1128" y="550"/>
+    <g transform="translate(1176 500)">
+      <rect class="cell" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">system consumer</text>
+      <text x="73" y="45" class="agg mid">coordination</text>
+      <text x="73" y="80" class="ev mid">event</text>
+      <text x="73" y="102" class="ev mid">queued</text>
+    </g>
+    <use href="#chain-link" x="1322" y="550"/>
+    <g transform="translate(1370 500)">
+      <rect class="cell" width="146" height="120" rx="10"/>
+      <text x="73" y="26" class="agg mid">system consumer</text>
+      <text x="73" y="45" class="agg mid">coordination</text>
+      <text x="73" y="80" class="ev mid">event</text>
+      <text x="73" y="102" class="ev mid">assigned</text>
+    </g>
+    <use href="#chain-link" x="1516" y="550"/>
+    <g id="next" transform="translate(1564 500)">
+      <rect class="next" width="276" height="120" rx="10"/>
+      <text x="138" y="56" class="h a02 mid">next event</text>
+      <text x="138" y="88" class="s mid">the log grows only here</text>
+    </g>
+    <text x="404" y="666" class="s">older</text>
+    <text x="1840" y="666" class="s end">newer</text>
+  </g>
+
+  <!-- Flows from the log to the lower components -->
+  <g id="log-flows">
+    <!-- Triggers run on each append: a bracket under the whole chain -->
+    <path class="flow" d="M400 628 V640 H1239 M1259 640 H1516 V628"/>
+    <path class="flow" d="M620 640 V714" marker-end="url(#arrow)"/>
+    <text x="636" y="684" class="s">triggers on each append</text>
+    <path class="flow" d="M1249 622 V714" marker-end="url(#arrow)"/>
+    <text x="1265" y="684" class="s">queued events</text>
+    <path class="flow" d="M1678 718 V626" marker-end="url(#arrow)"/>
+    <text x="1694" y="684" class="s">decisions</text>
+  </g>
+
+  <!-- 05 Projections and reads -->
+  <g id="c05" transform="translate(400 718)">
+    <rect class="panel f05" width="460" height="186" rx="14"/>
+    <circle cx="44" cy="42" r="24" class="a05"/>
+    <text x="44" y="49" class="badge">05</text>
+    <text x="82" y="51" class="h a05">Projections and reads</text>
+    <text x="28" y="98" class="t">Triggers derive the state</text>
+    <text x="28" y="128" class="t">in the append transaction.</text>
+    <text x="28" y="158" class="t">Reads go through entry points.</text>
+    <!-- Icon: a table -->
+    <g class="icon k05" transform="translate(382 96)">
+      <rect x="0" y="0" width="54" height="44" rx="4"/>
+      <path d="M0 14 H54 M0 29 H54 M20 0 V44"/>
+    </g>
+  </g>
+
+  <!-- 06 Consumer groups -->
+  <g id="c06" transform="translate(890 718)">
+    <rect class="panel f06" width="460" height="186" rx="14"/>
+    <circle cx="44" cy="42" r="24" class="a06"/>
+    <text x="44" y="49" class="badge">06</text>
+    <text x="82" y="51" class="h a06">Consumer groups</text>
+    <text x="28" y="98" class="t">One queued event for each group.</text>
+    <text x="28" y="128" class="t">One consumer gets it at a time.</text>
+    <!-- Icon: one input, three lanes -->
+    <g class="icon k06" transform="translate(375 96)">
+      <path d="M0 22 H20 M20 22 L48 2 M20 22 H48 M20 22 L48 42"/>
+      <circle cx="56" cy="2" r="5"/>
+      <circle cx="56" cy="22" r="5"/>
+      <circle cx="56" cy="42" r="5"/>
+    </g>
+  </g>
+
+  <!-- 07 Pacer and schedules -->
+  <g id="c07" transform="translate(1380 718)">
+    <rect class="panel f07" width="460" height="186" rx="14"/>
+    <circle cx="44" cy="42" r="24" class="a07"/>
+    <text x="44" y="49" class="badge">07</text>
+    <text x="82" y="51" class="h a07">Pacer and schedules</text>
+    <text x="28" y="98" class="t">A pg_cron job, each minute.</text>
+    <text x="28" y="128" class="t">It stores its decisions as events.</text>
+    <!-- Icon: a stopwatch -->
+    <g class="icon k07" transform="translate(390 96)">
+      <circle cx="24" cy="26" r="22"/>
+      <path d="M24 26 L34 16 M18 0 H30"/>
+    </g>
+  </g>
+
+  <!-- Footer: the slide map and the key of the cells -->
+  <g id="footer">
+    <g transform="translate(80 1014)">
+      <rect class="a01" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text ink">01</text>
+    </g>
+    <g transform="translate(148 1014)">
+      <rect class="pill-off k02" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a02">02</text>
+    </g>
+    <g transform="translate(216 1014)">
+      <rect class="pill-off k03" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a03">03</text>
+    </g>
+    <g transform="translate(284 1014)">
+      <rect class="pill-off k04" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a04">04</text>
+    </g>
+    <g transform="translate(352 1014)">
+      <rect class="pill-off k05" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a05">05</text>
+    </g>
+    <g transform="translate(420 1014)">
+      <rect class="pill-off k06" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a06">06</text>
+    </g>
+    <g transform="translate(488 1014)">
+      <rect class="pill-off k07" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a07">07</text>
+    </g>
+    <g transform="translate(556 1014)">
+      <rect class="pill-off k08" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a08">08</text>
+    </g>
+    <rect class="cell f04" x="1180" y="1016" width="40" height="26" rx="5"/>
+    <text x="1230" y="1035" class="s">system setup events</text>
+    <rect class="cell" x="1430" y="1016" width="40" height="26" rx="5"/>
+    <text x="1480" y="1035" class="s">other events</text>
+    <text x="1840" y="1035" class="page-no end">01 / 08</text>
+  </g>
+</svg>

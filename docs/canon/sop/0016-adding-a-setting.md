@@ -1,0 +1,43 @@
+# SOP 0016: Adding a setting
+
+Serves: ADR A04, B01, B02, C04, D02
+
+## Intent
+
+Each value that an operator can change is a setting, with one place for its type, its range,
+its description and its default (RFC 0058). A new setting then gets its variable, its question
+in the wizard, its contract and its first event from the build, with no hand-written SQL.
+
+## Steps
+
+1. **Select the kind.** The kind tells how the value applies:
+   - `CALL`: a routine reads it in each call;
+   - `RUN`: a procedure reads it at the start of each run;
+   - `SCHEDULE`: the projection reschedules a pg_cron job of the owner;
+   - `SERVER`: `make images` writes it into the server parameters;
+   - `DATABASE`: the setup writes it with `ALTER DATABASE SET`;
+   - `PROCESS`: a program reads it when it starts. The database never holds it.
+2. **Add the key to `config.schema.json`.** The key is `section.name`, in lower case. Give the
+   type, the range and a description in STE. The description is the question of the wizard.
+   Add `x-kind`, in upper case (SOP 0017). Add `x-job` for a `SCHEDULE` key, and
+   `x-parameter` for a `SERVER` or `DATABASE` key. Add `x-secret` for a `PROCESS` key that
+   holds a password or a token. Add `x-local-default` only for a `PROCESS` key that needs
+   another default when the environment is named `local`, such as `pg.sslmode`. Give a unit
+   in the name, for example `_ms` or `_seconds`.
+3. **Add the default to `config.default.json`.** Use the value of the constant that the key
+   replaces, so the behavior does not change.
+4. **Read the setting.** For `CALL` and `RUN`, replace the constant in the routine with
+   `system_setting_value ('<key>')`, cast to its type. Read it once in a run, not in each
+   round. A SQL function checks its body when the lineage creates it, so a routine that
+   comes before the settings in the lineage must be PL/pgSQL. A projection never reads a
+   setting, because a replay can run after a later change of it. The append reads the
+   setting and writes the value into the event body, and the projection reads the body (ADR
+   B02). For `PROCESS`, read it with `loadSettings` of `src/config/settings.js`.
+5. **Run `make lint`.** It finds a key without a default, a default without a key, and a
+   routine that reads a key that the database does not hold.
+6. **Measure a key on a write path.** For a `CALL` key on the append or the publication, run
+   the step `setting-read` of the benchmark plan of RFC 0058 (SOP 0006) before you keep the
+   read. The first such key adds that step.
+7. **Update the tests.** A test that checks the constant now checks the setting. Add a
+   scenario to `tests/system-settings.feature` if the key applies in a new way.
+8. **Prepare the change** (SOP 0005).

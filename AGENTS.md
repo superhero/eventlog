@@ -1,0 +1,50 @@
+# eventlog
+
+Prototype of an event-sourced log on PostgreSQL with plv8. In development; no
+git remote, no deployed database.
+
+## Documents
+
+- `docs/canon/adr/`: decisions and why. Read the relevant ADRs before changing behavior.
+- `docs/canon/sop/`: procedures for recurring tasks, such as adding an extension or a make
+  target. Follow the relevant SOP, and update it when the procedure changes.
+- `docs/canon/rfc/`: reviews and discussion behind decisions. Record review sessions here.
+- `docs/canon/ubiquitous-language.md`: the terms of the model (ADR A13, SOP 0014).
+- `docs/manual/`: the handbook, an A–Z walkthrough of the system, and the guides, one for
+  each use case (RFC 0045).
+- `docs/overview/`: an overview of the system.
+- `docs/backlog/`: the open work, one file for each item, sorted by priority. The
+  `docs/backlog/README.md` tells how to write, sort and remove the items.
+- How to write each type: SOP 0001. Keep all three short and direct.
+- `.agents/` is git-ignored. It holds machine-local notes, and during development the
+  benchmarks (`.agents/benchmarks/`), which will later feed the QA and test suite.
+
+## Rules
+
+- Write all text in Simplified Technical English (the STE skill), with American spelling:
+  docs, comments, messages and commit messages. Names keep their spelling until a
+  deliberate rename: identifiers, file names, stored aggregates and events. The skill is in
+  `.agents/skills/simplified-technical-english/SKILL.md`. Also use it in replies to the
+  developer. Keep the text short: less is more.
+- Stay deployable on Amazon RDS: no custom engine builds, patches or compile-time changes
+  (ADR A02).
+- No migrations during development; change `sql/` and use a fresh database (ADR A03).
+- Before committing, follow SOP 0005: format, lint, check, and the conventions it lists.
+- Commit each finished step of the work. Do not ask before you commit. Amend the last commit
+  when the change completes it.
+- Never push. Do not ask or suggest to push. The developer tells you when to push.
+- Every new routine is revoked from PUBLIC unless deliberately exposed (ADR C01).
+- Writer entry points must not be affected by the caller's session (ADR C02). Qualify
+  `pg_catalog.*` and `contract_validator_functions` objects.
+- Run everything through make targets (ADR A04, SOP 0007); `make help` lists them. Never
+  run `npm`, `node`, `docker` or `docker compose` directly for project operations. If a
+  target is missing, add one.
+- After changing `sql/`, `lineage/`, `src/plv8/` or `build.js`, run `make check`.
+  Never run `make reset` for QA; it deletes local data.
+- `tests/*.feature` have no harness yet. Never report them as passing. The feature files in
+  `tests/sdk/`, `tests/config/` and `tests/make/make.feature` run in `make check` (RFC 0047,
+  RFC 0059). The feature files in `tests/portal/`, `tests/chaos/` and `tests/make/targets.feature`
+  run only on demand, with `make check-portal`, `make chaos`, `make check-make-deep` or
+  `make check-deep`.
+- Benchmark validity limits are provisional (SOP 0006). Never adjust them after a run to
+  accept its result.

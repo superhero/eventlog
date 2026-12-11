@@ -1,0 +1,131 @@
+Feature: Consumers that die with work
+  As the developer of a consumer with a long side effect, such as a payment
+  I want to see what happens to the work of a consumer process that dies
+  So that I can choose a recovery mode, and know which work can run two times
+
+  make chaos runs these scenarios with real processes on one disposable database (RFC 0057,
+  question 8). A stand-in consumer is a process that uses the SDK as SOP 0010 says. For each
+  item, it confirms, records the side effect with the test, "does the task" (a random wait of
+  300 to 600 ms), and finalizes. The consumer sends the event ID and the attempt number, and
+  waits until the test has them before the task starts. The test adds the consumer ID of the
+  process to the record. A consumer that "confirms late" waits 300 to 600 ms before it
+  confirms. A consumer that "works serially" does one item at a time. A poison item stops each
+  consumer that takes it at once, before the confirmation. A poison item "in its task" stops
+  the consumer after the confirmation, when the task starts.
+
+  The stand-in producer publishes each item as an idempotent event, with the item key as the
+  root, one item each 50 ms. After a crash, a new producer reads its input again from the
+  start.
+
+  The test kills a consumer process with SIGKILL, or ends its database connection with
+  pg_terminate_backend. A targeted kill fires on the first message of a consumer that matches
+  it, one kill after the other. A random kill fires when the consumers took 5 to 60 % of the
+  work, takes a consumer that has work in flight, and waits until one has. Each targeted and
+  random kill must fire. When a consumer dies, the test starts a new one in its group, except
+  in the scenarios of the connection watcher. A run ends when each event is finalized or is a
+  dead letter: the test waits for that state, not for a fixed time. Then the test reads the
+  outcome of each event from the database.
+
+  "Each event is finalized once or is a dead letter with its cause" means: nothing is lost;
+  each finalized event has one "event finalized"; each dead letter belongs to a consumer that
+  died, and has a cause that the recovery mode allows; with NO_RECOVERY and ACK_RECOVERY a task
+  runs at most once, and an unconfirmed dead letter had no task; a task runs at most once for
+  each attempt; the last task of a finalized event has the attempt number of its last
+  assignment; NO_RECOVERY recovers no event; no event has more recoveries than the limit of its
+  group; and with ACK_RECOVERY, confirmed work does not come back.
+
+  The random values come from a seed. CHAOS_SEED is the base seed (default 57). Each scenario
+  derives its own seed from it and from its name, and prints both seeds when it starts.
+  CHAOS_EVENTS and CHAOS_KILLS change the size of the last scenario (make chaos SEED=...
+  EVENTS=... KILLS=...).
+  The same CHAOS_SEED, CHAOS_EVENTS and CHAOS_KILLS give the same plan of kills (progress and
+  method). They also give the same seeds for the consumers that start first. The timing of the
+  processes can still change the victims, the seeds of new consumers and the run.
+
+  Background:
+    Given the contract of event "requested" of aggregate "task" is idempotent
+
+  Scenario: NO_RECOVERY makes all unfinished work of a killed consumer a dead letter
+    Given group "tasks" subscribes to the tasks with recovery mode "NO_RECOVERY"
+    And 3 consumers in group "tasks" confirm late
+    And the test kills a consumer in a task, with pg_terminate_backend
+    And then the test kills a consumer before its confirmation, with SIGKILL
+    When the producer publishes 24 items, and the run ends
+    Then each event of group "tasks" is finalized once or is a dead letter with its cause
+    And the event of the kill in a task is a confirmed dead letter
+    And the event of the kill before its confirmation is an unconfirmed dead letter
+    And the dead letters of group "tasks" include confirmed and unconfirmed work
+    And group "tasks" recovered no event
+    And no task in group "tasks" ran two times
+
+  Scenario: ACK_RECOVERY gives unconfirmed work back, and makes confirmed work a dead letter
+    Given group "tasks" subscribes to the tasks with recovery mode "ACK_RECOVERY"
+    And 3 consumers in group "tasks" confirm late
+    And the test kills a consumer in a task, with SIGKILL
+    And then the test kills a consumer before its confirmation, with SIGKILL
+    When the producer publishes 24 items, and the run ends
+    Then each event of group "tasks" is finalized once or is a dead letter with its cause
+    And the event of the kill in a task is a confirmed dead letter
+    And the event of the kill before its confirmation is finalized, with attempt 2 or more
+    And no task in group "tasks" ran two times
+
+  Scenario: DLQ_RECOVERY gives confirmed work back, and the task can run two times
+    Given group "tasks" subscribes to the tasks with recovery mode "DLQ_RECOVERY"
+    And 3 consumers in group "tasks" confirm early
+    And each 4th item has a deadline
+    And the test kills a consumer in a task, with pg_terminate_backend
+    And then the test kills a consumer in the task of an item with a deadline, with SIGKILL
+    When the producer publishes 24 items, and the run ends
+    Then each event of group "tasks" is finalized once or is a dead letter with its cause
+    And the event of the kill in a task is finalized, with attempt 2 or more, and its task ran 2 times or more
+    And the event of the kill in the task of an item with a deadline is a confirmed dead letter
+    And the test reports how many tasks in group "tasks" ran two times or more
+
+  Scenario: A poison item becomes a dead letter after the recovery limit, and the other work goes on
+    Given group "tasks" subscribes to the tasks with the default recovery mode and limit
+    And 3 consumers in group "tasks" work serially
+    When the producer publishes 20 items, of which item 5 is poison, and the run ends
+    Then the poison item is an unconfirmed dead letter of group "tasks" after 3 recoveries
+    And 4 consumers died when they took the poison item
+    And each other event of group "tasks" is finalized once
+
+  Scenario: A poison task in DLQ_RECOVERY becomes a confirmed dead letter at the recovery limit
+    Given group "tasks" subscribes to the tasks with recovery mode "DLQ_RECOVERY" and limit 2
+    And 3 consumers in group "tasks" work serially
+    When the producer publishes 20 items, of which item 5 is poison in its task, and the run ends
+    Then each event of group "tasks" is finalized once or is a dead letter with its cause
+    And the poison item is a confirmed dead letter of group "tasks" at the recovery limit, with tasks of attempts 1 to 3
+    And 3 consumers died when they took the poison item
+
+  Scenario Outline: The connection watcher moves the work of a killed consumer in a quiet group
+    Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+    And consumer "A" in group "tasks" holds its work <state>
+    And the producer published 1 item, and consumer "A" holds it
+    And consumer "B" registers in group "tasks"
+    When the test kills consumer "A" while the connection watcher runs, and no new event comes
+    Then consumer "B" gets the item with attempt 2 within 3 intervals of the connection watcher
+    And each event of group "tasks" is finalized once or is a dead letter with its cause
+
+    Examples:
+      | mode         | state       |
+      | ACK_RECOVERY | unconfirmed |
+      | DLQ_RECOVERY | confirmed   |
+
+  Scenario: A producer that sends its input again after a crash publishes each item once
+    Given group "tasks" subscribes to the tasks with recovery mode "ACK_RECOVERY"
+    When the producer publishes 20 items, the test kills it after item 10, and a new producer sends all items again
+    Then the new producer gets the same event ID for each item that the first producer sent
+    And each item has one event in the log, and one publication to group "tasks"
+
+  Scenario: A chaos run in the three recovery modes loses nothing
+    Given group "no" subscribes to the tasks with recovery mode "NO_RECOVERY"
+    And group "ack" subscribes to the tasks with recovery mode "ACK_RECOVERY"
+    And group "dlq" subscribes to the tasks with recovery mode "DLQ_RECOVERY"
+    And 3 consumers in each group, of which 1 confirms late
+    And the test kills consumers at random times, CHAOS_KILLS times (default 6)
+    And the test kills the producer in the middle of its input
+    When the producer publishes CHAOS_EVENTS items (default 60), and the run ends
+    Then in each group, each event is finalized once or is a dead letter with its cause
+    And the new producer gets the same event ID for each item that the first producer sent
+    And each item has one event in the log, and one publication to each group
+    And the test reports the totals of each group

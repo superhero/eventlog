@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+/.agents/
+# The config of each environment stays on its machine (RFC 0058). Only the defaults and the
+# schema are in git.
+/config.*.json
+/config.*.yaml
+/config.*.ini
+!/config.default.json
+!/config.schema.json
+# The generated setup password of the local container (src/config/cli.js).
+/.local/

@@ -1,0 +1,155 @@
+# SOP 0006: Running a benchmark
+
+Serves: ADR A03, A06, A09
+
+## Intent
+
+Performance claims rest on measurements that can be repeated and trusted. A result that
+fails the validity checks is not evidence.
+
+## Steps
+
+1. **Prepare.** `make images` if the images are missing or the Dockerfile changed.
+   Benchmarks run in disposable databases; never reset the development database for them.
+   Each seed is built once for each structure (`sql/`, `lineage/`, `migrations/`, `src/plv8/`,
+   the Dockerfile, `build.js`, `package-lock.json`, listed in `qa/capacity.js`) and kept as
+   a template database in a Docker volume. Each measurement runs on a new copy of the
+   template. When the comparison is done, `make bench-clean` deletes the volumes of the
+   other structures. `ALL=1` also deletes the current one.
+2. **Smoke it.** `make bench` proves the workloads run without errors.
+3. **Measure.** `make bench PROFILE=capacity OUTPUT=.agents/benchmarks/capacity/<name>.json`.
+   For a change to the queue, also run `PROFILE=history`. It seeds the same synthetic queue
+   history for every design, from 1,000 to 10,000,000 rows. Make the data larger when a
+   design must hold for longer use. Keep a smaller size when its result is also important.
+   To compare designs quickly, add `ONLY=<workload>,<workload>`. Run the same selection for
+   each design, and the full profile before the result is final.
+4. **Compare fairly.** `make bench-latency [OUTPUT=<file>] [BASELINE=<file>]`
+   (`@qa:latency`) runs the paired-window comparison of `tests/event-latency.feature` and
+   the engine comparison of `tests/schema-validation-latency.feature`. It takes about 12
+   minutes. Its report goes to `.agents/benchmarks/latency/` by default. `BASELINE` is an
+   earlier report, read only, for the historical Ajv results. `make bench` (`@qa:capacity`)
+   flags a window when the load generator uses 90 % of its CPU quota or more, when a
+   percentile has too few samples (p95 under 200, p99 under 1000), and when the database
+   uses 95 % of its CPU quota. Its writers use the timeouts below. `make bench-micro`
+   (`@qa:microbench`) has the control rule in step 6. The latency comparison uses, for
+   each workload and concurrency level:
+   - an uncached baseline measured the same way as the implementation under test;
+   - four pairs, alternating which side goes first, one three-second window per side;
+   - warm-up and validator priming completed before timing;
+   - equivalent table contents and statistics before each window, and the benchmark
+     database reset between scenarios;
+   - writers with `statement_timeout` one second and `lock_timeout` 750 ms; one extra second
+     for pending calls after a window; five seconds per preparation step, ninety seconds
+     per comparison, twelve minutes for the whole latency feature. Exceeding a deadline
+     fails the run.
+5. **Check validity before reading results.** A latency comparison counts only within
+   these limits (provisional, defined in `tests/event-latency.feature`). `make
+   bench-latency` checks them, and reports a comparison outside a limit as inconclusive,
+   with its reasons:
+
+   | Criterion                                                    | Limit                  |
+   | ------------------------------------------------------------ | ---------------------- |
+   | Paired ratio spread (max − min) divided by the median ratio  | 20 %                   |
+   | Completed in-window calls per latency percentile             | at least 1000          |
+   | p95 client delay before submitting the next call             | 1 ms                   |
+   | CPU of the busiest load-generator worker                     | below 90 % of one core |
+   | Actual lock hold versus its target, and between paired holds | 10 ms                  |
+
+   Too few samples only marks that percentile insufficient. Exceeding a client limit makes
+   the comparison inconclusive, because the client may have limited throughput. Change a
+   limit in the feature, and here, before a run; never after one to accept it.
+6. **Read where the time went.** Each measurement lists the statements that took its
+   server time (ADR A06). Nested statements' times are included in their callers'.
+   `database_cpu_usec_per_event` is the database CPU time for each committed event.
+   Pick the runs from the kind of change (ADR A09):
+
+   | Change                                         | Runs                                                                |
+   | ---------------------------------------------- | ------------------------------------------------------------------- |
+   | Write-path cost: an index, a trigger, a check  | `make bench-micro`                                                  |
+   | Validation design: the cache, the engine       | `make bench-micro`, then `make bench-latency`                       |
+   | Read plans: which index, buffers, rows removed | `make bench PLANS_ONLY=1`                                           |
+   | An index                                       | both of the above                                                   |
+   | Concurrency: locks, assignment, timeouts       | `make bench PROFILE=capacity`, A and B                              |
+   | Pacing: the window and the delivery under load | `make bench PROFILE=capacity JOBS=1 ONLY=publish-paced`             |
+   | Before a merge                                 | `make bench` (smoke), then `PROFILE=quick` and `make bench-compare` |
+   | Nightly or weekly, and a release               | `make bench PROFILE=capacity`: every cell three times               |
+
+   - `make bench PROFILE=quick OUTPUT=<file>` runs the capacity workloads below 10,000,000
+     rows once each, with 1 and 4 writers: about 10 minutes, 15 when the structure changed
+     and the seeds are built again. It finds errors and large regressions, not small ones.
+   - `make bench-compare REFERENCE=<last full run of main> REPORT=<file>` judges the quick
+     run against the full run, cell by cell: the rate, the database CPU per event, errors,
+     the index and buffers of each list read, and each recovery. A cell is flagged above
+     the margin, 25 % by default. It exits 1 when a cell is flagged or a run is not
+     complete.
+   - A flag is not yet a regression. About one sample in twenty is more than 20 % off its
+     cell's median, so two or three flags are expected in each quick run. Rerun only the
+     flagged workloads once, with the `make bench ... ONLY=<flagged>` line that
+     `bench-compare` prints, then compare again with `REPORT=<file>,<rerun file>`. A cell
+     is a regression only when both samples are past the margin; errors and a failed
+     recovery count from either sample.
+   - A cell still flagged gets an A/B with `PROFILE=capacity ONLY=<workloads>`, which
+     gives the spread of three repetitions. Read it as the other runs in this step. Never
+     raise the margin to pass a run.
+   - Keep each full run of main as `.agents/benchmarks/capacity/main-<date>.json`; the
+     newest is the reference until the next full run.
+
+   - `make bench-micro` runs the designs in one session, alternating in short rounds
+     after warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a
+     name in its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take
+     about 6 hours. Estimates for each step alone: `validation` about 1 minute,
+     `closed-check` about 1, `group-indexes` about 10, `live-waiting` about 3,
+     `pace-window` about 10, `batch` about 20, `recovery-notify` about 1, `recovery`
+     about 45, `recovery-parts` about 8, `registration` about 10, `roots` about 45,
+     `aggregates` about 15, `idempotent` with `watcher` about 21, `idempotent-lookup`
+     about 30, `watcher-idle` about 20, `schedule-skip` about 4, `watcher-lock` about 2,
+     `watcher-xact` about 2, and `watcher-loop` about 105. `SIZES=<n>[,<n>]` sets the numbers of
+     consumers of `watcher-loop` (default `100,1000`). Each is an integer from 1 to 1000, and they run
+     in ascending order. `SIZES=0` runs only its crash delay. Run a step alone for a
+     decision, with no other load.
+     It is enough only when its seed holds what the step reads. For example, a step that
+     searches the queue history needs that history in the seed (RFC 0029). It cannot
+     show contention between writers (RFC 0031).
+   - Give every new microbenchmark comparison a control design: the same setup, such as
+     the same DDL before each round, with no change. The run is valid only when the
+     control's median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read
+     the control's ratio in the report yourself. Run the designs of a new step in a
+     balanced order (`balanced` in `qa/microbench.js`). In a cycle, the control always runs
+     after the same design, and its time includes the cleanup of that design (RFC 0057, run d). Only
+     the `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`,
+     `recovery`, `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`,
+     `watcher-idle`, `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `registration`,
+     `roots` and `aggregates` steps have a control. The
+     `registration` control's range is 0.95 to 1.05, because of catalog churn and few
+     operations per round (RFC 0038, "Registration cost"). Two steps measure a CPU share
+     of one core, not a ratio. In `watcher-loop`, the run is valid when the control's median
+     share is from -0.10 % to +0.10 % of one core (RFC 0057, run e). In `watcher-idle`, the
+     interval part has no control: a share is valid when its p25 is above zero. Its scan
+     part uses the ratio range above (RFC 0057, run d). The older steps (`validation`,
+     `closed-check`) have none: give one a control before you use it to decide.
+   - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
+     change the tables that a later step reads.
+   - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with
+     untimed reads first, and no write load. Plans and buffers do not depend on the load,
+     because each run reads a fresh copy of a frozen template. Use it to compare sizes,
+     value distributions and settings such as `random_page_cost`.
+   - `JOBS=1` runs the pg_cron jobs, such as the pacer, in each run database. Each
+     measurement then restarts the server twice. `publish-paced` runs only when `ONLY`
+     names it, and only with `JOBS=1`. It waits for a pacer run with enough time left, up
+     to about a minute for each window. For each paced group it reports the largest number
+     of assignments in any window of the pace, and the fraction of the pace delivered, and
+     flags a window above the pace (RFC 0035).
+   - Record an error margin with each comparison. Plans, buffers and rows removed repeat
+     exactly, so their margin is 0. For times and CPU, use the spread of the repetitions
+     in the run, and the known spread between runs on this machine: about 10 % for CPU per
+     event in the capacity run, and the p25–p75 of the microbenchmark ratios.
+   - A difference inside the margin means that both designs are equally fit, or equally
+     unfit. Judge them on other grounds, such as plans and buffers.
+   - Run A and B again only when a decision depends on a difference near the margin.
+     Other sessions load the machine, so a single capacity run can show false timeouts.
+     At 0.5 CPU, a window flagged `cpu_quota_saturated` shows throttling in its p95.
+7. **Report it** in an RFC, with the isolated and the overall result (ADR A09). Judge
+   the change first on the isolated result. For the overall result, report successful
+   throughput, latency percentiles, sample counts, paired ratios and their spread, with
+   drain completions and failed calls reported separately. Raw reports stay in
+   `.agents/benchmarks/` during development.

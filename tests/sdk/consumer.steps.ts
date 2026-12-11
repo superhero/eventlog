@@ -1,0 +1,385 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import type { ClientBase } from 'pg';
+import { Given, Then, When } from 'quickpickle';
+import * as sdk from '../../src/sdk/index.js';
+import { query } from '../../src/sdk/serial.js';
+import type { Login } from './logins.js';
+import type { SdkWorld } from './world.js';
+// The world defines the parameter type {login}, which the steps use.
+import './world.js';
+
+const day = 86_400_000;
+const largeBody = (bytes: number) => ({ text: 'x'.repeat(bytes) });
+
+function consumerId(world: SdkWorld): string
+{
+  assert.ok(world.consumerId, 'the consumer did not identify its connection');
+  return world.consumerId;
+}
+
+// Listen before the registration, because a registration can assign work at once (SOP 0010).
+Given('the consumer identifies its connection, listens, and registers in group {string}', async (world: SdkWorld, group: string) =>
+{
+  const consumer = await world.as('consumer');
+  world.consumerId = await sdk.connectionsIdentify(consumer);
+  await sdk.listen(consumer, world.consumerId, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error), notification => void world.unregistrations.push(notification));
+  await sdk.consumersRegisterWithRetry(consumer, world.name(group));
+});
+
+When('the consumer identifies its connection again', async (world: SdkWorld) =>
+{
+  await world.attempt(async () => sdk.connectionsIdentify(await world.as('consumer')));
+});
+
+Then('the consumer gets the same ID', (world: SdkWorld) =>
+{
+  assert.equal(world.result(), consumerId(world));
+});
+
+Then('the current connection of the consumer is that ID', async (world: SdkWorld) =>
+{
+  assert.equal(await sdk.connectionsCurrent(await world.as('consumer')), consumerId(world));
+});
+
+When('the {login} subscribes group {string} to aggregate {string} and event {string}', async (world: SdkWorld, login: Login, group: string, aggregate: string, event: string) =>
+{
+  await world.append(async () => sdk.registerSubscription(await world.as(login), { consumerGroupName: world.name(group), aggregate: world.name(aggregate), event, version: '1.0' }));
+});
+
+When('the {login} publishes event {string} to aggregate {string} with root {string} and a body of {int} bytes', async (world: SdkWorld, login: Login, event: string, aggregate: string, root: string, bytes: number) =>
+{
+  await world.append(async () => sdk.logInsertAndQueueWithRetry(await world.as(login), { aggregate: world.name(aggregate), root, event, version: '1.0', eventBody: largeBody(bytes) }));
+});
+
+When('the {login} publishes event {string} to aggregate {string} with root {string}, due tomorrow', async (world: SdkWorld, login: Login, event: string, aggregate: string, root: string) =>
+{
+  const dueAt = new Date(Date.now() + day);
+  world.dueAt = dueAt;
+  await world.append(async () => sdk.logInsertAndQueueDueWithRetry(await world.as(login), { aggregate: world.name(aggregate), root, event, version: '1.0', eventBody: {}, dueAt, deadlineAt: new Date(dueAt.getTime() + 60_000) }));
+});
+
+Given('the consumer gets the notification', async (world: SdkWorld) =>
+{
+  await world.notification(world.id);
+});
+
+Then('the consumer gets a notification with root {string} and body {string}', async (world: SdkWorld, root: string, body: string) =>
+{
+  const notification = await world.notification(world.id);
+  assert.deepEqual([notification.root, notification.eventBody, notification.bodyLeftOut], [root, JSON.parse(body), false]);
+});
+
+Then('the notification lists group {string}', async (world: SdkWorld, group: string) =>
+{
+  assert.deepEqual((await world.notification(world.id)).groups, [world.name(group)]);
+});
+
+Then('the consumer gets a notification without its body', async (world: SdkWorld) =>
+{
+  const notification = await world.notification(world.id);
+  assert.deepEqual([notification.bodyLeftOut, notification.eventBody], [true, undefined]);
+});
+
+Then('the consumer completes the notification with the body of {int} bytes and group {string}', async (world: SdkWorld, bytes: number, group: string) =>
+{
+  const complete = await sdk.completeNotification(await world.as('consumer'), await world.as('reader'), await world.notification(world.id));
+  assert.deepEqual(complete.eventBody, largeBody(bytes));
+  assert.deepEqual(complete.groups, [world.name(group)]);
+});
+
+Then('the unconfirmed list of group {string} has the event, with a latency in milliseconds', async (world: SdkWorld, group: string) =>
+{
+  const list = await sdk.consumerQueueReadUnconfirmed(await world.as('reader'), { groupFilter: world.name(group), consumerFilter: consumerId(world) });
+  assert.deepEqual(list.map(work => work.eventId), [world.id]);
+  assert.equal(typeof list[0]?.latencyMilliseconds, 'number');
+  assert.ok(list[0]?.consumerAssignedQueuedEvent instanceof Date);
+});
+
+Then('the consumer reads group {string} for the event', async (world: SdkWorld, group: string) =>
+{
+  assert.deepEqual(await sdk.consumerQueueReadGroups(await world.as('consumer'), world.id), [world.name(group)]);
+});
+
+When('the consumer confirms the event in group {string}', async (world: SdkWorld, group: string) =>
+{
+  await world.attempt(async () => sdk.consumersConfirmWithRetry(await world.as('consumer'), world.name(group), world.id));
+});
+
+When('the consumer finalizes the event in group {string}', async (world: SdkWorld, group: string) =>
+{
+  await world.attempt(async () => sdk.finalizeEvent(await world.as('consumer'), { consumerGroupName: world.name(group), eventId: world.id, consumerId: consumerId(world) }));
+});
+
+When('the consumer handles the event as a dead letter in group {string}', async (world: SdkWorld, group: string) =>
+{
+  await world.attempt(async () => sdk.consumersHandleDeadLetterWithRetry(await world.as('consumer'), world.name(group), world.id));
+});
+
+When('the consumer unregisters from group {string}', async (world: SdkWorld, group: string) =>
+{
+  await world.attempt(async () => sdk.consumersUnregisterWithRetry(await world.as('consumer'), world.name(group)));
+});
+
+Then('the ongoing list of group {string} has the event of this consumer', async (world: SdkWorld, group: string) =>
+{
+  world.result();
+  const list = await sdk.consumerQueueReadOngoing(await world.as('reader'), { groupFilter: world.name(group) });
+  assert.deepEqual(list.map(work => [work.eventId, work.consumerId]), [[world.id, consumerId(world)]]);
+  assert.ok(list[0]?.consumerConfirmedQueuedEvent instanceof Date);
+});
+
+Then('the ongoing list of group {string} is empty', async (world: SdkWorld, group: string) =>
+{
+  world.result();
+  assert.deepEqual(await sdk.consumerQueueReadOngoing(await world.as('reader'), { groupFilter: world.name(group) }), []);
+});
+
+Then('the unassigned list of aggregate {string} has the event, due tomorrow', async (world: SdkWorld, aggregate: string) =>
+{
+  const list = await sdk.consumerQueueReadUnassigned(await world.as('reader'), { aggregateFilter: world.name(aggregate), rowLimit: 10 });
+  assert.deepEqual(list.map(work => work.eventId), [world.id]);
+  assert.equal(list[0]?.consumerDueQueuedEvent?.getTime(), world.dueAt?.getTime());
+  assert.equal(typeof list[0]?.latencyMilliseconds, 'number');
+});
+
+Then('the expired list of group {string} is empty', async (world: SdkWorld, group: string) =>
+{
+  assert.deepEqual(await sdk.consumerQueueReadExpired(await world.as('reader'), { groupFilter: world.name(group) }), []);
+});
+
+Then('the dead-letter list of group {string} is empty', async (world: SdkWorld, group: string) =>
+{
+  assert.deepEqual(await sdk.consumerQueueReadDeadLetters(await world.as('reader'), { groupFilter: world.name(group) }), []);
+});
+
+When('the {login} unregisters the consumer from group {string}', async (world: SdkWorld, login: Login, group: string) =>
+{
+  await world.append(async () => sdk.consumersUnregisterOtherWithRetry(await world.as(login), world.name(group), consumerId(world)));
+});
+
+Then('the consumer gets an unregistration from group {string} by the connection of the {login}', async (world: SdkWorld, group: string, login: Login) =>
+{
+  const notification = await world.unregistration(world.id);
+  assert.deepEqual([notification.consumerGroupName, notification.consumerId, notification.connectionId], [world.name(group), consumerId(world), await sdk.connectionsCurrent(await world.as(login))]);
+});
+
+Then('the consumer gets no unregistration', async (world: SdkWorld) =>
+{
+  world.result();
+  await new Promise(done => setTimeout(done, 200));
+  assert.deepEqual(world.unregistrations, []);
+});
+
+When('the {login} subscribes group {string} to aggregate {string} and event {string}, with recovery mode {string} and limit {int}', async (world: SdkWorld, login: Login, group: string, aggregate: string, event: string, recoveryMode: sdk.RecoveryMode, recoveryLimit: number) =>
+{
+  await world.append(async () => sdk.registerSubscription(await world.as(login), { consumerGroupName: world.name(group), aggregate: world.name(aggregate), event, version: '1.0', recoveryMode, recoveryLimit }));
+});
+
+Given('the consumer registers in group {string}', async (world: SdkWorld, group: string) =>
+{
+  await sdk.consumersRegisterWithRetry(await world.as('consumer'), world.name(group));
+});
+
+Given('the consumer gets the notification with attempt {int}', async (world: SdkWorld, attempt: number) =>
+{
+  assert.equal((await world.notification(world.id)).attempt, attempt);
+});
+
+// The client ends the connection. The server process ends after it, so the step waits until
+// pg_stat_activity no longer lists it: only then does the next assignment find the closure.
+When('the connection of the consumer closes', async (world: SdkWorld) =>
+{
+  const consumer = await world.as('consumer');
+  const pid = (await consumer.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+  assert.ok(pid, 'the consumer has no server process');
+  await world.disconnect('consumer');
+  const owner = await world.as('owner');
+  const deadline = Date.now() + 10_000;
+  while ((await owner.query('SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = $1', [pid])).rowCount)
+  {
+    assert.ok(Date.now() < deadline, `the server process ${pid} of the consumer did not end`);
+    await new Promise(done => setTimeout(done, 50));
+  }
+});
+
+// A new connection is a new consumer (ADR B05).
+When('the consumer connects again, listens, and registers in group {string}', async (world: SdkWorld, group: string) =>
+{
+  const consumer = await world.as('consumer');
+  world.consumerId = await sdk.connectionsIdentify(consumer);
+  await sdk.listen(consumer, world.consumerId, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error));
+  await sdk.consumersRegisterWithRetry(consumer, world.name(group));
+});
+
+Then('the consumer gets the notification with attempt {int}, for group {string}', async (world: SdkWorld, attempt: number, group: string) =>
+{
+  const notification = await world.notification(world.id, attempt);
+  assert.deepEqual(notification.groups, [world.name(group)]);
+});
+
+Then('the consumer completes the notification with attempt {int}', async (world: SdkWorld, attempt: number) =>
+{
+  const complete = await sdk.completeNotification(await world.as('consumer'), await world.as('reader'), await world.notification(world.id, attempt));
+  assert.equal(complete.attempt, attempt);
+});
+
+// The handlers of overlapping notifications (SOP 0010, step 5), and the cost of the chain of a
+// client (src/sdk/serial.ts). The state of a scenario, by world.
+interface Overlap
+{
+  published: string[];
+  results: { eventId: string; groups: string[]; confirmed: string; finalized: string }[];
+  errors: unknown[];
+  current: (string | null)[];
+  failed?: unknown;
+  // The statements that the consumer client has now, and the most at one time.
+  active: number;
+  most: number;
+  restore: () => void;
+}
+
+const overlaps = new WeakMap<SdkWorld, Overlap>();
+
+function overlap(world: SdkWorld): Overlap
+{
+  const found = overlaps.get(world);
+  assert.ok(found, 'the consumer does not listen with the handlers of this scenario');
+  return found;
+}
+
+// Each handler awaits its SDK calls, as a consumer of SOP 0010 does. The handler of a new
+// notification starts while the handler of the last one still finalizes. A count around the
+// query function of the client shows how many statements it had at one time.
+Given('the consumer listens with handlers that complete, confirm and finalize each event', async (world: SdkWorld) =>
+{
+  const consumer = await world.as('consumer');
+  const reader = await world.as('reader');
+  const group = world.name('billing');
+  const id = consumerId(world);
+  const original = consumer.query.bind(consumer) as (...values: unknown[]) => Promise<unknown>;
+  const state: Overlap = {
+    published: [], results: [], errors: [], current: [], active: 0, most: 0,
+    restore: () =>
+    {
+      delete (consumer as unknown as { query?: unknown }).query;
+    },
+  };
+  overlaps.set(world, state);
+  const settle = (): void => void (state.active -= 1);
+  (consumer as unknown as { query: (...values: unknown[]) => Promise<unknown> }).query = (...values: unknown[]) =>
+  {
+    state.active += 1;
+    state.most = Math.max(state.most, state.active);
+    const result = original(...values);
+    result.then(settle, settle);
+    return result;
+  };
+  await sdk.listen(consumer, id, async notification =>
+  {
+    const work = await sdk.completeNotification(consumer, reader, notification);
+    const confirmed = await sdk.consumersConfirmWithRetry(consumer, group, work.eventId);
+    const finalized = await sdk.finalizeEvent(consumer, { consumerGroupName: group, eventId: work.eventId, consumerId: id });
+    state.results.push({ eventId: work.eventId, groups: work.groups, confirmed, finalized });
+  }, error => void state.errors.push(error));
+});
+
+When('the publisher publishes {int} events {string} to aggregate {string}, {int} without their body in the notification, while the consumer sends other SDK calls and a failed call', async (world: SdkWorld, count: number, event: string, aggregate: string, large: number) =>
+{
+  const state = overlap(world);
+  const consumer = await world.as('consumer');
+  const publisher = await world.as('publisher');
+  try
+  {
+    const others = Promise.all(Array.from({ length: count }, () => sdk.connectionsCurrent(consumer)));
+    const failed = sdk.consumersConfirmWithRetry(consumer, world.name('billing'), randomUUID()).then(() => undefined, (error: unknown) => error);
+    for (let index = 0; index < count; index += 1) state.published.push(await sdk.logInsertAndQueueWithRetry(publisher, { aggregate: world.name(aggregate), root: `root-${index}`, event, version: '1.0', eventBody: index < large ? largeBody(9000) : { index } }));
+    [state.current, state.failed] = await Promise.all([others, failed]);
+    const deadline = Date.now() + 20_000;
+    while (state.results.length < count && !state.errors.length && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
+  }
+  finally
+  {
+    state.restore();
+  }
+  await world.attempt(async () => state.results.length);
+});
+
+Then('each call gives its own result, and the failed call gives its own error', (world: SdkWorld) =>
+{
+  const state = overlap(world);
+  assert.deepEqual(state.errors, []);
+  assert.deepEqual(state.results.map(result => result.eventId).sort(), [...state.published].sort());
+  for (const result of state.results)
+  {
+    assert.deepEqual(result.groups, [world.name('billing')]);
+    assert.match(result.confirmed, /^[0-9a-f-]{36}$/u);
+    assert.match(result.finalized, /^[0-9a-f-]{36}$/u);
+  }
+  assert.equal(new Set(state.results.flatMap(result => [result.confirmed, result.finalized])).size, state.results.length * 2);
+  assert.deepEqual(state.current, state.current.map(() => consumerId(world)));
+  assert.ok(state.failed instanceof Error, 'the confirmation of an unknown event did not fail');
+  assert.match((state.failed as { code?: string }).code ?? '', /^[0-9A-Z]{5}$/u, `the failed call has no SQLSTATE: ${String(state.failed)}`);
+});
+
+// The count is the guard, not the warning of node-postgres: pg emits that warning with
+// util.deprecate, so it shows only once in each process.
+Then('the consumer client ran one statement at a time', (world: SdkWorld) =>
+{
+  const state = overlap(world);
+  assert.equal(state.most, 1, `the consumer client had ${state.most} statements at one time`);
+});
+
+// The cost of the chain: isolated, on a client that answers at once, and overall, on the
+// consumer connection. Each case runs the calls one after the other (an empty chain), and all
+// at once (a full chain). The test reports the numbers and asserts no time limit, because the
+// machine load changes them.
+interface ChainCost
+{
+  isolated: { direct: number; empty: number; full: number };
+  overall: { direct: number; empty: number; full: number };
+}
+
+const costs = new WeakMap<SdkWorld, ChainCost>();
+
+async function timed(count: number, call: () => Promise<unknown>, atOnce: boolean): Promise<number>
+{
+  const start = performance.now();
+  if (atOnce) await Promise.all(Array.from({ length: count }, call));
+  else for (let index = 0; index < count; index += 1) await call();
+  return (performance.now() - start) * 1000 / count;
+}
+
+When('the test runs {int} calls on a client that answers at once, and {int} calls on the consumer connection, through the chain and without it', async (world: SdkWorld, isolatedCount: number, overallCount: number) =>
+{
+  const answer = { rows: [] };
+  const instant = { query: () => Promise.resolve(answer) } as unknown as ClientBase;
+  const consumer = await world.as('consumer');
+  const text = 'SELECT connections_current () AS connection_id';
+  // A first round warms up the JIT compiler. Only the second round counts.
+  let isolated = { direct: 0, empty: 0, full: 0 };
+  for (let round = 0; round < 2; round += 1)
+  {
+    isolated = {
+      direct: await timed(isolatedCount, () => instant.query(text), false),
+      empty: await timed(isolatedCount, () => query(instant, text), false),
+      full: await timed(isolatedCount, () => query(instant, text), true),
+    };
+  }
+  const overall = {
+    direct: await timed(overallCount, () => consumer.query(text), false),
+    empty: await timed(overallCount, () => sdk.connectionsCurrent(consumer), false),
+    full: await timed(overallCount, () => sdk.connectionsCurrent(consumer), true),
+  };
+  costs.set(world, { isolated, overall });
+  await world.attempt(async () => overall);
+});
+
+Then('the test reports the cost of the chain for each call', (world: SdkWorld) =>
+{
+  const cost = costs.get(world);
+  assert.ok(cost, 'the test did not measure the chain');
+  const show = (values: { direct: number; empty: number; full: number }): string => `without the chain ${values.direct.toFixed(2)} µs, empty chain ${values.empty.toFixed(2)} µs, full chain ${values.full.toFixed(2)} µs`;
+  console.log(`the chain of a client, for each call: isolated: ${show(cost.isolated)}; overall: ${show(cost.overall)}`);
+});

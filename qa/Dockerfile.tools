@@ -1,0 +1,5 @@
+FROM python:3.13.9-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends pgformatter=5.5-1 ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir sqlfluff==3.5.0
+WORKDIR /work
+ENTRYPOINT []

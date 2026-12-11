@@ -1,0 +1,943 @@
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import pg from 'pg';
+import assert from 'node:assert/strict';
+import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
+import { randomUUID, createHash } from 'node:crypto';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { cpus, availableParallelism, loadavg, release } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { postgresVersion, plv8Version } from './config.js';
+import { sqlFiles } from './format.js';
+import { withoutClosedCheck } from './closed-check.js';
+import { aggregatePartitions } from './aggregate-partitions.js';
+import { capacityOptions, databaseLimits, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery } from './capacity-core.js';
+
+const options = capacityOptions(process.argv.slice(2));
+const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
+const deadline = Date.now() + options.maxSeconds * 1000;
+const execute = promisify(execFile);
+const structure = [...sqlFiles('sql'), ...sqlFiles('lineage'), ...sqlFiles('migrations'), ...readdirSync('src/plv8').filter(file => file.endsWith('.js')).map(file => `src/plv8/${file}`), 'Dockerfile', 'build.js', 'package-lock.json', 'config.schema.json', 'config.default.json', 'build/config.build.json'];
+const fingerprint = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+// The settings are part of the structure: build/config.build.json holds the values that the setup
+// wrote (RFC 0058). Seeded databases are kept between runs (SOP 0006). Roles belong to the cluster, so each
+// structure has its own cluster, in a volume named after it.
+const cacheVolume = `eventlog-bench-${createHash('sha256').update(structure.map(file => `${file}:${fingerprint(file)}`).join('\n')).digest('hex').slice(0, 12)}`;
+// make bench-clean keeps the volume of the current structure.
+if (options.printVolume)
+{
+  console.log(cacheVolume);
+  process.exit(0);
+}
+const report = { format_version: 1, status: 'running', profile: options.profile, started_at: new Date().toISOString(),
+  scope: options.plansOnly ? 'plans of each list read filter, with no load' : 'closed-loop producer, assignment and notification capacity; no consumer acknowledgment or drain',
+  plans_only: options.plansOnly, random_page_cost: options.randomPageCost, sla: null, config: options, database_limits: databaseLimits, measurements: [], curves: [],
+  environment: { cpu_model: cpus()[0]?.model, visible_cpus: availableParallelism(), kernel: release(), shared_host_load_start: loadavg() },
+  source_sha256: Object.fromEntries([...structure, 'qa/capacity.js', 'qa/capacity-core.js'].map(file => [file, fingerprint(file)])), cache: { volume: cacheVolume, templates_built: [] } };
+let container, admin, client, context, readConsumers = [], stop = false;
+const writers = new Set();
+// Each consumer listens, confirms and finalizes on its own connection, one call at a time,
+// as SOP 0010 describes.
+const consumers = new Map();
+const aggregates = Array.from({ length: 4 }, (_, i) => `capacity-${i}`);
+const check = () =>
+{
+  if (stop || Date.now() >= deadline) throw new Error(stop ? 'capacity run canceled' : 'capacity run deadline exceeded');
+};
+process.on('SIGINT', () =>
+{
+  stop = true;
+});
+process.on('SIGTERM', () =>
+{
+  stop = true;
+});
+function connect(uri, writer = false)
+{
+  const connection = new pg.Client({ connectionString: uri, connectionTimeoutMillis: 5000,
+    statement_timeout: writer ? 1000 : 30000, lock_timeout: writer ? 750 : 5000, query_timeout: writer ? 2000 : 35000 });
+  connection.on('error', error =>
+  {
+    // A recovery workload ends a consumer on purpose.
+    if (connection.expectedEnd) return;
+    report.connection_error = error.message; stop = true;
+  });
+  return connection;
+}
+function receive(notice)
+{
+  if (!context) return;
+  try
+  {
+    const tuple = JSON.parse(notice.payload);
+    if (tuple.length !== 9 || tuple[4] !== '1.0' || Buffer.byteLength(notice.payload) >= 8000) throw new Error('invalid capacity notification tuple');
+    const item = { channel: notice.channel, at: performance.now() };
+    const event = context.events.get(tuple[0]);
+    if (event) event.notices.push(item);
+    else context.pending.set(tuple[0], [...(context.pending.get(tuple[0]) ?? []), item]);
+    for (const group of tuple[7]) progress(notice.channel.slice('consumer_'.length), tuple[0], group);
+  }
+  catch (error)
+  {
+    context.notification_errors.push(error.message);
+  }
+}
+// A consumer gets new work only after it confirms its work (RFC 0023), so every consumer
+// confirms each notification. In a lifecycle workload, it also finalizes the event.
+function progress(id, eventId, group)
+{
+  const active = context;
+  const consumer = consumers.get(id);
+  // A recovery workload makes one consumer keep its next event in a group unconfirmed, as a
+  // consumer that crashes while it handles the event.
+  if (consumer.hold === group && !consumer.held)
+  {
+    consumer.held = { eventId, group };
+    return;
+  }
+  active.consumer_work++;
+  consumer.queue = consumer.queue.then(async () =>
+  {
+    try
+    {
+      await consumer.connection.query("CALL consumers_confirm_with_retry ($1, $2::UUID, NULL);", [group, eventId]);
+      if (active.lifecycle) await consumer.connection.query("CALL log_insert_with_retry ('system consumer coordination', $1::TEXT, 'event finalized', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT, 'event_id', $3::TEXT), NULL);", [group, id, eventId]);
+      active.finalized.set(eventId, performance.now());
+      active.waiters.get(eventId)?.();
+    }
+    catch (error)
+    {
+      // A call that was running when its consumer was ended is counted on its own.
+      if (consumer.connection.expectedEnd) active.ended_consumer_errors++;
+      else active.consumer_errors++;
+      if (active.errors.length < 10) active.errors.push({ code: error.code ?? 'CLIENT', message: `consumer: ${error.message.slice(0, 240)}` });
+    }
+    finally
+    {
+      active.consumer_work--;
+    }
+  });
+}
+async function sampleResources()
+{
+  const result = await container.exec(['cat', '/sys/fs/cgroup/cpu.stat', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.peak', '/sys/fs/cgroup/memory.max']);
+  return result.exitCode ? null : resourceCounters(result.output);
+}
+// With distinct groups, each aggregate has its own group, so each event goes to one group.
+function groupsPerEvent(test)
+{
+  return test.distinctGroups ? Math.min(1, test.groups) : test.groups;
+}
+// Aggregate, group and consumer filters, in turn: none, aggregate, group, then group and each
+// consumer. The seed splits the unfinished rows between the live consumers and the closed
+// consumer, so each list is read for consumers with rows and without. Waiting work has no
+// consumer, so the unassigned list has no consumer filter. A quiet-filter workload reads the
+// quiet aggregate and group, the quiet group's consumer with rows, a busy aggregate and group, and
+// combinations of them (RFC 0033). Each filter is reported on its own.
+function readFilters(test)
+{
+  const waiting = test.read === 'unassigned';
+  if (!test.quiet) return [['unfiltered', [null, null, null]], ['aggregate', ['capacity-0', null, null]], ['group', [null, 'capacity-group-0', null]], ...waiting ? [] : readConsumers.map((consumer, index) => [`consumer ${index + 1}`, [null, 'capacity-group-0', consumer]])];
+  const owner = test.read === 'ongoing' ? readConsumers[0] : closedConsumerId(0);
+  return [
+    ['quiet aggregate', ['capacity-0', null, null]], ['quiet group', [null, 'capacity-group-0', null]], ...waiting ? [] : [['quiet consumer', [null, 'capacity-group-0', owner]]],
+    ['busy aggregate', ['capacity-1', null, null]], ['busy group', [null, 'capacity-group-1', null]],
+    // A busy aggregate with the quiet group matches nothing, and a busy group with the quiet
+    // consumer too: each is bounded by the rows of the filter that leads.
+    ['quiet aggregate and group', ['capacity-0', 'capacity-group-0', null]], ['busy aggregate, quiet group', ['capacity-1', 'capacity-group-0', null]],
+    // Each group gets its own aggregate's events, so the busy aggregate and group match in full.
+    ['busy aggregate and group', ['capacity-1', 'capacity-group-1', null]],
+    ...waiting ? [] : [['quiet aggregate, group and consumer', ['capacity-0', 'capacity-group-0', owner]], ['quiet consumer alone', [null, null, owner]], ['busy group, quiet consumer', [null, 'capacity-group-1', owner]]],
+  ];
+}
+function readList(connection, test, filter)
+{
+  if (test.read === 'unassigned') return connection.query("SELECT\n  *\nFROM\n  consumer_queue_read_unassigned ($1, $2);", filter.slice(0, 2));
+  return connection.query(`SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::UUID);`, filter);
+}
+function newContext(test)
+{
+  return { id: randomUUID(), expectedGroups: test.consumersPerGroup ? groupsPerEvent(test) : 0, lifecycle: test.lifecycle, consumer_work: 0, consumer_errors: 0, ended_consumer_errors: 0, finalized: new Map(), waiters: new Map(), attempts: 0, body_bytes_min: Infinity, body_bytes_max: 0, errors: [], handled_errors: 0, sql_errors: 0, failures: [], reads: [], events: new Map(), pending: new Map(), notification_errors: [] };
+}
+async function call(connection, worker, test)
+{
+  const active = context;
+  const token = `${worker}-${++active.attempts}`;
+  const started = performance.now();
+  try
+  {
+    if (test.read)
+    {
+      const filters = readFilters(test);
+      const [label, filter] = filters[active.attempts % filters.length];
+      await readList(connection, test, filter);
+      active.reads.push({ started, finished: performance.now(), label });
+      return;
+    }
+    const body = JSON.stringify({ phase: active.id, token, padding: 'x'.repeat(test.paddingBytes) });
+    active.body_bytes_min = Math.min(active.body_bytes_min, Buffer.byteLength(body));
+    active.body_bytes_max = Math.max(active.body_bytes_max, Buffer.byteLength(body));
+    const aggregate = aggregates[test.sharedAggregate ? 0 : worker];
+    const sql = test.publish ? "CALL log_insert_and_queue_with_retry($1, '1', $2, '1.0', $3::JSONB, NULL)" : "CALL log_insert_with_retry($1, '1', $2, '1.0', $3::JSONB, NULL)";
+    const result = (await connection.query(sql, [aggregate, test.failing ? 'without contract' : 'created', body])).rows[0];
+    assert.ok(result?.event_id, 'write procedure returns event_id or raises');
+    // The event is tracked as soon as it commits, so its notification is expected even if
+    // its lifecycle fails later. Until the lifecycle completes, it does not count.
+    const event = { id: result.event_id, started, finished: performance.now(), incomplete: test.lifecycle, notices: active.pending.get(result.event_id) ?? [] };
+    active.events.set(result.event_id, event);
+    active.pending.delete(result.event_id);
+    if (test.lifecycle)
+    {
+      // The writer waits until the consumer finalizes the event.
+      let timer;
+      const finalized = active.finalized.get(result.event_id) ?? await new Promise(resolve =>
+      {
+        timer = setTimeout(resolve, 5000);
+        active.waiters.set(result.event_id, () => resolve(active.finalized.get(result.event_id)));
+      });
+      clearTimeout(timer);
+      active.waiters.delete(result.event_id);
+      if (finalized === undefined) throw new Error(`event ${result.event_id} was not finalized within 5 s`);
+      event.finished = finalized;
+      event.incomplete = false;
+    }
+  }
+  catch (error)
+  {
+    // A failing workload names an event without a contract, so each call raises this error.
+    if (test.failing && error.message.startsWith('no contract for '))
+    {
+      active.handled_errors++;
+      active.failures.push({ started, finished: performance.now() });
+    }
+    else active.sql_errors++;
+    if (active.errors.length < 10) active.errors.push({ code: error.code ?? 'CLIENT', message: error.message.slice(0, 250) });
+  }
+}
+// Paced work waits for the pacer, so a paced workload does not wait for every notification.
+// It waits only for the consumers' calls, and requires them to succeed.
+async function drainPaced()
+{
+  const end = Date.now() + 10000;
+  while (context.consumer_work && Date.now() < end) await delay(20);
+  assert.equal(context.notification_errors.length, 0, context.notification_errors.join('; '));
+  assert.equal(context.consumer_errors, 0, `every confirmation succeeds: ${JSON.stringify(context.errors)}`);
+  assert.equal(context.pending.size, 0, 'no notifications for unacknowledged events');
+}
+// The pacer job starts at each whole minute and runs for about 55 seconds (RFC 0035). A paced
+// window waits until a run has the window and a margin left, so the job steps the groups
+// throughout the window. False when no run had enough time left.
+async function waitForPacer(needed)
+{
+  const until = Date.now() + 130000;
+  while (Date.now() < until)
+  {
+    check();
+    const left = (await client.query("SELECT\n  55 - EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - query_start)::FLOAT8 AS seconds\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  datname = current_database()\n  AND backend_type <> 'client backend'\n  AND query LIKE 'CALL consumer_queues_pace%'\n  AND state = 'active';")).rows[0]?.seconds;
+    if (left >= needed) return true;
+    await delay(250);
+  }
+  return false;
+}
+// The assignment times of each paced group, in milliseconds, from the event IDs of the stored
+// "event queued" and "event assigned" events that list a consumer for it (RFC 0035).
+async function pacedTimes(test)
+{
+  const groups = test.paces.map((_, group) => `capacity-group-${group}`);
+  const rows = (await client.query("SELECT\n  a.consumer_group_name,\n  pg_catalog.uuid_extract_timestamp (e.event_id) AS assigned_at\nFROM\n  log AS e\n  CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (consumer_group_name, consumer_id)\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event IN ('event queued', 'event assigned')\n  AND a.consumer_id IS NOT NULL\n  AND a.consumer_group_name = ANY ($1::TEXT[]);", [groups])).rows;
+  return groups.map(group => rows.filter(row => row.consumer_group_name === group).map(row => row.assigned_at.getTime()));
+}
+async function drainNotifications()
+{
+  // Waiting work is notified only after a confirmation, so the drain can take longer.
+  const end = Date.now() + 10000;
+  const received = () => [...context.events.values()].reduce((sum, event) => sum + event.notices.length, 0);
+  const expected = context.events.size * context.expectedGroups;
+  while ((received() < expected || context.consumer_work) && Date.now() < end) await delay(20);
+  assert.equal(context.notification_errors.length, 0, context.notification_errors.join('; '));
+  assert.equal(context.consumer_errors, 0, `every confirmation succeeds: ${JSON.stringify(context.errors)}`);
+  assert.equal(context.pending.size, 0, 'no notifications for unacknowledged events');
+  for (const event of context.events.values())
+  {
+    assert.equal(event.notices.length, context.expectedGroups, 'one notification per assigned group');
+    assert.equal(new Set(event.notices.map(notice => notice.channel)).size, context.expectedGroups, 'consumer channels are unique across fixture groups');
+  }
+}
+function databaseUri(username, database)
+{
+  const uri = new URL(container.getConnectionUri());
+  if (username) uri.username = username;
+  uri.pathname = `/${database}`;
+  return uri.toString();
+}
+function consumerId(group, consumer)
+{
+  return `00000000-0000-4000-8000-${String(group).padStart(6, '0')}${String(consumer).padStart(6, '0')}`;
+}
+// The live consumers of each group. A workload with members lists, for each group, the
+// consumers that it shares between groups. Otherwise each group has its own consumers.
+function membersOf(test)
+{
+  if (test.members) return test.members.map(list => list.map(consumer => consumerId(0, consumer)));
+  return Array.from({ length: test.groups }, (_, group) => Array.from({ length: test.consumersPerGroup }, (_, consumer) => consumerId(group, consumer)));
+}
+// A consumer whose connection closed, with its closure recorded (RFC 0026). It keeps the
+// work that it confirmed.
+function closedConsumerId(group)
+{
+  return consumerId(group, 999999);
+}
+// The consumers that restarts left offline in a group.
+function churnConsumerId(group, consumer)
+{
+  return consumerId(group, 100000 + consumer);
+}
+// Each seed is built once as a template database. The name carries a hash of this function,
+// so a changed seed builds a new template.
+async function seedTemplate(test)
+{
+  const unfinished = test.backlog ? test.unfinished ?? Math.min(100, Math.floor(test.backlog / 10)) : 0;
+  const waiting = test.read === 'unassigned';
+  // A live consumer has at most one unconfirmed event in a group (RFC 0023). The
+  // unconfirmed list gets one for each live consumer, unless it measures stuck work.
+  const busy = test.read === 'unconfirmed' && !test.stuck;
+  const name = `seed_${seedVersion}_${test.groups}_${test.consumersPerGroup}_${test.backlog}_${unfinished}_${test.churn}${waiting ? '_waiting' : ''}${test.stuck ? '_stuck' : ''}${busy ? '_busy' : ''}${test.members ? `_m${test.members.map(list => list.join('')).join('x')}` : ''}${test.distinctGroups ? '_distinct' : ''}${test.patterns ? `_p${test.patterns}` : ''}${test.quiet ? '_quiet' : ''}${test.paces ? `_paced${test.paces.map(pace => pace.join('per')).join('_')}` : ''}`;
+  if ((await admin.query("SELECT\n  1\nFROM\n  pg_database\nWHERE\n  datname = $1;", [name])).rowCount) return name;
+  check();
+  const started = performance.now();
+  await admin.query(`CREATE DATABASE ${name}_partial TEMPLATE base;`);
+  const seeder = connect(databaseUri(null, `${name}_partial`));
+  await seeder.connect();
+  try
+  {
+    // The live consumers' connections are placeholders: each run points them at the real
+    // consumer connections (adoption, RFC 0027).
+    const placeholder = "INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\nSELECT\n  t.id,\n  0,\n  'epoch'::TIMESTAMPTZ + ($2::BIGINT * 1000000 + $3::BIGINT + t.n) * INTERVAL '1 microsecond',\n  SESSION_USER\nFROM\n  pg_catalog.unnest($1::UUID[])\n  WITH ORDINALITY AS t (id, n);";
+    const members = membersOf(test);
+    if (test.members) await seeder.query(placeholder, [[...new Set(members.flat())], 0, 0]);
+    for (let group = 0; group < test.groups; group++)
+    {
+      if (!test.members) await seeder.query(placeholder, [members[group], group, 0]);
+      for (const aggregate of test.distinctGroups ? [`capacity-${group}`] : aggregates) await seeder.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ($1, $2, 'created', '1.0');", [`capacity-group-${group}`, aggregate]);
+      for (const id of members[group]) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::UUID);", [`capacity-group-${group}`, id]);
+      // A paced group starts with an empty window (RFC 0035).
+      const pace = test.paces?.[group];
+      if (pace) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group paced', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'events', $2::INTEGER, 'seconds', $3::INTEGER), NULL, $4::UUID);", [`capacity-group-${group}`, pace[0], pace[1], members[group][0]]);
+    }
+    // Subscriptions that never match, each with its own pattern and group (RFC 0038).
+    for (const aggregate of test.patterns ? aggregates : []) await seeder.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  'capacity-pattern-' || n,\n  $1,\n  'other-' || n,\n  '1.0'\nFROM\n  generate_series(1, $2::INTEGER) AS n;", [aggregate, test.patterns]);
+    // Closed and offline consumers are written as their projections would write them (lineage
+    // 0053, 0061, 0012). Triggers are off, so the checks below stand in for the foreign keys.
+    await seeder.query("BEGIN;");
+    await seeder.query("SET LOCAL session_replication_role = REPLICA;");
+    for (let group = 0; group < test.groups; group++)
+    {
+      const closed = [...test.backlog ? [closedConsumerId(group)] : [], ...Array.from({ length: test.churn }, (_, consumer) => churnConsumerId(group, consumer))];
+      if (!closed.length) continue;
+      await seeder.query(placeholder, [closed, group, 500000]);
+      await seeder.query("INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, consumer_offline, pg_session_user)\nSELECT\n  $1,\n  t.id,\n  pg_catalog.now() - INTERVAL '80 days',\n  pg_catalog.now(),\n  SESSION_USER\nFROM\n  pg_catalog.unnest($2::UUID[]) AS t (id);", [`capacity-group-${group}`, closed]);
+      await seeder.query("INSERT INTO connections_closed (connection_id, connection_closed)\nSELECT\n  c.consumer_id,\n  c.consumer_offline\nFROM\n  consumers AS c\nWHERE\n  c.consumer_group_name = $1\n  AND c.consumer_id = ANY ($2::UUID[]);", [`capacity-group-${group}`, closed]);
+    }
+    await seeder.query("COMMIT;");
+    const inconsistent = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumers AS c\n  LEFT OUTER JOIN connections AS n ON n.connection_id = c.consumer_id\n  LEFT OUTER JOIN connections_closed AS d ON d.connection_id = c.consumer_id\nWHERE\n  n.connection_id IS NULL\n  OR c.consumer_online >= c.consumer_offline\n  OR (c.consumer_offline IS NULL) <> (d.connection_id IS NULL)\n  OR c.consumer_offline <> d.connection_closed;")).rows[0].count;
+    assert.equal(inconsistent, 0, 'the seeded consumers match what their projections would write');
+    if (test.backlog)
+    {
+      const registered = membersOf(test);
+      // The same synthetic history for every queue design: the live consumers share work
+      // finalized evenly over the 70 days before the seed, then the unfinished rows. Half of
+      // them are confirmed by the live consumers. The other half were confirmed by the closed
+      // consumer before its connection closed, so they are dead letters (RFC 0029),
+      // written after the closure, as the projection writes them. When the unassigned list is read, that half
+      // waits for a consumer instead, and when stuck work is read, it is unconfirmed. Live
+      // consumers start free, except one unconfirmed event each when the unconfirmed list is
+      // read. Triggers are skipped, so the seed does not depend on the projections.
+      // A quiet seed writes the aggregates capacity-0 to capacity-<groups - 1>, and the base
+      // template has the partitions of capacity-0 to capacity-3 only. The seed creates the
+      // missing partitions as the kernel does. The log rows of these aggregates have no
+      // contract: the foreign key is a trigger, and the seed skips it.
+      await seeder.query(aggregatePartitions(test.quiet ? Array.from({ length: test.groups }, (_, group) => `capacity-${group}`) : ['capacity-0']));
+      await seeder.query("BEGIN;");
+      await seeder.query("SET LOCAL statement_timeout = '15min';");
+      await seeder.query("SET LOCAL session_replication_role = REPLICA;");
+      const seed = { query_timeout: 900000 };
+      await seeder.query({ ...seed, text: "INSERT INTO log (aggregate, root, event, version, event_body)\nSELECT\n  CASE WHEN $2::INTEGER > 0 AND n % 2 = 1 THEN\n    'capacity-' || (1 + n / 2 % $2::INTEGER)\n  ELSE\n    'capacity-0'\n  END,\n  n::TEXT,\n  'created',\n  '1.0',\n  jsonb_build_object('phase', 'seed', 'token', n)\nFROM\n  generate_series(1, $1::INTEGER) AS n;", values: [test.backlog, test.quiet ? test.groups - 1 : 0] });
+      // Triggers are off, so project_aggregates does not run. The seed writes the rows of the
+      // projection aggregates itself, in event order, so each partition is as large as in
+      // production (RFC 0055).
+      await seeder.query({ ...seed, text: "INSERT INTO aggregates (aggregate, root, event_id)\nSELECT\n  aggregate,\n  root,\n  event_id\nFROM\n  log\nWHERE\n  event_body ->> 'phase' = 'seed'\nORDER BY\n  event_id;" });
+      // In a quiet seed, each group gets its own aggregate's events, and group 0 is the quiet one.
+      // The rows go to a temporary table first, and then into the queue in event order, as
+      // publications write them, so the table statistics are like production.
+      const counts = !test.quiet ? {} : Object.fromEntries((await seeder.query("SELECT\n  aggregate,\n  COUNT(*)::INTEGER AS count\nFROM\n  log\nWHERE\n  event_body ->> 'phase' = 'seed'\nGROUP BY\n  aggregate;")).rows.map(row => [row.aggregate, row.count]));
+      if (test.quiet) await seeder.query("CREATE TEMPORARY TABLE quiet_seed (LIKE consumer_queues INCLUDING DEFAULTS) ON COMMIT DROP;");
+      const busyUnfinished = unfinished - 10;
+      for (let group = 0; group < test.groups; group++)
+      {
+        const rows = test.quiet ? counts[`capacity-${group}`] : test.backlog;
+        const rowsUnfinished = !test.quiet ? unfinished : group ? Math.floor(busyUnfinished / (test.groups - 1)) + (group <= busyUnfinished % (test.groups - 1) ? 1 : 0) : 10;
+        assert.ok(rowsUnfinished < rows, 'each group has more history than unfinished rows');
+        await seeder.query({ ...seed, text: `INSERT INTO ${test.quiet ? 'quiet_seed' : 'consumer_queues'} (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event, consumer_dead_lettered_queued_event)
+SELECT
+  $1,
+  seeded.event_id,
+  $9,
+  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[]) THEN
+    ($2::UUID[])[1 + seeded.n % pg_catalog.cardinality($2::UUID[])]
+  WHEN seeded.n > $3 AND seeded.n % 2 = 1 THEN
+    $5::UUID
+  ELSE
+    ($2::UUID[])[1 + seeded.n % pg_catalog.cardinality($2::UUID[])]
+  END,
+  CASE WHEN seeded.n > $3 AND seeded.n % 2 = 1 AND $6::BOOLEAN THEN
+    NULL
+  ELSE
+    timed.finished - INTERVAL '2 seconds'
+  END,
+  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[]) THEN
+    NULL
+  WHEN seeded.n <= $3 OR seeded.n % 2 = 0 OR NOT ($6::BOOLEAN OR $7::BOOLEAN) THEN
+    timed.finished - INTERVAL '1 second'
+  END,
+  CASE WHEN seeded.n <= $3 THEN
+    timed.finished
+  END,
+  CASE WHEN NOT ($8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[])) AND seeded.n > $3 AND seeded.n % 2 = 1 AND NOT ($6::BOOLEAN OR $7::BOOLEAN) THEN
+    pg_catalog.now() + seeded.n * INTERVAL '1 microsecond'
+  END
+FROM
+  (
+    SELECT
+      event_id,
+      pg_catalog.row_number() OVER (ORDER BY event_id) AS n
+    FROM
+      log
+    WHERE
+      aggregate = $9
+      AND event_body ->> 'phase' = 'seed'
+  ) AS seeded
+  CROSS JOIN LATERAL
+  (
+    SELECT
+      pg_catalog.now() - ($4::BIGINT - seeded.n) * INTERVAL '70 days' / $4::BIGINT AS finished
+  ) AS timed;`, values: [`capacity-group-${group}`, registered[group], rows - rowsUnfinished, rows, waiting ? null : closedConsumerId(group), waiting, test.stuck, busy, test.quiet ? `capacity-${group}` : 'capacity-0'] });
+      }
+      if (test.quiet) await seeder.query({ ...seed, text: "INSERT INTO consumer_queues\nSELECT\n  *\nFROM\n  quiet_seed\nORDER BY\n  event_id;" });
+      await seeder.query("COMMIT;");
+      const unconfirmed = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  consumer_id IS NOT NULL\n  AND consumer_confirmed_queued_event IS NULL\n  AND consumer_id <> ALL ($1::UUID[]);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
+      assert.equal(unconfirmed, busy ? test.groups * test.consumersPerGroup : 0, 'a live consumer has at most one unconfirmed event, and only when the unconfirmed list is read');
+      const misfiled = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  (consumer_dead_lettered_queued_event IS NOT NULL) <> (consumer_id = ANY ($1::UUID[])\n    AND consumer_confirmed_queued_event IS NOT NULL\n    AND consumer_finalized_queued_event IS NULL);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
+      assert.equal(misfiled, 0, 'the closed consumer\'s confirmed work is a dead letter, as its projection would write it');
+      const early = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues AS q\n  JOIN connections_closed AS d ON d.connection_id = q.consumer_id\nWHERE\n  q.consumer_dead_lettered_queued_event < d.connection_closed;")).rows[0].count;
+      assert.equal(early, 0, 'a dead letter is written after its connection closed, as its projection would write it');
+    }
+    await seeder.query("SET statement_timeout = '15min';");
+    await seeder.query({ query_timeout: 900000, text: "VACUUM (FREEZE, ANALYZE) log,\naggregates,\nconsumer_queues,\nconsumers,\nconsumer_groups,\nconsumer_group_routes,\nconnections,\nconnections_closed;" });
+  }
+  finally
+  {
+    await seeder.end();
+  }
+  await admin.query(`ALTER DATABASE ${name}_partial RENAME TO ${name};`);
+  await admin.query(`ALTER DATABASE ${name} WITH IS_TEMPLATE TRUE ALLOW_CONNECTIONS FALSE;`);
+  report.cache.templates_built.push({ name, seconds: (performance.now() - started) / 1000 });
+  console.log(`template ${name} built in ${((performance.now() - started) / 1000).toFixed(0)} s`);
+  return name;
+}
+const seedVersion = createHash('sha256').update(seedTemplate.toString() + aggregatePartitions.toString()).digest('hex').slice(0, 8);
+async function prepare(test, connections, database)
+{
+  check();
+  context = null;
+  const registered = membersOf(test);
+  // A read workload assigns nothing, so it needs no consumer connections.
+  if (!test.read)
+  {
+    // Each consumer adopts its seeded connection before its first call (RFC 0027): the
+    // owner points the seeded row at the real connection, in SQL, so the start time keeps
+    // its microseconds. All consumers adopt before any registers, because a registration
+    // checks the group's other consumers.
+    for (const id of new Set(registered.flat()))
+    {
+      const connection = connect(databaseUri('capacity_consumer', database), true);
+      writers.add(connection);
+      await connection.connect();
+      const { pid } = (await connection.query("SELECT\n  pg_catalog.pg_backend_pid () AS pid;")).rows[0];
+      consumers.set(id, { connection, pid, groups: registered.flatMap((ids, group) => ids.includes(id) ? [`capacity-group-${group}`] : []), queue: Promise.resolve() });
+      const adopted = await client.query("UPDATE\n  connections AS c\nSET\n  pg_backend_pid = a.pid,\n  pg_backend_start = a.backend_start\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.pid = $2\n  AND c.connection_id = $1;", [id, pid]);
+      assert.equal(adopted.rowCount, 1, 'the seeded connection is adopted');
+    }
+    for (const [id, consumer] of consumers)
+    {
+      const identified = (await consumer.connection.query("CALL connections_identify (NULL);")).rows[0].connection_id;
+      assert.equal(identified, id, 'the consumer connection identifies as its seeded connection');
+      consumer.connection.on('notification', receive);
+      await consumer.connection.query(`LISTEN "consumer_${id}"`);
+    }
+    for (const consumer of consumers.values()) for (const group of consumer.groups) await consumer.connection.query("CALL consumers_register_with_retry ($1, NULL);", [group]);
+  }
+  readConsumers = test.backlog ? [...registered[0] ?? [], closedConsumerId(0)] : registered[0] ?? [];
+  context = newContext(test);
+  for (let i = 0; i < connections.length; i++) await call(connections[i], i, test);
+  await drainNotifications();
+  assert.equal(test.failing ? context.sql_errors : context.handled_errors + context.sql_errors, 0, 'warm-up must succeed');
+  await client.query("DELETE FROM consumer_queues\nWHERE event_id = ANY ($1::UUID[]);", [[...context.events.keys()]]);
+  // The rows of the projection aggregates go with their events (RFC 0055). The key of each
+  // row comes from its event, so each delete is an index lookup.
+  await client.query("DELETE FROM aggregates AS a USING log AS l\nWHERE l.event_id = ANY ($1::UUID[])\n  AND a.aggregate = l.aggregate\n  AND a.root = l.root\n  AND a.event_id = l.event_id;", [[...context.events.keys()]]);
+  await client.query("DELETE FROM log\nWHERE event_id = ANY ($1::UUID[]);", [[...context.events.keys()]]);
+  context = null;
+}
+// The plan of each filtered read, from auto_explain on the admin connection to the run
+// database (RFC 0033). Each filter runs 21 times after the window, so it does not count in
+// the rates. The median duration is the time of the read alone (ADR A09); the plan,
+// buffers and removed rows are those of the first run.
+async function listPlans(test)
+{
+  const notices = [];
+  const listen = notice => notices.push(notice.message);
+  client.on('notice', listen);
+  try
+  {
+    for (const setting of ["LOAD 'auto_explain';", 'SET auto_explain.log_min_duration = 0;', 'SET auto_explain.log_nested_statements = ON;', 'SET auto_explain.log_analyze = ON;', 'SET auto_explain.log_buffers = ON;', 'SET auto_explain.log_timing = ON;', "SET auto_explain.log_level = 'notice';", "SET client_min_messages = 'notice';"]) await client.query(setting);
+    const plans = {};
+    for (const [label, filter] of readFilters(test))
+    {
+      const runs = [];
+      for (let run = 0; run < 21; run++)
+      {
+        notices.length = 0;
+        await readList(client, test, filter);
+        const notice = notices.find(message => message.includes('consumer_queues'));
+        assert.ok(notice, `no plan was captured for the ${label} read`);
+        runs.push({ notice, ...planNumbers(notice) });
+      }
+      const durations = runs.map(run => run.execution_ms).sort((x, y) => x - y);
+      assert.ok(runs[0].index && durations.every(Number.isFinite), `the ${label} plan has no scan or no duration`);
+      const { notice, execution_ms, ...first } = runs[0];
+      plans[label] = { ...first, lines: notice.split('\n').filter(line => /Scan|Sort|Filter|Index Cond|Rows Removed|Buffers/.test(line)).map(line => line.trim()),
+        execution_ms: { median: durations[10], min: durations[0], max: durations[20], samples: durations.length } };
+    }
+    await client.query("RESET auto_explain.log_min_duration;");
+    return plans;
+  }
+  finally
+  {
+    client.off('notice', listen);
+  }
+}
+function printPlans(plans)
+{
+  for (const [label, plan] of Object.entries(plans ?? {})) console.log(`  ${label}: ${plan.index}${plan.sorted ? ' + sort' : ''} buffers=${plan.buffers} removed=${plan.rows_removed} rows=${plan.actual_rows} median=${plan.execution_ms.median.toFixed(3)}ms`);
+}
+// PLANS_ONLY=1: the plans of a read workload, with no load. Plans and buffers do not depend
+// on the load, because each run reads a new copy of a frozen template. Untimed reads come
+// first, so the plans do not measure a cold cache. The filters keep the shape of a window
+// with no reads, so the report reads as a normal one.
+async function measurePlans(test, variant, template, cloneSeconds)
+{
+  for (const [, filter] of readFilters(test)) for (let run = 0; run < 3; run++) await readList(client, test, filter);
+  check();
+  const measurement = { workload: test, variant, writers: 0, repetition: 1, window_seconds: 0, template, clone_seconds: cloneSeconds, random_page_cost: options.randomPageCost,
+    filters: Object.fromEntries(readFilters(test).map(([label]) => [label, { reads_per_second: null, latency: percentiles([]) }])), plans: await listPlans(test), flags: [] };
+  report.measurements.push(measurement);
+  console.log(`${test.name}: plans only variant=${variant} random_page_cost=${options.randomPageCost ?? 'default'}`);
+  printPlans(measurement.plans);
+  check();
+}
+
+async function connectAdmin()
+{
+  admin = connect(container.getConnectionUri());
+  await admin.connect();
+  await admin.query("SET statement_timeout = '15min';");
+}
+
+// pg_cron runs in one database, read at server start (ADR A12). CREATE EXTENSION pg_cron
+// works only in that database, and the launcher keeps a connection to it, which blocks the
+// rename and each copy of the template. So the base is built with pg_cron in it, and the runs
+// have pg_cron in the admin database, where it has no jobs. Without --jobs, the runs measure no
+// job.
+async function cronDatabase(name)
+{
+  if ((await admin.query("SHOW cron.database_name;")).rows[0].cron_database_name === name) return;
+  await admin.query(`ALTER SYSTEM SET cron.database_name = '${name}';`);
+  await admin.end();
+  await container.restart();
+  await connectAdmin();
+}
+
+// --jobs moves pg_cron to the run database, so its jobs, such as the pacer, run during the
+// measurement (ADR A12, RFC 0035). The copy keeps the jobs of the base, which name the database
+// that the base was built in, so they are moved too. After the run, pg_cron goes back to the
+// admin database, so the copy can be dropped. Each move restarts the server.
+async function startJobs(database)
+{
+  await cronDatabase(database);
+  const jobs = connect(databaseUri(null, database));
+  await jobs.connect();
+  try
+  {
+    await jobs.query("SELECT\n  cron.alter_job (jobid, database => current_database())\nFROM\n  cron.job;");
+  }
+  finally
+  {
+    await jobs.end();
+  }
+}
+
+// Each measurement runs on a new copy of its template, so every window starts from the same
+// contents and statistics (SOP 0006).
+async function measure(test, count, repetition, variant)
+{
+  const template = await seedTemplate(test);
+  const database = `run_${randomUUID().replaceAll('-', '')}`;
+  const cloneStarted = performance.now();
+  await admin.query({ query_timeout: 900000, text: `CREATE DATABASE ${database} TEMPLATE ${template} STRATEGY FILE_COPY;` });
+  const cloneSeconds = (performance.now() - cloneStarted) / 1000;
+  const connections = [];
+  try
+  {
+    if (options.jobs) await startJobs(database);
+    client = connect(databaseUri(null, database));
+    await client.connect();
+    if (variant === 'none') await client.query(withoutClosedCheck());
+    // Before the other connections open, so they get it too. The number is checked in
+    // capacityOptions.
+    if (options.randomPageCost !== null)
+    {
+      await client.query(`ALTER DATABASE ${database} SET random_page_cost = ${options.randomPageCost};`);
+      await client.query(`SET random_page_cost = ${options.randomPageCost};`);
+    }
+    if (!report.environment.plv8)
+    {
+      report.environment.plv8 = (await client.query("SELECT\n  extversion\nFROM\n  pg_extension\nWHERE\n  extname = 'plv8';")).rows[0].extversion;
+      assert.equal(report.environment.plv8, plv8Version);
+    }
+    for (let i = 0; i < count; i++)
+    {
+      const connection = connect(databaseUri(test.read ? 'capacity_reader' : 'capacity_writer', database), true);
+      writers.add(connection);
+      connections.push(connection);
+      await connection.connect();
+    }
+    await prepare(test, connections, database);
+    check();
+    if (options.plansOnly)
+    {
+      await measurePlans(test, variant, template, cloneSeconds);
+      return;
+    }
+    const pacerRunning = test.paces ? await waitForPacer(options.seconds + 3) : null;
+    await client.query("SELECT\n  pg_stat_statements_reset ();");
+    const resourcesBefore = await sampleResources();
+    const resourceStart = performance.now();
+    context = newContext(test);
+    const cpuBefore = process.cpuUsage();
+    const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+    loopDelay.enable();
+    // The database clock bounds the paced delivery, because the assignment times come from it.
+    const windowStart = test.paces ? (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime() : null;
+    const start = performance.now();
+    const end = start + options.seconds * 1000;
+    await Promise.all(connections.map(async (connection, worker) =>
+    {
+      while (!stop && Date.now() < deadline && performance.now() < end) await call(connection, worker, test);
+    }));
+    const windowEnd = test.paces ? (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime() : null;
+    if (test.paces) await drainPaced();
+    else await drainNotifications();
+    loopDelay.disable();
+    const cpu = process.cpuUsage(cpuBefore);
+    const drained = performance.now();
+    const resourcesAfter = await sampleResources();
+    // Captured before the verification queries below, so only the workload's statements count.
+    const statements = (await client.query("SELECT\n  LEFT (query, 200) AS query,\n  toplevel,\n  calls::INTEGER,\n  total_exec_time AS total_ms,\n  mean_exec_time AS mean_ms,\n  ROWS::INTEGER\nFROM\n  pg_stat_statements\nWHERE\n  query NOT LIKE '%pg_stat_statements%'\nORDER BY\n  total_exec_time DESC\nLIMIT 10;")).rows;
+    const resourceSeconds = (performance.now() - resourceStart) / 1000;
+    const events = [...context.events.values()];
+    const totals = measuredTotals(test.read ? context.reads : events.filter(event => !event.incomplete), end);
+    const stored = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(DISTINCT event_body ->> 'token')::INTEGER AS tokens\nFROM\n  log\nWHERE\n  event_body ->> 'phase' = $1;", [context.id])).rows[0];
+    const queues = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(consumer_id)::INTEGER AS assigned,\n  COUNT(consumer_finalized_queued_event)::INTEGER AS finalized\nFROM\n  consumer_queues\n  INNER JOIN log USING (event_id)\nWHERE\n  log.event_body ->> 'phase' = $1;", [context.id])).rows[0];
+    assert.equal(stored.count, events.length, 'acknowledged writes match committed events');
+    assert.equal(stored.tokens, events.length, 'no duplicate committed input tokens');
+    assert.equal(queues.count, events.length * groupsPerEvent(test));
+    // Paced work waits for its window, so not every row is assigned.
+    if (!test.paces) assert.equal(queues.assigned, events.length * context.expectedGroups);
+    if (test.lifecycle) assert.equal(queues.finalized, events.filter(event => !event.incomplete).length, 'every completed lifecycle is finalized');
+    const inWindowNotices = events.flatMap(event => event.notices.filter(notice => notice.at <= end).map(notice => notice.at - event.started));
+    const generatorCores = (cpu.user + cpu.system) / 1e6 / ((drained - start) / 1000);
+    const flags = [];
+    if (generatorCores / (report.environment.generator_cpu_quota ?? 1) >= 0.9) flags.push('generator_limited');
+    if (!resourcesBefore || !resourcesAfter) flags.push('database_resource_counters_unavailable');
+    if (!totals.latency.p95_sufficient_samples) flags.push('insufficient_p95_samples');
+    if (!totals.latency.p99_sufficient_samples) flags.push('insufficient_p99_samples');
+    // Each paced group: the largest number of assignments in any window, and the fraction of
+    // the pace delivered in the measurement window (RFC 0035, limits in RFC 0035 row 7).
+    const paced = test.paces ? (await pacedTimes(test)).map((times, group) => ({ consumer_group_name: `capacity-group-${group}`, ...paceDelivery(times, test.paces[group], windowStart, windowEnd) })) : null;
+    if (paced && pacerRunning === false) flags.push('pacer_not_running');
+    if (paced?.some(group => group.above_pace)) flags.push('pace_window_exceeded');
+    if (paced?.some(group => group.delivered_fraction < 0.9)) flags.push('pace_delivered_below_90_percent');
+    // At the CPU quota, the latency shows the throttling of the container, not the database.
+    if (resourcesBefore && resourcesAfter && (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu >= 0.95) flags.push('cpu_quota_saturated');
+    const measurement = { workload: test, variant, writers: count, repetition, window_seconds: options.seconds, template, clone_seconds: cloneSeconds,
+      attempts: context.attempts, body_bytes_min: Number.isFinite(context.body_bytes_min) ? context.body_bytes_min : null, body_bytes_max: context.body_bytes_max, handled_errors: context.handled_errors, sql_errors: context.sql_errors, error_examples: context.errors,
+      consumer_errors: context.consumer_errors, ...totals, committed_events_per_second: totals.in_window_commits / options.seconds,
+      notification_deliveries_in_window: inWindowNotices.length, notification_latency: percentiles(inWindowNotices),
+      failures_per_second: context.failures.filter(failure => failure.finished <= end).length / options.seconds,
+      failure_latency: percentiles(context.failures.filter(failure => failure.finished <= end).map(failure => failure.finished - failure.started)),
+      drain_milliseconds: Math.max(0, drained - end), verified_committed_events: stored.count, verified_queue_rows: queues.count, verified_assigned_rows: queues.assigned, queue_rows_start: test.backlog * (test.quiet ? 1 : test.groups), queue_rows_end: test.backlog * (test.quiet ? 1 : test.groups) + queues.count,
+      database_bytes: Number((await client.query("SELECT\n  pg_database_size(current_database()) AS bytes;")).rows[0].bytes),
+      generator_cpu_cores: generatorCores, generator_event_loop_p99_ms: loopDelay.percentile(99) / 1e6,
+      database_cpu_usec_per_event: cpuPerEvent(resourcesBefore, resourcesAfter, stored.count),
+      database_resources: resourcesBefore && resourcesAfter ? { ...resourcesAfter,
+        interval_seconds: resourceSeconds, cpu_quota_utilization_percent: (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu * 100,
+        throttled_usec_delta: (resourcesAfter.throttled_usec ?? 0) - (resourcesBefore.throttled_usec ?? 0) } : null, statements, flags,
+      ...paced ? { paced, pace_window_ms: windowEnd - windowStart } : {} };
+    if (test.read)
+    {
+      measurement.filters = Object.fromEntries(readFilters(test).map(([label]) =>
+      {
+        const filtered = measuredTotals(context.reads.filter(read => read.label === label), end);
+        return [label, { reads_per_second: filtered.in_window_commits / options.seconds, latency: filtered.latency }];
+      }));
+      measurement.plans = await listPlans(test);
+    }
+    report.measurements.push(measurement);
+    const rate = test.failing ? `failures/s=${measurement.failures_per_second.toFixed(1)} p95=${measurement.failure_latency.p95_ms?.toFixed(2) ?? 'n/a'}ms` : `commits/s=${measurement.committed_events_per_second.toFixed(1)} p95=${totals.latency.p95_ms?.toFixed(2) ?? 'n/a'}ms`;
+    const cpuText = measurement.database_cpu_usec_per_event === null ? 'n/a' : `${Math.round(measurement.database_cpu_usec_per_event)}us`;
+    console.log(`${test.name}: variant=${variant} writers=${count} rep=${repetition} ${rate} cpu/event=${cpuText} errors=${context.handled_errors + context.sql_errors + context.consumer_errors} flags=${flags.join(',') || 'none'}`);
+    printPlans(measurement.plans);
+    for (const group of paced ?? []) console.log(`  ${group.consumer_group_name} (${group.events} per ${group.seconds} s): window max=${group.window_maximum} assigned=${group.assigned_in_window} expected=${group.expected_in_window.toFixed(1)} delivered=${(group.delivered_fraction * 100).toFixed(1)}%`);
+    if (options.profile === 'smoke') assert.equal(context.handled_errors + context.sql_errors + context.consumer_errors, 0, 'smoke workload must have no write errors');
+    check();
+  }
+  finally
+  {
+    context = null;
+    await Promise.allSettled([...consumers.values()].map(consumer => consumer.queue));
+    const consumerConnections = [...consumers.values()].map(consumer => consumer.connection);
+    consumers.clear();
+    await Promise.allSettled([...connections, ...consumerConnections, client].filter(Boolean).map(connection => connection.end()));
+    for (const connection of [...connections, ...consumerConnections]) writers.delete(connection);
+    client = null;
+    if (options.jobs) await cronDatabase('capacity');
+    await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE);`);
+  }
+}
+// A consumer process ends while it holds an unconfirmed event (RFC 0027). The writer
+// publishes in a closed loop before and after, and the report gives the time until another
+// consumer finalizes the held event. In the quiet-group workload, the held event is in a
+// group that gets no publications after the end.
+async function measureRecovery(test, repetition, variant)
+{
+  const template = await seedTemplate(test);
+  const database = `run_${randomUUID().replaceAll('-', '')}`;
+  await admin.query({ query_timeout: 900000, text: `CREATE DATABASE ${database} TEMPLATE ${template} STRATEGY FILE_COPY;` });
+  let writer;
+  try
+  {
+    if (options.jobs) await startJobs(database);
+    client = connect(databaseUri(null, database));
+    await client.connect();
+    if (variant === 'none') await client.query(withoutClosedCheck());
+    writer = connect(databaseUri('capacity_writer', database), true);
+    writers.add(writer);
+    await writer.connect();
+    await prepare(test, [writer], database);
+    context = newContext(test);
+    const victim = consumers.get(membersOf(test)[0][0]);
+    const heldGroup = `capacity-group-${test.recover === 'quiet' ? 1 : 0}`;
+    const heldAggregate = aggregates[test.recover === 'quiet' ? 1 : 0];
+    const window = async () =>
+    {
+      const end = performance.now() + options.seconds * 1000;
+      while (!stop && Date.now() < deadline && performance.now() < end) await call(writer, 0, test);
+    };
+    const finalizedBetween = (from, to) => [...context.finalized.values()].filter(at => at >= from && at <= to).length;
+    const before = performance.now();
+    await window();
+    const beforeEnd = performance.now();
+    // The held event is published outside the closed loop, because no one finalizes it
+    // until the recovery.
+    victim.hold = heldGroup;
+    for (let attempt = 0; !victim.held && attempt < 50; attempt++)
+    {
+      const body = JSON.stringify({ phase: context.id, token: `hold-${attempt}`, padding: 'x'.repeat(test.paddingBytes) });
+      const { event_id: eventId } = (await writer.query("CALL log_insert_and_queue_with_retry($1, '1', $2, '1.0', $3::JSONB, NULL)", [heldAggregate, 'created', body])).rows[0];
+      context.events.set(eventId, { id: eventId, started: performance.now(), finished: performance.now(), incomplete: true, notices: context.pending.get(eventId) ?? [] });
+      context.pending.delete(eventId);
+      const waitUntil = Date.now() + 1000;
+      while (!victim.held && context.finalized.get(eventId) === undefined && Date.now() < waitUntil) await delay(5);
+    }
+    assert.ok(victim.held, 'the ended consumer holds an unconfirmed event');
+    victim.connection.expectedEnd = true;
+    const ended = performance.now();
+    if (test.ending === 'terminate') assert.equal((await client.query("SELECT\n  pg_catalog.pg_terminate_backend($1, 5000) AS ended;", [victim.pid])).rows[0].ended, true);
+    else victim.connection.connection.stream.destroy();
+    const gone = Date.now() + 5000;
+    while ((await client.query("SELECT\n  1\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  pid = $1;", [victim.pid])).rowCount && Date.now() < gone) await delay(5);
+    const backendGone = performance.now();
+    const after = performance.now();
+    await window();
+    const afterEnd = performance.now();
+    const recoveredBy = Date.now() + 10000;
+    while (context.finalized.get(victim.held.eventId) === undefined && Date.now() < recoveredBy) await delay(20);
+    const recovered = context.finalized.get(victim.held.eventId);
+    const unfinished = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\n  INNER JOIN log USING (event_id)\nWHERE\n  log.event_body ->> 'phase' = $1\n  AND consumer_queues.consumer_finalized_queued_event IS NULL;", [context.id])).rows[0].count;
+    const measurement = { kind: 'recovery', workload: test, variant, writers: 1, repetition, window_seconds: options.seconds, template,
+      ending: test.ending, backend_gone_ms: backendGone - ended, recovered: recovered !== undefined, recovery_ms: recovered === undefined ? null : recovered - ended,
+      finalized_per_second_before: finalizedBetween(before, beforeEnd) / ((beforeEnd - before) / 1000),
+      finalized_per_second_after: finalizedBetween(after, afterEnd) / ((afterEnd - after) / 1000),
+      unfinished_events: unfinished, consumer_errors: context.consumer_errors, ended_consumer_errors: context.ended_consumer_errors,
+      handled_errors: context.handled_errors, sql_errors: context.sql_errors, error_examples: context.errors };
+    report.measurements.push(measurement);
+    console.log(`${test.name}: variant=${variant} rep=${repetition} recovered=${measurement.recovered} recovery=${measurement.recovery_ms?.toFixed(1) ?? 'none'}ms backend_gone=${measurement.backend_gone_ms.toFixed(1)}ms finalized/s before=${measurement.finalized_per_second_before.toFixed(1)} after=${measurement.finalized_per_second_after.toFixed(1)} unfinished=${unfinished} errors=${context.consumer_errors + context.handled_errors + context.sql_errors}`);
+    if (options.profile === 'smoke') assert.equal(context.consumer_errors + context.handled_errors + context.sql_errors, 0, 'smoke workload must have no errors');
+    check();
+  }
+  finally
+  {
+    context = null;
+    await Promise.allSettled([...consumers.values()].map(consumer => consumer.queue));
+    const consumerConnections = [...consumers.values()].map(consumer => consumer.connection);
+    consumers.clear();
+    // The ended consumer's connection is already closed.
+    await Promise.allSettled([writer, ...consumerConnections, client].filter(connection => connection && !connection.expectedEnd).map(connection => connection.end()));
+    for (const connection of [writer, ...consumerConnections]) writers.delete(connection);
+    client = null;
+    if (options.jobs) await cronDatabase('capacity');
+    await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE);`);
+  }
+}
+try
+{
+  try
+  {
+    const [quota, period] = readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim().split(' ');
+    report.environment.generator_cpu_quota = quota === 'max' ? null : Math.min(1, Number(quota) / Number(period));
+  }
+  catch
+  {
+    report.environment.generator_cpu_quota = null;
+  }
+  container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
+    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+    .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'capacity' })
+    .withDatabase('capacity').withUsername('capacity_admin').withPassword('qa-only')
+    .withStartupTimeout(120000)
+    .withBindMounts([{ source: cacheVolume, target: '/var/lib/postgresql' }])
+    .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
+  await execute('docker', ['update', '--memory', String(1024 ** 3), '--memory-swap', String(1024 ** 3), '--pids-limit', '128', container.getId()], { timeout: 10000 });
+  const config = JSON.parse((await execute('docker', ['inspect', '--format', '{{json .HostConfig}}', container.getId()], { timeout: 10000 })).stdout);
+  const actualCpu = config.NanoCpus ? config.NanoCpus / 1e9 : config.CpuQuota / config.CpuPeriod;
+  assert.equal(actualCpu, databaseLimits.cpu);
+  assert.equal(config.Memory, 1024 ** 3);
+  assert.equal(config.MemorySwap, config.Memory);
+  report.database_limits = { cpu: actualCpu, memory_bytes: config.Memory, swap_bytes: 0, pids: config.PidsLimit };
+  console.log(`Benchmark cache: volume ${cacheVolume}`);
+  await connectAdmin();
+  // Copies from a stopped run.
+  for (const { datname } of (await admin.query("SELECT\n  datname\nFROM\n  pg_database\nWHERE\n  datname LIKE 'run\\_%'\n  OR datname LIKE 'seed\\_%\\_partial';")).rows) await admin.query(`DROP DATABASE ${datname} WITH (FORCE);`);
+  // Templates of an older seed are never used again.
+  for (const { datname } of (await admin.query("SELECT\n  datname\nFROM\n  pg_database\nWHERE\n  datname LIKE 'seed\\_%'\n  AND datname NOT LIKE $1;", [`seed\\_${seedVersion}\\_%`])).rows)
+  {
+    await admin.query(`ALTER DATABASE ${datname} IS_TEMPLATE FALSE;`);
+    await admin.query(`DROP DATABASE ${datname} WITH (FORCE);`);
+  }
+  // The structure is built once in each volume, as the template that every seed starts from.
+  if (!(await admin.query("SELECT\n  1\nFROM\n  pg_database\nWHERE\n  datname = 'base';")).rowCount)
+  {
+    // A stopped run can leave base_partial and the cluster roles that its build made. A new build
+    // stops on those roles, and bench-clean keeps the volume of the current structure, so only
+    // ALL=1 repairs it. BENCH_VOLUMES limits ALL=1 to this volume, so the other caches stay.
+    if ((await admin.query("SELECT\n  1\nFROM\n  pg_database\nWHERE\n  datname = 'base_partial';")).rowCount)
+    {
+      throw new Error(`incomplete benchmark cache in ${cacheVolume}: a run stopped while it built the structure. To repair it, run: make bench-clean ALL=1 BENCH_VOLUMES=${cacheVolume}`);
+    }
+    await admin.query("CREATE DATABASE base_partial;");
+    await cronDatabase('base_partial');
+    for (const [directory, target] of [['build/init', 'init'], ['migrations', 'migrations']])
+    {
+      for (const file of sqlFiles(directory))
+      {
+        check();
+        const result = await container.exec(['env', 'PGOPTIONS=-c statement_timeout=30000 -c lock_timeout=5000', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'capacity_admin', '-d', 'base_partial', '-f', `/qa/${target}/${file.slice(directory.length + 1)}`]);
+        if (result.exitCode) throw new Error(`${file}: ${result.output}`);
+      }
+    }
+    const base = connect(databaseUri(null, 'base_partial'));
+    await base.connect();
+    try
+    {
+      await base.query("CREATE ROLE capacity_writer LOGIN PASSWORD 'qa-only' IN ROLE writer_log,\npublisher_log;");
+      await base.query("CREATE ROLE capacity_reader LOGIN PASSWORD 'qa-only' IN ROLE reader_consumer_queue;");
+      for (const aggregate of aggregates) await base.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [aggregate]);
+    }
+    finally
+    {
+      await base.end();
+    }
+    await cronDatabase('capacity');
+    await admin.query("ALTER DATABASE base_partial RENAME TO base;");
+    await admin.query("ALTER DATABASE base WITH IS_TEMPLATE TRUE ALLOW_CONNECTIONS FALSE;");
+  }
+  else await cronDatabase('capacity');
+  // Roles belong to the cluster, so a volume built before this role existed gets it here.
+  await admin.query("DO $$\nBEGIN\n  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'capacity_consumer') THEN\n    CREATE ROLE capacity_consumer LOGIN PASSWORD 'qa-only' IN ROLE writer_log;\n  END IF;\nEND;\n$$;");
+  report.environment.postgres = (await admin.query("SHOW server_version;")).rows[0].server_version.split(' ')[0];
+  assert.equal(report.environment.postgres, postgresVersion);
+  report.environment.settings = (await admin.query("SELECT\n  name,\n  setting,\n  unit\nFROM\n  pg_settings\nWHERE\n  name IN ('shared_buffers', 'max_connections', 'synchronous_commit', 'fsync', 'full_page_writes', 'wal_level', 'server_encoding', 'default_transaction_isolation')\nORDER BY\n  name;")).rows;
+  for (let repetition = 1; repetition <= (options.plansOnly ? 1 : options.repetitions); repetition++)
+  {
+    for (const test of workloads(options.profile, options.only))
+    {
+      // One cell for each read workload, with no reader connections: the plans need no load.
+      if (options.plansOnly)
+      {
+        if (test.read) await measure(test, 0, 1, options.variants[0]);
+        else console.log(`${test.name}: skipped, PLANS_ONLY=1 measures only the read workloads`);
+        continue;
+      }
+      const levels = repetition % 2 ? options.writers : [...options.writers].reverse();
+      const variants = repetition % 2 ? options.variants : [...options.variants].reverse();
+      if (repetition > test.repetitions) continue;
+      if (test.recover) for (const variant of variants) await measureRecovery(test, repetition, variant);
+      else for (const count of levels) for (const variant of variants) await measure(test, count, repetition, variant);
+    }
+  }
+  report.status = 'complete';
+}
+catch (error)
+{
+  report.status = 'failed';
+  report.error = error.stack;
+  process.exitCode = 1;
+  console.error(error.stack);
+}
+finally
+{
+  context = null;
+  await Promise.allSettled([...writers].map(connection => connection.end()));
+  for (const connection of [client, admin]) if (connection) await connection.end().catch(() =>
+  {});
+  if (container) await container.stop().catch(error =>
+  {
+    report.cleanup_error = error.message; report.status = 'failed'; process.exitCode = 1;
+  });
+  report.environment.shared_host_load_end = loadavg();
+  report.completed_at = new Date().toISOString();
+  report.curves = options.plansOnly ? [] : workloads(options.profile, options.only).filter(test => !test.recover).flatMap(test => options.variants.map(variant => ({ workload: test.name, variant, points: options.writers.map(count =>
+  {
+    const samples = report.measurements.filter(row => row.workload.name === test.name && row.variant === variant && row.writers === count);
+    const rates = samples.map(row => row.committed_events_per_second);
+    return { writers: count, repetitions: samples.length, median_committed_events_per_second: percentiles(rates).p50_ms,
+      minimum_committed_events_per_second: rates.length ? Math.min(...rates) : null, maximum_committed_events_per_second: rates.length ? Math.max(...rates) : null,
+      median_p95_call_ms: percentiles(samples.map(row => row.latency.p95_ms).filter(value => value !== null)).p50_ms,
+      errors: samples.reduce((sum, row) => sum + row.handled_errors + row.sql_errors, 0), flags: [...new Set(samples.flatMap(row => row.flags))] };
+  }) })));
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
+  console.log(`Capacity ${report.status}; curves only, no SLA. Report: ${output}`);
+}

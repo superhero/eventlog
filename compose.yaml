@@ -1,0 +1,36 @@
+# The values come from the settings (RFC 0058). The make targets set the EVENTLOG_ variables
+# from the config of ENV before they run Docker Compose.
+services:
+  postgres:
+    image: eventlog-postgres:latest
+    build: .
+    environment:
+      POSTGRES_USER: ${EVENTLOG_PG_SETUP_LOGIN:?run Docker Compose through make}
+      POSTGRES_PASSWORD: ${EVENTLOG_PG_SETUP_PASSWORD:?run Docker Compose through make}
+      POSTGRES_DB: ${EVENTLOG_PG_DATABASE:?run Docker Compose through make}
+    ports:
+      # make sets EVENTLOG_PG_PORT from the config (pg.port, RFC 0058). The tests of the targets
+      # (tests/make) set another port, with their own Docker Compose project.
+      - "${EVENTLOG_PG_PORT:?run Docker Compose through make}:5432"
+    volumes:
+      - data:/var/lib/postgresql
+      - type: bind
+        source: ./build/init
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # TCP, not the Unix socket: during the first start the init scripts run on a server that
+      # listens on the socket only, so a socket check reports ready too early.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      # The first start runs all init scripts before TCP opens. Failures in this period do not
+      # count, and a check that passes ends it at once.
+      start_period: 300s
+      start_interval: 1s
+
+volumes:
+  data:

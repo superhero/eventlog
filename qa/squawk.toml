@@ -1,0 +1,5 @@
+# Bootstrap creates fresh objects; these rules are about existing populated tables.
+# Migration checks use Squawk defaults instead of these bootstrap-only exclusions.
+# A structure event runs in the append's transaction, so it cannot build an index
+# concurrently (RFC 0020). On a populated table it blocks writes while it builds (RFC 0021).
+excluded_rules = ["prefer-bigint-over-int", "prefer-robust-stmts", "require-table-schema", "require-lock-timeout", "require-statement-timeout", "require-concurrent-index-creation"]

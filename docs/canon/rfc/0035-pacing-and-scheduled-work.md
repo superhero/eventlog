@@ -1,0 +1,592 @@
+# RFC 0035: Pacing and scheduled work
+
+2026-11-23 · Developer and Claude Code · Outcome: accepted, design revised 2026-11-28, built
+2026-11-29 (ADR E04), measured
+
+Item 9 of the open items. Designs properties P (pacing) and Q (scheduled work) of RFC 0022.
+
+## From RFC 0022
+
+- **P:** a consumer, or a service behind it, must not get more than a set amount of work in
+  a time range, for example 5 events each second.
+- **Q:** work must start at a set time, or again at set times.
+- **Developer:** one model for both: work becomes due at a time, and a trigger assigns due
+  work. pg_cron is probably the best trigger. Each event still maps to one simple outcome.
+  Solve the replay of schedules later.
+
+## Revised design (developer, 2026-11-28)
+
+The review of all branches (RFC 0036, PS1–PS11) found that the first design below cannot
+be replayed. The developer accepted a base rule and three decisions. They replace the
+first design where the two differ.
+
+### Base rule
+
+1. Projections never create pg_cron jobs and never read the clock.
+2. A decision that depends on the clock is made only in the live write path, and stored as
+   an event, such as "event assigned". A replay applies the stored event and never decides
+   again (ADR B02).
+3. A value such as a due time is stored in the event when it is appended.
+
+### Decisions
+
+| #   | Decision                                                                                                                                                                                                                                                                                                                                                                                      | Replaces                                              | Fixes                    |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------ |
+| 1   | **Pacing is a sliding window.** A paced group gets at most `events` assignments in any `seconds`. The last `events` assignment times are stored on the pace row by the projections of "event queued" and "event assigned", from the event IDs. The check updates the row first, so an old snapshot fails with 40001 (ADR C02). No credit, no cap. A quiet group gets its first event at once. | Credit, cap and batch                                 | PS3, PS4, PS10, PS11     |
+| 2   | **One system pg_cron job** for all paced and due work, set up once in the lineage, like the index builder (`lineage/0103`).                                                                                                                                                                                                                                                                   | One job for each paced group, created by a projection | PS1, PS5, PS8, PS9, PS10 |
+| 3   | **A schedule run publishes a normal event:** the stored subject, event, version and body, followed by "schedule run" `{schedule_event_id, event_id, due_at}` (developer, 2026-11-28).                                                                                                                                                                                                         | "schedule run" with a reference only                  | PS6                      |
+
+### Consequences
+
+- **Due time.** The publish entry point with a due time stores it in the body of "event
+  queued", so a replay knows it (PS2). The queue row gets it from there. The entry point
+  never assigns a due event, and passes no event to the assignment. The job assigns it
+  after the time.
+- **Not-due work** (PS7). A partial index cannot compare with the clock. So three partial
+  indexes, each also `AND expired IS NULL`: `(group, event_id) WHERE consumer_id IS NULL
+  AND due IS NULL` for the assignment, `(group, due, event_id) WHERE consumer_id IS NULL
+  AND due IS NOT NULL` for the job, and `(group, deadline, event_id) WHERE consumer_id IS
+  NULL AND deadline IS NOT NULL` for expiry. The unassigned list indexes stay, and exclude
+  expired rows. The job takes a group's eligible work in event order: rows without a due
+  time, and due rows whose time has passed.
+- **The job** runs each minute and loops for about 55 seconds, with a commit and a sleep of
+  100 ms each step. One connection each minute, not each second, so a busy job appends at
+  most one "connection registered" each minute (PS8). It locks one group in each
+  transaction, in name order. Two long-lived workers (index builder, pacer) count against
+  `max_worker_processes`, so `cron.max_running_jobs` is set to 4 (SOP 0008).
+- **The window check** compares with `clock_timestamp()`, because the stored times are the
+  UUIDv7 times of the events. It adds the choices of the current call to the stored times.
+  It reads the times from the RETURNING of its update after the group lock, never from an
+  earlier read.
+- **Window store.** The pace row keeps the last `events` times, so the check reads one row
+  and needs no new queue index. Its write cost is measured with `make bench-micro`, with a
+  control, against a count over an index on the queue.
+- **A released assignment stays in the window.** The pace limits the work that
+  was delivered. Otherwise a closed consumer's work leaves the window, and the group can
+  get up to twice its pace.
+- **The replay of a schedule** whose time has passed: the job decides only in the live
+  path, so a replay applies the stored runs and creates no new ones.
+- **A due time is the earliest time** (developer, 2026-11-28). Work never runs before it,
+  and runs as soon as possible after it. After downtime, the job assigns all due work in
+  event order, within the group's pace.
+- **An optional deadline** (developer, 2026-11-28) is the latest time work may be assigned.
+  It is stored in "event queued" (`deadline_at`). Work assigned before it continues
+  normally. At the deadline, the job appends the system event "event expired" in the live
+  path, under the group lock, only for a row with no consumer. Body `{event_id,
+  consumer_group_name}`. The projection sets `consumer_expired_queued_event` from the event
+  ID, and fails if the row is assigned or expired (ADR B02). Every waiting predicate (the
+  three indexes, the unassigned lists, the assignment query) excludes expired rows.
+  `consumer_queue_read_expired` lists them, indexed as the dead-letter list. Work released
+  after its deadline expires at the next step. For a repeated schedule, each run's
+  deadline is its earliest time plus `deadline_seconds` of "schedule registered". The job
+  computes `deadline_at` and stores it in the run's "event queued". After downtime, every
+  missed run is published in order, and rows past their deadline expire at once. A
+  frequent schedule with a short deadline appends four events for each missed run.
+- **A repeated schedule keeps its next run queued.** The next earliest time is the previous
+  earliest time plus the interval, counted from the schedule, not from when the run ran.
+  After downtime, the missed runs run one after another, in order, and none is skipped.
+  A frequent schedule after long downtime gives many runs at once. A pace on the group
+  limits how fast they are delivered. The schedule row holds `next_due_at`. The
+  projection of "schedule run" sets it to `due_at` plus the interval. The job publishes
+  one run in each transaction when its time has passed. "schedule removed" deletes the
+  row, and published runs stay queued. A schedule references one contract version by
+  foreign key (ADR D02), so the version never changes, and the contract cannot be removed
+  while a schedule uses it. A second registration with the same name replaces the
+  schedule.
+
+### Questions (answered 2026-11-28)
+
+1. A publication in a paced group counts its own choice in the window, in the same
+   transaction. The group lock makes another writer wait.
+2. A run is a normal event, followed by the system event "schedule run"
+   `{schedule_event_id, event_id, due_at}` (developer).
+3. Missed runs after downtime all run, in order (see "A due time is the earliest time").
+4. A loop each minute (see "The job").
+5. A released assignment stays in the window (fable review).
+
+### Revised build plan
+
+Replaces the plan below. Reviewed by fable twice (2026-11-28): ready to build with these edits.
+
+| #   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Contracts: "consumer group paced", "consumer group unpaced", "schedule registered", "schedule removed", "schedule run", "event expired". An optional `due_at` and `deadline_at` in "event queued", whose contract allows no other properties. "schedule registered" `{schedule_name, subject, event, version, body, due_at, interval_seconds, deadline_seconds?}`. "event expired" `{event_id, consumer_group_name}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 2   | The pace table with the last assignment times, its projections, and the updates in the projections of "event queued" and "event assigned": one lookup for each queued group, measured. No job.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 3   | The assignment respects the window, in the group lock. A private step routine with a clock parameter assigns paced work when the window allows. The pace row store, measured against a count over a queue index.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 4   | The due time: the queue column, the three partial indexes, the publish entry point with a due time, due and expiry in the step routine. "event expired", the expired column in every waiting predicate, `consumer_queue_read_expired`. The lists show `due_at` and `deadline_at`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| 5   | The system job, a "job scheduled" event like `lineage/0103`. It calls the step routine with `clock_timestamp()` in a loop each minute, 100 ms steps, one group or one schedule run in each transaction. It identifies only when it appends. `qa/capacity.js` gets an option that keeps `cron.database_name` on the run database (ADR A12).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 6   | Schedules: the table and its projections, no job. "schedule registered" queues the first run with its earliest time. Each run publishes the normal event and "schedule run", and queues the next run. The schedule table has `next_due_at` with an index, and a foreign key to the contract version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 7   | Tests: pgTAP for each event and rule, with a private clock parameter on the assignment. A replay test that a paced and scheduled history gives the same queue. Benchmarks, with limits set before each run (SOP 0006 step 6): `make bench-micro` with a control, the pace row against a count over a queue index, keep the faster. The lookup on an unpaced publication stays inside the control's p25–p75 margin. `make bench-micro` and `make bench PLANS_ONLY=1` for the three indexes: the step and the assignment use them, with 0 rows removed. `make bench PROFILE=capacity`, A and B, jobs on: no window of `seconds` above `events`, at least 90 % delivered, unpaced CPU per event inside the 10 % spread. `make bench` and `PROFILE=capacity` once before the merge. Rules in `qa/replay-order.js` (SOP 0004), scenarios in `tests/*.feature` (SOP 0013). |
+| 8   | Roles for "consumer group paced" and "schedule registered" (ADR C04, SOP 0002, 0004). Docs: an ADR for due work, ADR B05 on job connections, SOP 0008 for `cron.max_running_jobs`, SOP 0010, RFC 0036 PS1–PS11.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+### Build notes (steps 1–4, 2026-11-29)
+
+Decisions taken during the build, where the plan left a detail open.
+
+- **Limits.** `events` is 1–1000 and `seconds` 1–86400, whole numbers, so the window row stays
+  small.
+- **Times in bodies** are UTC strings with microseconds (`…Z`), so the session time zone does
+  not change a body (ADR C02).
+- **Pace table.** `consumer_group_paces`: `pace_events`, `pace_seconds`, and `pace_assigned`,
+  the last times, oldest first. A new pace keeps the newest times that fit. A group that was
+  not paced starts empty.
+- **Window check.** A stored time counts 1 ms longer, because a UUIDv7 time is cut to the
+  millisecond.
+- **Roles.** Pacing goes through `event_streams_insert_with_retry`, as subscriptions do. The
+  due publish entry point is granted to `publisher_event_stream`, the expired list to
+  `reader_consumer_queue`. The step is private. Only the system appends "event expired" and
+  "schedule run". A role for pacing is step 8.
+- **Live path.** Work with a due time waits for the step, also after its time and after a
+  release. The live assignment also skips work past its deadline, by `clock_timestamp()`
+  (coordinator, 2026-11-29), and the step expires it. The choice is stored as "event
+  assigned", so a replay does not read the clock.
+- **Due publish.** `event_streams_insert_and_queue_due(_with_retry)` calls no assignment. A
+  deadline must be after the due time.
+- **Lists.** The unassigned list shows work that is not due yet, and leaves out only expired
+  work (coordinator, 2026-11-29). Each list shows
+  `consumer_due_queued_event` and `consumer_deadline_queued_event`. The expired list has no
+  consumer filter, so it has four indexes.
+- **Schedule events** use subject "consumer coordination", and have contracts only.
+
+### Build notes (steps 5–6, 2026-11-29)
+
+- **The job.** `pacer`, `* * * * *`, runs `consumer_queues_pace ()`. It loops until 55
+  seconds after its start, with a commit and a sleep of 100 ms after each round. The clock is
+  `clock_timestamp()`, read for each step. It removes its own run rows older than 1 hour.
+- **After a cluster start** (RFC 0036, OL6, accepted 2026-11-29), paced and due work waits
+  for the first pacer run. pg_cron does not start a job in the minute when its scheduler
+  starts, so the first run is at the next minute boundary: up to about 1 minute, largest
+  measured 50 s. Due work whose deadline falls in that wait is expired by the first run, not
+  assigned. Live work is not affected. Operators: expect this wait after each restart
+  or failover.
+- **Which groups.** `consumer_queues_step_groups (clock)` lists, without the lock: paced
+  groups with waiting work and room in the window, and groups with due work or a deadline that
+  has passed. One probe on the due and deadline indexes for each group, so a group without a
+  subscription is found too. The step decides again under the lock. A paced group whose
+  consumers are all busy is stepped each round.
+- **A failed step** is logged as a warning and the loop goes on, so one group cannot stop the
+  others (ADR B03: the server log is the record).
+- **Identification.** The pacer does not call `connections_identify`: the append trigger
+  identifies its connection at its first append, so an idle pacer appends nothing.
+- **`cron.max_running_jobs = 4`** in the image, and a QA check. The QA image was rebuilt.
+- **`make bench JOBS=1`** (`--jobs`) moves `cron.database_name` to each run database, and
+  points the copied jobs at it with `cron.alter_job`. After the run it moves back, so the copy
+  can be dropped. Each measurement restarts the server twice, so it starts with cold shared
+  buffers. Default unchanged.
+- **Tests.** pgTAP `pacer.sql`: the job definition, the pacer source, the list of groups.
+  Probe `qa/pacer.js`: the live job assigns committed due work, from its own connection.
+- **Schedule table.** `schedules`: the normalized name, the registration event ID (unique),
+  the stored subject, event, version and body, `schedule_next_due_at` (indexed with the name),
+  the interval and the optional deadline. A foreign key to the contract version, with no
+  cascade, so the contract cannot be removed while a schedule uses it.
+- **Registration** normalizes the schedule name, subject and event (ADR D04), rejects a system
+  subject (42501), and validates the stored body against its contract in the projection. The
+  contract never changes (ADR D02), so a replay gives the same answer and a run cannot fail on
+  the body.
+- **Schedule lock.** The schedule events name no group, so they take no group lock.
+  `schedule_lock` (an advisory lock on the name) is taken by `event_streams_insert_with_retry`
+  before a registration or removal gets its ID, and by the run before it reads the row. So a
+  run and a registration or removal of its schedule commit in ID order, and the projection of
+  "schedule run" can be strict: the run must be the schedule's next one, of its current
+  registration, and its event must be the stored one (55000 otherwise). A replay rule checks
+  the order.
+- **Roles.** Only `publisher_event_stream` appends "schedule registered" and "schedule
+  removed", because the run publishes as the system. Writers get 42501. A dedicated role is
+  step 8.
+- **Runs.** `schedules_run (name, clock, INOUT event_id)` publishes through
+  `event_streams_insert_and_queue_due` (due = the run's due time, deadline = due +
+  `deadline_seconds`), then appends "schedule run". The pacer runs due schedules before it
+  steps groups, at most 100 schedules each round, earliest first, one run of each, so a
+  schedule's missed runs follow each other, one each round (10 each second). A schedule
+  without a matching group publishes only the event.
+
+### Build notes (steps 7–8, 2026-11-29)
+
+- **Failure back-off.** A schedule or group that fails waits before the next try: 0.2 s,
+  doubled after each failure, at most 10 s. The pacer logs each one once in a run, so a
+  persistent failure logs about once a minute. The state is a variable of the run, so no
+  event-sourced state changes. The pacer takes an optional run time, so a probe runs it for
+  3 s against a held group lock, and gets one warning.
+- **Replay test.** pgTAP `pacing-replay.sql` builds a history with a paced group, live and
+  stepped assignments, due work, expiries and a schedule with three missed runs. It removes
+  the history's events and rows, and inserts the stored events again in event_id order. The
+  queue rows, the pace window and the schedule are the same, and no event is appended.
+- **Capacity workload.** `publish-paced`: two groups get every event, paced at 50 and 10
+  events each second, with writers above both paces. Only with `ONLY` and `JOBS=1`, so the
+  default runs keep their meaning. Each window starts when a pacer run has the window and
+  3 s left (`pg_stat_activity`, checked by the pacer probe). For each paced group the report
+  gives the largest number of assignments in any window of its seconds, from the stored
+  "event queued" and "event assigned" times, and the fraction of its pace delivered in the
+  window. Flags: `pace_window_exceeded`, `pace_delivered_below_90_percent`,
+  `pacer_not_running`. Run it with
+  `make bench PROFILE=capacity JOBS=1 ONLY=publish-paced`.
+- **Roles.** `pacer_consumer_group` appends "consumer group paced" and "unpaced", and
+  `scheduler_event_stream` appends "schedule registered" and "removed". Writers and
+  publishers lose these rights (least privilege). The new roles add to the role that calls
+  `event_streams_insert_with_retry`, and grant nothing alone, so no role is widened and no
+  role is granted to a role (ADR C04). A scheduler also needs `publisher_event_stream`,
+  because a schedule publishes later as the system.
+- **Docs.** ADR E04 (time decides work only in the live path), ADR B05 (a job's
+  connection), SOP 0004, 0006, 0008, 0009 and 0010, RFC 0022 P and Q, RFC 0036 PS1–PS11.
+
+## First design (2026-11-23)
+
+Kept as history. The revised design above replaces it where the two differ.
+
+### Model
+
+1. **Due time.** For scheduled work, a queue row gets `consumer_due_queued_event`: SQL
+   NULL means due now. The assignment gives a consumer only work that is due. The lists
+   show work that is not due yet as waiting, with its due time.
+2. **The trigger.** A pg_cron job assigns work when a time rule allows it: a pace (P), or a
+   due time (Q). A job exists only while work waits for it, so no job runs while the
+   system is idle. pg_cron runs at most each second.
+3. **Events.** The other paths still assign at once when the rule allows it: a
+   publication, a confirmation, a registration.
+
+## Pacing (P)
+
+- **Event.** "consumer group paced", subject "consumer coordination", body
+  `{consumer_group_name, events, seconds}`. "consumer group unpaced" removes the pace.
+- **Developer (2026-11-23):** a pace can be high, for example 60 or 100 each second. So
+  the job assigns a batch each time it runs, and the pace sets both how often the job runs
+  and how large the batch is:
+
+  | Pace            | Job runs each | Batch |
+  | --------------- | ------------- | ----- |
+  | 100 each second | 1 s           | 100   |
+  | 60 each second  | 1 s           | 60    |
+  | 10 each minute  | 6 s           | 1     |
+
+- **Interval.** `seconds / events`, but at least 1 s, because pg_cron runs at most each
+  second. pg_cron takes whole seconds from 1 to 59, and whole minutes above that. So an
+  interval is rounded to a schedule that pg_cron supports.
+- **Batch.** Each run adds `events / seconds` × the time since the last run to a credit,
+  and assigns as many events as the whole part of the credit. It keeps the fraction. So a
+  pace such as 7 each minute, or an interval that pg_cron rounds, still gives the right
+  number over time.
+- **Cap.** The credit is at most one batch. So a group that was quiet for a long time does
+  not get a burst above its pace.
+- **Publication.** A publication in a paced group assigns at once while credit remains,
+  and uses it. Work above the credit waits for the next run. So a quiet group still gets
+  its first event without a wait.
+- **One job for each paced group.** The projection of "consumer group paced" creates it,
+  with the group's interval. It runs only while the group has waiting work: it removes
+  itself when the group's queue is empty, and the next publication that waits creates it
+  again.
+- **Cost.** Each run reads the group's oldest waiting rows, up to the batch, from the
+  index that the unassigned list uses.
+
+## Scheduled work (Q)
+
+- **Once.** A new publish entry point takes a due time. The event is stored at once, in
+  the order of the stream. Its queue rows get the due time.
+- **Repeated (developer, 2026-11-23).** The event is stored once, and each run publishes a
+  reference to it:
+  - "schedule registered", subject "consumer coordination", body
+    `{schedule_name, cron, subject, event, version, body}`. Its connection is the one that
+    registered the schedule. The projection validates the body against the contract of
+    `subject`, `event` and `version`, stores the schedule with a foreign key to that
+    contract, and creates a pg_cron job with the schedule's name. pg_cron replaces a job
+    with the same name, so a replay does not create a second job.
+  - Each run appends "schedule run", body `{schedule_event_id}`. Its connection is the
+    pg_cron job's. So the stream shows who defined the event, and who ran it each time.
+  - The run is queued for the groups that subscribe to the scheduled subject and event, with
+    the run's ID as the queue key. The notification carries the scheduled subject, event,
+    version and body, so a consumer handles it as the event itself. It confirms and
+    finalizes the run's ID.
+  - "schedule removed" removes the job. The foreign key keeps a contract that a schedule
+    uses.
+- **Replay** of a schedule whose time has passed: not solved now (developer).
+
+## Prerequisite
+
+pg_cron, shared with RFC 0031: the `Dockerfile`, `shared_preload_libraries`,
+`cron.database_name` set to the event database, and SOP 0008. On RDS, this is a parameter
+group change and a reboot.
+
+## Build plan
+
+In this order. Steps 1 and 2 are shared with RFC 0031.
+
+| #   | Where                                                | Change                                                                                                                                                                                        |
+| --- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `Dockerfile`, `compose.yaml`, `sql/0-extensions.sql` | pg_cron, `shared_preload_libraries`, `cron.database_name`. SOP 0008.                                                                                                                          |
+| 2   | `tests/pgtap/`                                       | pg_cron works from a projection: a rollback removes a scheduled job, and a job can append an event.                                                                                           |
+| 3   | `sql/9-init.sql`                                     | Contracts: "consumer group paced", "consumer group unpaced", "schedule registered", "schedule removed", "schedule run".                                                                       |
+| 4   | `lineage/`                                           | The pace table and its projections, which create and remove the group's job.                                                                                                                  |
+| 5   | `lineage/0047`                                       | The assignment respects the pace: the credit, the cap, and the batch.                                                                                                                         |
+| 6   | `lineage/`                                           | The run of a pace job: add credit, assign the batch, remove the job when the queue is empty. A publication that waits creates it again.                                                       |
+| 7   | `lineage/0016`, the lists                            | `consumer_due_queued_event`. The assignment skips work that is not due. The lists show the due time.                                                                                          |
+| 8   | `lineage/`                                           | The publish entry point with a due time, and the job that assigns due work.                                                                                                                   |
+| 9   | `lineage/`                                           | The schedule table and its projections, which create and remove the pg_cron job. The run appends "schedule run", which is queued with the scheduled event's subject, event, version and body. |
+| 10  | `lineage/0034`, `0052`                               | The notification of a run carries the scheduled event's values.                                                                                                                               |
+| 11  | `tests/pgtap/`, `qa/` probe                          | A pace of 60 each second and of 10 each minute: assignments per run and over time. A run of a schedule: queue, notification, confirmation.                                                    |
+| 12  | `qa/capacity-core.js`                                | A paced workload: the assignments per second stay at the pace under load.                                                                                                                     |
+| 13  | Docs                                                 | A new ADR for due work. SOP 0010: paced groups and scheduled events. RFC 0022 P and Q refer here.                                                                                             |
+| 14  | `tests/*.feature`                                    | Scenarios for each event, the pace, the due time and the schedule run.                                                                                                                        |
+
+## Questions
+
+1. **Scope of a pace:** answered. The group.
+2. **Form of a pace:** answered. A batch each run, at the interval of the pace.
+3. **The trigger:** answered. pg_cron, at the interval of the pace.
+4. **Repeated schedules:** answered. One pg_cron job for each schedule. Each run appends a
+   reference to the stored event.
+
+### Measurement of steps 1–4 (limits set 2026-11-29, before the runs)
+
+The new work for an unpaced publication: one pace lookup by primary key for each group,
+the `consumer_queues_waiting` index, and a heap read for the deadline in the live query.
+
+| Run                                                                                                                                                             | Pass when                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Capacity A/B, A = main, B = `pacing-build`: `publish-unassigned`, `publish-single-group`, `publish-fanout`, `publish-distinct-groups`, `lifecycle-history-1000` | B CPU per event is within 10 % of A in each cell, or lower. No errors.                                                                |
+| `make bench PLANS_ONLY=1` on the read workloads, A and B                                                                                                        | Each list uses the same index as in A, with 0 rows removed. Buffers within 0 of A, or the difference is explained by the new columns. |
+
+Result (2026-11-29):
+
+- **Plans: pass.** Each list uses the same index as in A, with the same buffers and 0 rows
+  removed (`pacing1-plans-A.json`, `pacing1-plans-B.json`).
+- **Capacity A/B: failed in the first run.** `publish-single-group` and `publish-unassigned`
+  were +2 to +4 %. `publish-distinct-groups` at 2 and 4 writers was +11 to +28 %, and
+  `publish-fanout` +7 to +24 % (`pacing1-A.json`, `pacing1-B.json`). A second A/B under a
+  host load of 3–6 did not repeat it: +1 to +9 % on distinct groups. There, a variant
+  without an empty index showed +12 %, so the noise was above the 10 % margin
+  (`pacing-diag-*.json`). The limit is not changed.
+- **Isolated (ADR A09): about 2 % in total.** A microbenchmark of publish and confirm in one
+  group, each design without one part of the change, valid with the control at 1.002
+  (`micro/pacing-diag-2.json`):
+
+  | Part removed                           | Median over B | p25–p75     |
+  | -------------------------------------- | ------------- | ----------- |
+  | `consumer_queues_waiting` index        | 1.001         | 0.973–1.011 |
+  | Deadline test in the live query        | 0.996         | 0.939–1.024 |
+  | Pace updates (0057, 0028, 0030)        | 0.993         | 0.931–1.007 |
+  | All three                              | 0.986         | 0.935–1.000 |
+  | All three, and main's index predicates | 0.963         | 0.928–1.003 |
+
+- **Decision:** keep the design. Each part is below 1 %, and inside the spread. The
+  alternatives are worse: without the index, the live query walks due work through a
+  filter. A read instead of the pace update would decide from an old snapshot (ADR C02).
+  The deadline test is required. The waiting query plan is 2 buffers in A and B. Repeat
+  the capacity A/B before the merge, when the host is quiet.
+
+### Measurement of steps 5–8 and before the merge (limits set 2026-11-29, before the runs)
+
+| Run                                                                             | Pass when                                                                                                                                                        |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make bench PROFILE=capacity JOBS=1 ONLY=publish-paced`                         | For each paced group, the window maximum is at most `events`, and at least 90 % is delivered. No `pacer_not_running` flag. No errors.                            |
+| Capacity A/B again (A = main, B = this branch), the five workloads of steps 1–4 | B CPU per event within 10 % of A in each cell, or lower. No errors.                                                                                              |
+| `make bench` (smoke)                                                            | No errors.                                                                                                                                                       |
+| `make bench PROFILE=capacity`                                                   | No errors. CPU per event of each cell within 10 % of `main-2026-11-28-night.json`, or lower, where that run has the cell. That run had JIT on (before RFC 0042). |
+
+The plans of the step on the three new indexes are not measured: `PLANS_ONLY` reads the
+lists only. The pgTAP tests check what the step assigns and expires.
+
+#### Index design (limits set 2026-11-29, before the runs)
+
+The first capacity A/B of this section (`pacing2-A.json`, `pacing2-B.json`) had
+`lifecycle-history-1000` at +13 to +18 % CPU per event in B, with tight ranges. Hypothesis:
+the six new partial indexes on `consumer_queues` (due, deadline, and the four of the
+expired list) cost on each write of a queue row. Measured with a microbenchmark of one
+lifecycle cycle in one group of one consumer: publish, confirm and finalize, so four
+appends, one queue insert and two updates. The designs alternate in one session, 30 rounds
+of 1,000 cycles, each round after the same DDL (`micro/pacing-index-2.json`;
+`pacing-index-1.json` is invalid: control 1.026 under a host load of 3.5).
+
+| Limit          | Value                                                                                                                        |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Valid          | Control over B median from 0.98 to 1.02.                                                                                     |
+| Cheaper than B | Median below 0.99 and p75 below 1.00.                                                                                        |
+| Reads          | The step and the expired list on an index in every case, with a seeded set. Plans, buffers and rows removed have a 0 margin. |
+
+Result (control 1.002, valid):
+
+| Design                                          | Median over B | p25–p75     |
+| ----------------------------------------------- | ------------- | ----------- |
+| Without the four expired indexes                | 0.994         | 0.972–1.019 |
+| Without the due and deadline indexes            | 1.009         | 0.981–1.031 |
+| Without all six                                 | 0.989         | 0.924–1.007 |
+| One expired index instead of four               | 1.002         | 0.958–1.035 |
+| Six more partial indexes that hold no row       | 1.025         | 0.995–1.060 |
+| Without the six new triggers on `event_streams` | 0.953         | 0.939–0.961 |
+
+A merged waiting-and-due index `(group, due, event_id)` was 1.001 in the invalid run and
+was dropped: nothing to gain, and the live query then took `consumer_queues_unassigned_group`
+with a filter on the due time.
+
+Plans with a seeded set of 20,010 expired rows in nine groups of five subjects, and 2,000
+due rows: the four indexes read 4–6 buffers with 0 rows removed in every case. One index
+reads 110–398 buffers and removes 5,000–20,000 rows by filter for a subject, a group, or
+both; the rare group reads the whole set. The unfiltered list is the same in both.
+
+- **Decision: keep the six indexes.** No design is cheaper than B outside the spread. An
+  index costs about 0.4 % of a cycle, so the six cost about 2 %, inside the margin, and the
+  one-index list reads the whole expired set for a rare group.
+- **What remains:** the six new triggers on `event_streams`, each with a WHEN clause, cost
+  4.7 % of a cycle (0.939–0.961), on every append. With the pace lookups and the deadline
+  test at about 2 % (steps 1–4), that is most of the measured cost. Fewer triggers, such as
+  one for the schedule events and one for the pace events, would remove most of it. Not
+  changed here.
+- **Also seen, in B as it is:** the step's due query takes `consumer_queues_unassigned_group`
+  with a filter on the due time (999 rows removed in the seeded group), not the due index,
+  because its `ORDER BY event_id LIMIT 1` matches that index. With one group at 92 % of
+  the table and no waiting row, the live waiting query took `consumer_queues_unassigned`
+  with a filter on the group (91 buffers, 2,000 rows removed), not `consumer_queues_waiting`.
+
+Result (2026-11-29):
+
+| Run                                                | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paced workload, jobs on (`pacing-paced.json`)      | Pass. In all 9 cells, the window maximum equals the pace (50 and 10), and 99.0–100 % is delivered. No flags, no errors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Capacity A/B, the five workloads                   | Failed twice: lifecycle +13 to +18 % (`pacing2-*`), then 4 cells at +10 to +14 % (`pacing3-*`). The six new triggers cost 4.7 % of a cycle, so one dispatcher now calls the six projections (lineage 0144). After it (`pacing4-*`), 13 of 15 cells pass at +2 to +9 %. Two fail: distinct groups at 4 writers, +20 % (earlier runs of that cell: +11, +1, −2, +57 %), and fan-out at 2 writers, +10.6 %, with overlapping ranges.                                                                                                                                                                        |
+| `make bench` (smoke, `pacing-smoke.json`)          | Pass. No errors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `make bench PROFILE=capacity` (`pacing-full.json`) | Errors only in `append-failing`, as in the reference. 11 of 69 cells are above 10 % against `main-2026-11-28-night.json`. An A/B of those cells against main with JIT off (`pacing5-*`) passes: −2.5 to +5.5 %, no errors. The churn cells at 4 writers are as high in main, so the reference caused the flags. The unassigned lists keep their indexes with 0 rows removed. They read 2–3 more buffers, and the busy subject-and-group read uses 53 buffers instead of 4: it was an Index Only Scan, and the list now shows the due and deadline columns. The read time changed from 0.031 to 0.035 ms. |
+
+The two A/B cells above the limit are recorded as failed. The limit is not changed. The
+remaining cost is about 5 % for an unpaced write: the indexes about 2 %, the pace checks
+about 2 %, and the guards about 1 %. A feature can cost (developer, 2026-11-28), so the
+build is merged.
+
+### Plans of the step and the assignment (audit A1, 2026-11-29)
+
+Build plan row 7 asked that the step and the assignment use the three new indexes with 0 rows
+removed. It was not measured. The plans are measured here, in the statements as the routines
+run them.
+
+Limits, set before the runs:
+
+| Check                                                                                                                                                                       | Pass when                                                                                                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plans: pgTAP `assignment-plans.sql`, run by `make check`                                                                                                                    | Each statement reads its index, with no Sort and 0 rows removed, for a busy, a quiet and a late group, planned with the values and generic. Only the step's due query may sort, and only the due rows whose time has passed. 0 margin. |
+| Write cost: `make bench-micro`, step `live_waiting`: publish, confirm and finalize in the lifecycle group, the old live query (reference) against the new one and a control | Valid when the control's median over the reference is from 0.98 to 1.02. Pass when the new query's median over the reference is at most the control's p75.                                                                             |
+
+Plans before and after, with the seed of the test: a busy group with 95 % of 21,105 rows
+(18,000 assigned, 2,000 due tomorrow, then 5 due rows whose time has passed, no waiting
+row), nine quiet groups, and a late group. Each statement is read from the routine's source,
+prepared with the routine's parameter types, and run with its values and generic.
+
+| Query                                                     | Before (`aa25120`)                                                                                                                                                                                                 | After                                                                                                           |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Live waiting, and the step's waiting part                 | Values: waiting index for quiet groups, but `consumer_queues_unassigned` for the busy group, 2,305 removed, 45 buffers. Generic: `consumer_queues_unassigned` for every group, 2,021–2,305 removed, 32–45 buffers. | `consumer_queues_waiting` in every case, 0 removed, 2–4 buffers.                                                |
+| Step's due part                                           | Values: `consumer_queues_due` and a Sort, 0 removed, 2–13 buffers. Generic: `consumer_queues_unassigned`, 2,000–2,305 removed, 30–45 buffers.                                                                      | `consumer_queues_due` and a top-N Sort of the due rows whose time has passed, 0 removed, 2–13 buffers, in both. |
+| Step's expiry, pacer's next group and probes (0118, 0141) | Due and deadline indexes, 0 removed, 1–13 buffers.                                                                                                                                                                 | Unchanged.                                                                                                      |
+
+Design (lineage 0057):
+
+- **Waiting queries:** the group is a range, `>= AND <=`, and the order leads with it, as in
+  the lists (RFC 0033). With `=`, the global `(event_id)` index also gives the order, and the
+  generic plan walks every group's unassigned work. With the range, only an index that starts
+  with the group gives the order, and the smallest is the waiting index. No Sort appeared
+  with the statistics of this seed. With statistics that show almost no unassigned work, as
+  after a drained queue, the planner sorts the unassigned work of every group instead (RFC
+  0036, OL1). So both waiting queries are in `consumer_queues_next_waiting` (lineage 0150),
+  with sorting off. A SET clause on the assignment would also apply to every append,
+  projection and due query that it calls, so the setting is on that small function only.
+- **Due query:** the due index is in due-time order. The oldest due work is the smallest
+  event ID among the due rows whose time has passed. These rows are ready work, so the read
+  does not grow with work that is not due yet. The order walk that it replaces grows with
+  every row that is not due yet. `OFFSET 0` keeps `ORDER BY event_id LIMIT 1` outside the
+  scan, so the planner cannot take an index in event order. PostgreSQL 18 has no
+  `min(uuid)`, so a top-N Sort takes the oldest. Rejected: `enable_sort = off`, which forces
+  the order walk, and an index `(group, event_id)` on due rows, which still removes the rows
+  that are not due yet.
+- **Unchanged:** event order across both parts (`LEAST`), the deadline test and the
+  `chosen_events` exclusion. pgTAP `due-work.sql` and `pacing.sql` pass.
+- **Batch (fable review, 2026-11-29):** the first build read all D passed due rows for each
+  choice, so a backlog after downtime cost about D²/2 row reads under the group lock. The
+  step now reads the 100 oldest passed due rows, in event order, once for each visit of a
+  group, and merges them with the waiting part. When a full batch is used up, it reads the
+  next 100 after the batch's last event ID. pgTAP `due-work.sql` checks one step over due
+  rows in a due-time order that differs from the event order, between waiting rows. It also
+  checks the refill: in its rolled-back transaction, it creates the assignment again with a
+  batch of 2. One step with 5 consumers chooses 2 due rows, then a waiting row after the
+  first batch is used up, then 2 due rows from the next batch (RFC 0036, OL5).
+- **Limits that remain:** each read of the batch still reads all D passed due rows, to sort
+  the 100 oldest, and each step reads them at least once. So a drain with k choices for each
+  step costs about D²/(2k) row reads for k up to 100, and about D²/200 above that. With one
+  free consumer the batch gains nothing. Work past its deadline that the step has not
+  expired yet is removed by filter in the live query, for at most one pacer round.
+
+Result (2026-11-29):
+
+| Check                                                    | Result                                                                                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plans (`assignment-plans.sql`)                           | Pass: 8 of 8. On `aa25120` the check fails 3 of 8: the two waiting queries and the due query.                                                                                   |
+| Write cost, run 1 (`micro/audit-a1-live-waiting.json`)   | Invalid: control 0.975 (0.953–1.038). Host load 1.4–1.7.                                                                                                                        |
+| Write cost, run 2 (`micro/audit-a1-live-waiting-2.json`) | Valid: control 0.995 (0.959–1.012). New query 0.998 (0.957–1.051), about 2,000 µs per cycle in each design. Pass: 0.998 is below the control's p75 of 1.012. Host load 1.8–2.3. |
+
+The microbenchmark seed has one group and no unassigned rows, so it measures only the cost
+of the new predicate on the live path. The plan check covers the skewed groups.
+
+### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
+
+The audit asks if the pace row is cheaper than a count of the assigned events over a queue
+index at assignment time. The build plan (step 3, step 7) asked for this measurement, and it
+was not made. `make bench-micro STEP=pace-window` compares the window step alone (ADR A09).
+
+| Design                     | Check                                                                                                                                                                                         | Record                                             |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `row` (lineage, reference) | Update the pace row, count its stored times in the window                                                                                                                                     | Append the time to the row, keep the last `events` |
+| `control`                  | As `row`, on its own group                                                                                                                                                                    | As `row`                                           |
+| `count_index`              | Update the pace row (the lock against an old snapshot, ADR C02), count the group's queue rows assigned in the window, on a new index `(group, assigned time) WHERE assigned time IS NOT NULL` | Only the queue row, with one more index entry      |
+| `count_skip`               | As `count_index`, with only the lineage's indexes: `consumer_queues_last_assigned` `(group, consumer, assigned time)` needs a skip scan                                                       | Only the queue row                                 |
+
+- **One operation** is one transaction: the check, the insert of one assigned queue row
+  (the same in every design), and the record. 1,000 operations for each size in a round, 5
+  warm-up rounds and 40 measured rounds. The designs rotate. Before its round, each design
+  creates its index, or the empty control index, and drops it after.
+- **Sizes:** paces of 10, 100 and 1000 events each second. 10 and 100 are near the paces of
+  the capacity workload, 10 and 50. 1000 is the largest pace: the row's array is about 8 kB,
+  stored out of line, and the count reads 1,000 index entries, the worst case of both
+  designs.
+- **The window is full.** A synthetic clock gives one assignment every `seconds / events`, as
+  in a group that assigns at its pace. So the row holds `events` times and the count finds
+  `events` rows. Every design must return an allowance of 0 in every round, or the run fails.
+- **History:** each group has 20,000 finalized rows from 1,000 consumer IDs. A consumer ID is
+  a connection ID, so a long-lived group has seen many, and the skip scan visits each one.
+- **Same for every design:** triggers and foreign keys off (`session_replication_role`), and
+  `synchronous_commit` off, so the disk's flush time does not hide the step.
+  `plan_cache_mode = force_custom_plan`, so the timed count uses the same custom plan as the
+  EXPLAIN in the report.
+- **Not measured:** a count over queue rows forgets a released assignment, because the release
+  clears the assignment time. So both count designs, as measured, let a group get up to twice
+  its pace after a release (see "A released assignment stays in the window"). `count_index`
+  also adds an index entry to every queue row of every group, paced or not: about 0.4 % of a
+  lifecycle cycle for each index ("Index design" above).
+
+| Limit              | Value                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Valid              | At each size: `control` over `row` median from 0.98 to 1.02, and the allowance check passes.                                           |
+| Cheaper than `row` | Median below 0.99 and p75 below 1.00.                                                                                                  |
+| Dearer than `row`  | Median above 1.01 and p25 above 1.00.                                                                                                  |
+| Plans              | `count_index` reads its new index with 0 rows removed. The report records the index, buffers and rows removed of each count. Margin 0. |
+
+Decision rule:
+
+1. Not valid at any size: no decision. Run the step once more, alone, on a quiet host.
+2. No count design is cheaper than `row` at both 10 and 100, the paces near the capacity
+   workload: keep the pace row, and close B1.
+3. A count design is cheaper at both 10 and 100: keep the pace row for now. B1 stays open for
+   a count design that keeps released assignments in the window. Record whether the count
+   design is dearer at 1000 (the "Dearer" limit), as a cost to weigh with its index cost on
+   unpaced writes.
+
+Run it with `make bench-micro STEP=pace-window OUTPUT=.agents/benchmarks/micro/pace-window-b1.json`.
+
+Result (2026-11-29): no decision (rule 1). Both runs are not valid at pace 10. The pace row
+stays, and B1 stays open.
+
+| Run                               | Host load | Control / row, median (10, 100, 1000) | `count_index` / row, median (p25–p75)                                         | `count_skip` / row, median |
+| --------------------------------- | --------- | ------------------------------------- | ----------------------------------------------------------------------------- | -------------------------- |
+| 1 (`micro/pace-window-b1.json`)   | 2.0–2.2   | 1.063, 0.989, 0.995                   | 10: 1.312 (1.142–1.478). 100: 0.846 (0.813–1.105). 1000: 0.491 (0.474–0.530). | 5.96, 3.13, 1.28           |
+| 2 (`micro/pace-window-b1-2.json`) | 1.6–2.3   | 1.025, 0.996, 0.998                   | 10: 1.444 (1.281–1.977). 100: 0.826 (0.813–1.092). 1000: 0.527 (0.479–0.545). | 6.28, 3.17, 1.39           |
+
+- At pace 10 the row costs about 134 µs, so host noise moves the control out of its limits.
+- `count_index` read its index with 0 rows removed at every pace in both runs. The plan
+  limit passes.
+- Not decided, only observed: in both runs `count_index` costs more than the row at 10, and
+  about half at 1000. Its p75 at 100 is above 1.00, so it is not cheaper at 100 by the limits.
+  `count_skip` costs more at every pace.
+- Next: run the step on a quiet host (load below 1) before B1 is decided.

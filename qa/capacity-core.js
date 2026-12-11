@@ -1,0 +1,303 @@
+import { parseArgs } from 'node:util';
+
+export const databaseLimits = { cpu: 0.5, memoryGiB: 1 };
+
+export function capacityOptions(args)
+{
+  const { values } = parseArgs({ args, options: {
+    profile: { type: 'string', default: 'smoke' },
+    seconds: { type: 'string' }, writers: { type: 'string' }, repetitions: { type: 'string' },
+    output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
+    variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
+  } });
+  if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
+  const smoke = values.profile === 'smoke';
+  // quick runs before a merge: the capacity workloads below 10,000,000 rows, once each, with
+  // 1 and 4 writers. It finds errors and large regressions against the last full run
+  // (make bench-compare). The capacity profile repeats each cell three times, with 1, 2 and 4
+  // writers, for the spread an A/B decision needs (SOP 0006).
+  const quick = values.profile === 'quick';
+  const number = (name, fallback, min, max) =>
+  {
+    const value = Number(values[name] ?? fallback);
+    if (!Number.isFinite(value) || value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}`);
+    return value;
+  };
+  const writers = [...new Set((values.writers ?? (smoke ? '1,2' : quick ? '1,4' : '1,2,4')).split(',').map(Number))];
+  if (!writers.length || writers.some(value => !Number.isInteger(value) || value < 1 || value > 4)) throw new Error('writers must be integers between 1 and 4');
+  const repetitions = number('repetitions', smoke || quick ? 1 : 3, 1, 3);
+  if (!Number.isInteger(repetitions)) throw new Error('repetitions must be an integer');
+  const only = values.only ? values.only.split(',') : null;
+  // check runs the closed-connection check (RFC 0026), none replaces it with one that finds
+  // nothing. Each repetition runs every named variant, in alternating order.
+  const variants = [...new Set((values.variant ?? 'check').split(','))];
+  if (variants.some(variant => !['check', 'none'].includes(variant))) throw new Error('variant must be check or none');
+  // Names are checked here, so a typing error fails before a database is created.
+  if (only) workloads(values.profile, only);
+  // Without the pacer job, paced work waits for the next publication or confirmation, so the
+  // window and the delivery would not measure the pace (RFC 0035).
+  if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
+  // Null keeps the server setting.
+  const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
+  return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
+    maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
+    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false };
+}
+
+// An opt-in workload runs only when ONLY names it, so the default runs keep their meaning.
+export function workloads(profile, only = null, optIn = false)
+{
+  if (only)
+  {
+    const names = workloads(profile, null, true).map(test => test.name);
+    const unknown = only.filter(name => !names.includes(name));
+    if (unknown.length) throw new Error(`unknown workloads in the ${profile} profile: ${unknown.join(', ')}`);
+    return workloads(profile, null, true).filter(test => only.includes(test.name));
+  }
+  const base = { publish: true, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, optIn: false, repetitions: 3 };
+  const cases = [
+    { name: 'append-distinct', publish: false },
+    { name: 'append-shared', publish: false, sharedAggregate: true },
+    // Every append names an event without a contract, so each call raises an error.
+    { name: 'append-failing', publish: false, failing: true },
+    { name: 'publish-no-subscriptions' },
+    { name: 'publish-unassigned', groups: 4 },
+    { name: 'publish-single-group', groups: 1, consumersPerGroup: 2 },
+    { name: 'publish-fanout', groups: 4, consumersPerGroup: 2 },
+    // Each aggregate also has many subscriptions of other groups, each with its own pattern,
+    // and none of them match: the cost of matching at publication (RFC 0038).
+    ...[100, 1000, 10000].map(patterns => ({ name: `publish-patterns-${patterns}`, groups: 1, consumersPerGroup: 2, patterns })),
+    // Each writer's aggregate has its own group, so writers never wait for each other's group
+    // lock. Each publication does the same work as in publish-single-group (RFC 0019).
+    { name: 'publish-distinct-groups', groups: 4, consumersPerGroup: 2, distinctGroups: true },
+    // Queue history grows with every publication, so the sizes reach far beyond a test run.
+    { name: 'publish-history-1000', groups: 1, consumersPerGroup: 2, backlog: 1000 },
+    { name: 'publish-history-10000', groups: 1, consumersPerGroup: 2, backlog: 10000 },
+    { name: 'publish-history-100000', groups: 1, consumersPerGroup: 2, backlog: 100000 },
+    { name: 'publish-history-1000000', groups: 1, consumersPerGroup: 2, backlog: 1000000 },
+    // At this size the queue indexes no longer fit in the database's memory. Each seed takes
+    // minutes, so it runs once.
+    { name: 'publish-history-10000000', groups: 1, consumersPerGroup: 2, backlog: 10000000, repetitions: 1 },
+    // Each event is published, confirmed and finalized: the writes of the whole lifecycle.
+    // One consumer, which confirms and finalizes each event when it is notified. The writer
+    // waits until the event is finalized.
+    { name: 'lifecycle-history-1000', groups: 1, consumersPerGroup: 1, backlog: 1000, lifecycle: true },
+    { name: 'lifecycle-history-100000', groups: 1, consumersPerGroup: 1, backlog: 100000, lifecycle: true },
+    { name: 'lifecycle-history-1000000', groups: 1, consumersPerGroup: 1, backlog: 1000000, lifecycle: true },
+    { name: 'lifecycle-history-10000000', groups: 1, consumersPerGroup: 1, backlog: 10000000, lifecycle: true, repetitions: 1 },
+    // Reads of the ongoing, the unconfirmed and the unassigned list, cycling through their
+    // filters. Work that a consumer confirmed before its connection closed stays unfinished,
+    // so the larger cases keep 1 % of the history unfinished. Half of the unfinished work
+    // belongs to the live consumers, and half to a closed one. A live consumer has at most
+    // one unconfirmed event in a group (RFC 0023). For the unassigned list, the closed
+    // consumer's half waits for a consumer. Otherwise it is confirmed, so it is a dead letter
+    // (RFC 0029).
+    ...['ongoing', 'unconfirmed', 'unassigned', 'dead-letters'].flatMap(read => [
+      { name: `${read}-read-history-1000000`, groups: 1, consumersPerGroup: 2, backlog: 1000000, read },
+      { name: `${read}-read-history-1000000-unfinished-10000`, groups: 1, consumersPerGroup: 2, backlog: 1000000, unfinished: 10000, read },
+      // Many unconfirmed rows exist only as stuck work: a closed consumer's work in a group
+      // that no assignment has checked since (RFC 0027). This is its worst case.
+      ...read === 'unconfirmed' ? [] : [{ name: `${read}-read-history-10000000-unfinished-100000`, groups: 1, consumersPerGroup: 2, backlog: 10000000, unfinished: 100000, read, repetitions: 1 }],
+    ]).map(test => test.read === 'unconfirmed' && test.unfinished ? { ...test, name: 'unconfirmed-read-history-1000000-stuck-5000', stuck: true } : test),
+    // Ten aggregates, each with its own group. The quiet one, capacity-0 in capacity-group-0, has
+    // half of the history but only 10 unfinished rows. The nine busy ones share the other half
+    // and the rest of the unfinished rows. Reads filter by the quiet and by a busy aggregate and
+    // group (RFC 0033). The unconfirmed list reads stuck work, because a live consumer has at
+    // most one unconfirmed event.
+    ...['ongoing', 'unconfirmed', 'unassigned', 'dead-letters'].flatMap(read => [[1000000, 100000], [100000, 10000]].map(([backlog, unfinished]) => ({ name: `${read}-read-quiet-${backlog}-unfinished-${unfinished}`, groups: 10, consumersPerGroup: 2, distinctGroups: true, backlog, unfinished, quiet: true, stuck: read === 'unconfirmed', read }))),
+    { name: 'publish-large-body', groups: 1, consumersPerGroup: 2, paddingBytes: 9000 },
+    // Two paced groups get every event, published above their pace: 50 and 10 events in each
+    // second (RFC 0035). The report gives the largest number of assignments in any window, and
+    // the fraction of the pace delivered. Opt-in, and only with the pacer job (JOBS=1).
+    { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], optIn: true },
+    // Each restart of a consumer leaves its offline consumer rows (ADR B05), so a group
+    // collects them. The selection and the closed-connection check read the group's rows.
+    { name: 'publish-churn-1000', groups: 1, consumersPerGroup: 2, churn: 1000 },
+    { name: 'publish-churn-100000', groups: 1, consumersPerGroup: 2, churn: 100000 },
+    { name: 'lifecycle-churn-100000', groups: 1, consumersPerGroup: 1, churn: 100000, lifecycle: true },
+    // A consumer process ends while it holds an unconfirmed event, ended by the server or by
+    // closing its socket (RFC 0027). In the quiet group, consumer 0 is in groups 0 and 1, with
+    // consumer 2 in group 0 and consumer 1 in group 1, and only group 0 gets publications.
+    ...['terminate', 'socket'].flatMap(ending => [
+      { name: `recover-crash-${ending}`, groups: 1, consumersPerGroup: 2, lifecycle: true, recover: 'crash', ending },
+      { name: `recover-quiet-group-${ending}`, groups: 2, consumersPerGroup: 2, distinctGroups: true, members: [[0, 2], [0, 1]], lifecycle: true, recover: 'quiet', ending },
+    ]),
+  ].map(test => ({ ...base, ...test }));
+  if (profile === 'capacity') return optIn ? cases : cases.filter(test => !test.optIn);
+  // The 10,000,000-row seeds take about 10 minutes to build for each new structure, and each
+  // has a 1,000,000-row sibling on the same path. They stay in the full run.
+  if (profile === 'quick') return cases.filter(test => test.backlog < 10000000 && (optIn || !test.optIn));
+  if (profile === 'history') return cases.filter(test => test.backlog);
+  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
+    .map(test => test.backlog ? { ...test, name: test.name.replace(/\d+$/, '100'), backlog: 100 } : test);
+}
+
+export function percentiles(values)
+{
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = fraction => sorted.length ? sorted[Math.ceil(fraction * sorted.length) - 1] : null;
+  return { samples: sorted.length, p50_ms: at(0.5), p95_ms: at(0.95), p99_ms: at(0.99),
+    p95_sufficient_samples: sorted.length >= 200, p99_sufficient_samples: sorted.length >= 1000 };
+}
+
+export function resourceCounters(output)
+{
+  const cpu = Object.fromEntries([...output.matchAll(/^(\w+) (\d+)$/gm)].map(match => [match[1], Number(match[2])]));
+  const memory = output.split('\n').filter(line => /^(\d+|max)$/.test(line));
+  if (!Number.isFinite(cpu.usage_usec) || memory.length !== 3) return null;
+  return { ...cpu, memory_current_bytes: Number(memory[0]), container_lifetime_peak_bytes: Number(memory[1]),
+    memory_limit_bytes: memory[2] === 'max' ? null : Number(memory[2]) };
+}
+
+// Database CPU time for each committed event. Load from other processes slows the database,
+// but it then commits fewer events in the same CPU time, so this changes far less than the
+// commit rate does. Null when the counters or the events are missing.
+export function cpuPerEvent(before, after, events)
+{
+  if (!before || !after || !events) return null;
+  return (after.usage_usec - before.usage_usec) / events;
+}
+
+export function measuredTotals(events, end)
+{
+  const inWindow = events.filter(event => event.finished <= end);
+  return { in_window_commits: inWindow.length, drain_commits: events.length - inWindow.length,
+    latency: percentiles(inWindow.map(event => event.finished - event.started)) };
+}
+
+// The numbers of one auto_explain notice with ANALYZE, BUFFERS and TIMING: the scan of the
+// queue, the buffers and removed rows of the whole plan, and its duration (RFC 0033).
+export function planNumbers(notice)
+{
+  const lines = notice.split('\n').map(line => line.trim());
+  const scan = lines.find(line => /Scan/.test(line) && line.includes('consumer_queues')) ?? null;
+  const number = (pattern, text = notice) => Number(text.match(pattern)?.[1] ?? 0);
+  return {
+    // A bitmap scan names its index on a line of its own.
+    index: scan?.match(/using (\S+)/)?.[1] ?? (notice.match(/Bitmap Index Scan on (\S+)/) ? `bitmap ${notice.match(/Bitmap Index Scan on (\S+)/)[1]}` : null),
+    sorted: lines.some(line => /^(->\s+)?(Incremental )?Sort\s+\(/.test(line)),
+    actual_rows: scan ? number(/actual (?:time=[\d.]+\.\.[\d.]+ )?rows=([\d.]+)/, scan) : null,
+    buffers: number(/Buffers: shared hit=(\d+)/) + number(/Buffers: shared (?:hit=\d+ )?read=(\d+)/),
+    rows_removed: number(/Rows Removed by Filter: (\d+)/),
+    execution_ms: /duration: [\d.]+ ms/.test(notice) ? number(/duration: ([\d.]+) ms/) : null,
+  };
+}
+
+// The largest number of times, in milliseconds, in any window [t, t + seconds). A UUIDv7 time
+// is cut to the millisecond, and the window check counts a stored time 1 ms longer, so the
+// stored times of a paced group never exceed the pace in such a window (RFC 0035).
+export function windowMaximum(times, seconds)
+{
+  const sorted = [...times].sort((a, b) => a - b);
+  let largest = 0;
+  for (let last = 0, first = 0; last < sorted.length; last++)
+  {
+    while (sorted[last] - sorted[first] >= seconds * 1000) first++;
+    largest = Math.max(largest, last - first + 1);
+  }
+  return largest;
+}
+
+// One paced group's delivery: the window maximum over all its assignment times, and the
+// assignments from `from` to `to`, in milliseconds, against the pace over that time.
+export function paceDelivery(times, [events, seconds], from, to)
+{
+  const largest = windowMaximum(times, seconds);
+  const assigned = times.filter(time => time >= from && time < to).length;
+  const expected = events * (to - from) / 1000 / seconds;
+  return { events, seconds, window_maximum: largest, above_pace: largest > events, assigned_in_window: assigned,
+    expected_in_window: expected, delivered_fraction: expected > 0 ? assigned / expected : null };
+}
+
+// Compares one or more reports with a reference report, cell by cell: the same workload,
+// variant and writer count. Each side's repetitions are reduced to their median, so a full
+// run serves as the reference for a quick run (SOP 0006). A cell is flagged when a report
+// commits fewer events each second, or spends more database CPU for each event, than the
+// reference by more than the margin; when a list read changed its index or sort, or reads
+// more buffers than the margin; and when a recovery took more than twice the reference's
+// time and more than 100 ms longer. With several reports, such as a quick run and a rerun of
+// its flagged workloads, these flags stand only when every report that holds the cell shows
+// them: about one sample in twenty is more than 20 % off its median. Errors and a failed
+// recovery are flagged from any report, also in a cell that the reference lacks. The p95
+// latency is shown, not flagged: it moves with the load on the machine more than the rate
+// does. A plans-only report (writers 0) is compared with the reference cell with the fewest
+// writers, which carries the same plans.
+export function compareReports(reference, reports, margin = 0.25)
+{
+  const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
+  sides.forEach((source, index) =>
+  {
+    if (!Array.isArray(source?.measurements)) throw new Error(`${index ? `report ${index}` : 'the reference'} is not a capacity report`);
+  });
+  const key = (row, writers = row.writers) => `${row.workload.name}\t${row.variant}\t${writers}`;
+  const referenceRows = Map.groupBy(reference.measurements, row => key(row));
+  const lowest = row =>
+  {
+    const counts = reference.measurements.filter(other => other.workload.name === row.workload.name && other.variant === row.variant).map(other => other.writers);
+    return counts.length ? Math.min(...counts) : row.writers;
+  };
+  const groups = sides.map((source, index) => Map.groupBy(source.measurements, row => key(row, index && row.writers === 0 && !referenceRows.has(key(row)) ? lowest(row) : row.writers)));
+  const median = values => percentiles(values.filter(value => Number.isFinite(value))).p50_ms;
+  const change = (before, after) => Number.isFinite(before) && Number.isFinite(after) && before > 0 ? after / before - 1 : null;
+  const percent = value => `${value > 0 ? '+' : ''}${Math.round(value * 100)}%`;
+  const cells = [];
+  for (const id of new Set(groups.flatMap(side => [...side.keys()])))
+  {
+    const [before, ...after] = groups.map(side => side.get(id) ?? []);
+    const present = after.filter(rows => rows.length);
+    const rows = before.length ? before : present[0];
+    const test = rows[0].workload;
+    const kind = rows[0].kind === 'recovery' ? 'recovery' : 'load';
+    const summary = side =>
+    {
+      if (!side.length) return null;
+      const errors = side.reduce((sum, row) => sum + (row.sql_errors ?? 0) + (row.consumer_errors ?? 0), 0);
+      if (kind === 'recovery') return { recovered: side.every(row => row.recovered), recovery_ms: median(side.map(row => row.recovery_ms)), errors };
+      const first = side[0];
+      return { rate: median(side.map(row => test.failing ? row.failures_per_second : row.committed_events_per_second)),
+        cpu_usec_per_event: median(side.map(row => row.database_cpu_usec_per_event)), p95_ms: median(side.map(row => row.latency?.p95_ms)), errors,
+        plans: first.plans ? Object.fromEntries(Object.entries(first.plans).map(([label, plan]) => [label, { index: plan.index, sorted: plan.sorted, buffers: median(side.map(row => row.plans?.[label]?.buffers)) }])) : null };
+    };
+    const cell = { workload: test.name, variant: rows[0].variant, writers: Number(id.split('\t')[2]), kind, plans_only: present.some(rows => rows[0].writers === 0 && rows[0].writers !== Number(id.split('\t')[2])),
+      reference: summary(before), reports: after.map(summary), flags: [] };
+    cells.push(cell);
+    // Hard evidence from any report, with or without a reference cell.
+    const hard = [];
+    for (const report of cell.reports.filter(Boolean))
+    {
+      if (kind === 'recovery' && !report.recovered) hard.push('not recovered');
+      if (report.errors) hard.push(`errors ${report.errors}`);
+    }
+    if (!cell.reference || !present.length)
+    {
+      cell.flags = [...new Set(hard)];
+      continue;
+    }
+    // Flags within the margin, kept only when every report shows the same kind.
+    const judged = cell.reports.filter(Boolean).map(report =>
+    {
+      const flags = [];
+      if (kind === 'recovery')
+      {
+        if (report.recovered && Number.isFinite(cell.reference.recovery_ms) && report.recovery_ms > 2 * cell.reference.recovery_ms && report.recovery_ms > cell.reference.recovery_ms + 100) flags.push(['recovery', `recovery ${(report.recovery_ms / cell.reference.recovery_ms).toFixed(1)}x`]);
+        return flags;
+      }
+      report.rate_change = change(cell.reference.rate, report.rate);
+      report.cpu_change = change(cell.reference.cpu_usec_per_event, report.cpu_usec_per_event);
+      if (report.rate_change !== null && report.rate_change < -margin) flags.push(['rate', `rate ${percent(report.rate_change)}`]);
+      if (report.cpu_change !== null && report.cpu_change > margin) flags.push(['cpu/event', `cpu/event ${percent(report.cpu_change)}`]);
+      for (const [label, plan] of Object.entries(report.plans ?? {}))
+      {
+        const expected = cell.reference.plans?.[label];
+        if (!expected) continue;
+        if (plan.index !== expected.index || plan.sorted !== expected.sorted) flags.push([`plan ${label}`, `plan ${label}: ${expected.index}${expected.sorted ? ' + sort' : ''} -> ${plan.index}${plan.sorted ? ' + sort' : ''}`]);
+        const buffers = change(expected.buffers, plan.buffers);
+        if (buffers !== null && buffers > margin) flags.push([`buffers ${label}`, `buffers ${label} ${percent(buffers)}`]);
+      }
+      return flags;
+    });
+    const agreed = judged[0].filter(([flag]) => judged.every(flags => flags.some(([other]) => other === flag)));
+    cell.flags = [...new Set([...agreed.map(([, text]) => text), ...hard])];
+  }
+  return { margin, cells, flagged: cells.filter(cell => cell.flags.length) };
+}

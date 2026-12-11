@@ -1,0 +1,618 @@
+# RFC 0058: Central configuration
+
+2026-12-09 · Developer and Claude Code · Outcome: first version built (2026-12-09), not
+checked yet; the benchmarks are next
+
+## Proposal
+
+The developer proposes one configuration file for the values of system behavior. A make
+target reads the file and applies it to the database ("configuration file digestion").
+Now these values are constants in the routines, the jobs, the table defaults and the image.
+
+## Inventory (at `45c8ffe` plus the working tree of 2026-12-09)
+
+### Candidates for layer (a), database settings
+
+| Value                           | Now                                                                                                                        | Where                                                                        |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Connection watcher interval     | `every => '1 second'` in the job command (RFC 0057, run e); at least 100 ms, or the watcher refuses it with SQLSTATE 22023 | `lineage/0181`, minimum in `lineage/0180`                                    |
+| Connection watcher run length   | to second 59 of the minute (must end before the next minute)                                                               | `lineage/0180`                                                               |
+| Watcher run-log retention       | `10 minutes`                                                                                                               | `lineage/0180`                                                               |
+| Index builder interval          | `10 seconds`                                                                                                               | `lineage/0103:7`                                                             |
+| Index build job interval        | `10 seconds`                                                                                                               | `lineage/0102:160`                                                           |
+| Index builder wait poll         | `pg_sleep(2)`                                                                                                              | `lineage/0102:168`, `lineage/0102:242`                                       |
+| Index builder run-log retention | `1 minute`                                                                                                                 | `lineage/0102:80`                                                            |
+| Pacer job schedule              | `* * * * *` (each minute)                                                                                                  | `lineage/0143:6`                                                             |
+| Pacer run length                | `55 seconds` (must be shorter than the schedule)                                                                           | `lineage/0142:14`                                                            |
+| Pacer round sleep               | `pg_sleep(0.1)`                                                                                                            | `lineage/0142:96`                                                            |
+| Pacer schedules in each round   | `LIMIT 100`                                                                                                                | `lineage/0142:56`                                                            |
+| Pacer backoff of failures       | `LEAST (10, 0.1 * 2 ^ failures)` s                                                                                         | `lineage/0142:67`, `lineage/0142:86`                                         |
+| Pacer run-log retention         | `1 hour`                                                                                                                   | `lineage/0142:42`                                                            |
+| Default recovery mode           | `ACK_RECOVERY`                                                                                                             | `lineage/0009:18`, `lineage/0013:12`, `lineage/0177:28`                      |
+| Default recovery limit          | `3`                                                                                                                        | `lineage/0009:19`, `lineage/0013:12`, `lineage/0177:32`                      |
+| Event body limit                | `1048576` bytes                                                                                                            | `lineage/0003:12`                                                            |
+| Batch size limit                | `1000` items                                                                                                               | `lineage/0154:29`, `lineage/0155:34`, `lineage/0156:33`                      |
+| Write retry: attempts and pause | `3`, `0.01 * attempt` s                                                                                                    | 13 `_with_retry` files, for example `lineage/0008:148`, `lineage/0008:154`   |
+| TCP keepalives and user timeout | `30`, `10`, `3`, `60000`                                                                                                   | `sql/1-settings.sql:8-11` (`ALTER DATABASE SET`, by the setup administrator) |
+
+### Not settings (fixed by PostgreSQL, a contract or the caller)
+
+| Value                                                                          | Where                                                     | Why not a setting                                |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------- | ------------------------------------------------ |
+| Notification payload below `8000` bytes                                        | `lineage/0044:17`, `lineage/0075:46`, `lineage/0176:18`   | A limit of PostgreSQL `NOTIFY`.                  |
+| Recovery limit range `1` to `1000`                                             | `sql/9-init.sql:62`, `lineage/0009:30`                    | Part of an immutable contract (ADR D02).         |
+| Pace range: `1000` events, `86400` s                                           | `sql/9-init.sql:269-270`                                  | Part of a contract.                              |
+| Login profile lengths                                                          | `sql/9-init.sql:625-628`                                  | Part of a contract.                              |
+| Row limit `1` to `10000`, default `100` (`25`, `1000` for the aggregate reads) | `lineage/0043:33` and 7 other read routines               | A parameter of the caller.                       |
+| Statistics windows (`7`, `14` days, `8` weeks)                                 | `lineage/0164:9`, `0165:8`, `0166:11`, `0167:9`, `0168:8` | A parameter of the caller.                       |
+| JIT off, sort off in reads                                                     | `sql/4-triggers.sql:518`, `lineage/0043:24` and others    | Plan choices (RFC 0040, RFC 0042), not behavior. |
+| Pace tolerance `1 millisecond`                                                 | `lineage/0057:131`, `lineage/0141:42`                     | A rounding guard.                                |
+
+No routine in `sql/` or `lineage/` sets `statement_timeout`, `lock_timeout` or
+`idle_in_transaction_session_timeout`. The portal has its own constants, for example the
+pool idle time (`src/portal/server/sessions.ts:35`). They are out of scope.
+
+### Layer (b), server parameters
+
+| Parameter                     | Value                               | Where                             |
+| ----------------------------- | ----------------------------------- | --------------------------------- |
+| `shared_preload_libraries`    | `pg_stat_statements,pg_cron`        | `Dockerfile:56`                   |
+| `pg_stat_statements.track`    | `all`                               | `Dockerfile:56`                   |
+| `cron.database_name`          | `events` (must match `POSTGRES_DB`) | `Dockerfile:57`, `compose.yaml:8` |
+| `cron.use_background_workers` | `on`                                | `Dockerfile:57`                   |
+| `cron.max_running_jobs`       | `5`                                 | `Dockerfile:57`                   |
+
+On RDS, the parameter group sets these, not the database (ADR A02, ADR A12).
+
+## Layers
+
+| Layer                     | What                                                        | Changes                               | Owner                         |
+| ------------------------- | ----------------------------------------------------------- | ------------------------------------- | ----------------------------- |
+| (a) Database settings     | The candidates above                                        | At run time, with no restart          | `make config` (this RFC)      |
+| (b) Server parameters     | `Dockerfile:56-57`                                          | A restart, or the RDS parameter group | Image and infrastructure code |
+| (c) Settings of an entity | Recovery mode and limit of a subscription, paces, schedules | Events, as now                        | No change                     |
+
+## Proposed design for layer (a)
+
+1. **The files.** All config files are in the project root (developer, 2026-12-09):
+   - `config.default.json` is the only config file in git. It holds the generic values, and
+     it is the only source of the defaults. `build.js` writes them into the init SQL.
+   - `config.schema.json` gives the type, the range and the description of each key, for
+     example `connection_watcher.interval_ms`.
+   - Each user makes a `config.{env}.json`, `config.{env}.yaml` or `config.{env}.ini`. Git
+     ignores these files. If more than one format exists for one environment, the target
+     stops with an error. The name of an environment must match `[a-z0-9-]+`.
+   - An INI section is the first part of a key, for example `[connection_watcher]` with
+     `interval = 1 second`. The keys have two levels only, so INI holds each of them.
+   - INI values and environment variables are text. The schema type converts them, so the
+     same rules apply to each source.
+2. **The environment variables.** Each key also has an environment variable: the key path in
+   upper case, with the prefix `EVENTLOG_` (the product name is `eventlog`, developer
+   2026-12-09), for example `EVENTLOG_CONNECTION_WATCHER_INTERVAL_MS`. A value comes from the
+   first source that has it (developer, 2026-12-09, option A):
+   1. the environment variable;
+   2. the file `config.{env}.*`;
+   3. `config.default.json`.
+3. **The target.** `make config ENV=<env>` (default `local`) gets each value from these
+   sources, validates it against the schema, and reads `system_settings`. Then it appends
+   one event for each value that differs. One batch, so the change is
+   atomic (RFC 0052). The same values give no events. A key that is removed from the file
+   gets its default again (question 3).
+4. **The script.** `./config` in the root changes its arguments to make variables and runs
+   `make config`, for example `./config --env=staging` runs `make config ENV=staging`. It
+   has no logic of its own. ADR A04 and SOP 0007 get this exception: a root script is
+   permitted if it only runs a make target.
+5. **The wizard.** `./config init --env=<env>` (`make config-init ENV=<env>`) asks one
+   question on stdio for each key. The question text is the description from the schema.
+   An empty input takes the environment variable, or, if it is not set, the default. The
+   wizard validates each answer, asks again after an incorrect value, and writes
+   `config.{env}.json`.
+6. **The event.** Aggregate `system setting`, root the key, and one event for each key, for
+   example "connection watcher interval changed", with the body `{setting, value}`, and also
+   `job` for a key of the kind `SCHEDULE`. The contract of each event fixes the key and the
+   job with `const`, and allows only the type and range of the value, never text that becomes
+   SQL (question 4 and question 6). Thus the body of one event cannot change another key or
+   another job.
+7. **The projection.** A trigger writes the value into `system_settings (setting PRIMARY
+   KEY, value JSONB, event_id)`. The setup appends the value of each key, so each key has a
+   row. A routine that reads a key without a row gets an error, not a silent default.
+8. **The reads.** Each routine reads its value from `system_settings` (or a cache, see the
+   benchmark plan) in place of its constant.
+9. **The jobs.** A setting that is the interval of a pg_cron job reschedules it in the
+   projection, with `cron.alter_job`. A value used inside a run, such as the pacer run
+   length, is read by the procedure at the start of the run.
+
+### Why events and not a plain table
+
+- **ADR B01.** All state other than the log comes from events. A plain table is a second
+  source of truth.
+- **Audit.** The log records who changed a setting, when, and from which connection (ADR
+  B05).
+- **Replay (ADR B02).** A replay applies each change at its place in the log. A projection
+  never reads a setting, because a replay can run after a later change: the append reads the
+  setting and stores the value in the event body (review round 6). The cron jobs of a replay
+  match the source, as QA checks now (ADR A12).
+- **History in the portal.** The timeline of the root shows each change (RFC 0055).
+
+### Role rights (ADR C04)
+
+- A new permission role, `writer_setting`, may append the events of the aggregate `system
+  setting`. No other role may append them.
+- It is not `deriver_log`. A setting changes a value, not the structure.
+- The projection runs as the log owner, because it alters jobs of the log owner. So the
+  contract must allow only typed values: a text value that pg_cron runs would repeat the gap
+  of RFC 0057, review R2.
+- `make config` connects with a login that has this role. On RDS, the operator runs it
+  from a machine that reaches the database.
+
+### Constraints between settings
+
+Some values depend on each other: the run length of the watcher and of the pacer must be
+shorter than their schedule. A JSON Schema cannot compare two keys. The target or the
+projection must check them.
+
+## Framework for a new setting
+
+The goal is a framework, not a full list (developer, 2026-12-09). The inventory above is the
+baseline. A later change adds a setting with the steps below, and with no new design.
+
+### What the schema holds
+
+Each key in `config.schema.json` has:
+
+| Field          | Example                                                      | Use                                                                        |
+| -------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Type and range | an integer, from `100` to `59000` milliseconds               | Validation of each source, and of the event                                |
+| Description    | "How often the watcher looks for closed connections."        | The wizard question, the editor help and the settings page of the handbook |
+| Kind           | `CALL`, `RUN`, `SCHEDULE`, `SERVER`, `DATABASE` or `PROCESS` | How the value applies (table below)                                        |
+
+The default is in `config.default.json`. The environment variable comes from the key, so the
+schema does not hold it.
+
+| Kind       | How the value applies                                                                                                                      | Example                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| `CALL`     | A routine reads it in each call.                                                                                                           | Body limit, recovery default       |
+| `RUN`      | A procedure reads it at the start of each run.                                                                                             | Pacer run length, watcher interval |
+| `SCHEDULE` | The projection changes the pg_cron job with `cron.alter_job`.                                                                              | Index builder interval             |
+| `SERVER`   | `make images` writes it at build time. It is not in the database.                                                                          | `cron.max_running_jobs`            |
+| `PROCESS`  | A program reads it when it starts. It is never in the database.                                                                            | Database connection, portal port   |
+| `DATABASE` | The build writes `ALTER DATABASE SET` into the init SQL, which the setup administrator runs. A change needs the setup administrator again. | TCP keepalives (question 5)        |
+
+### Keys of the kind `PROCESS` (developer, 2026-12-09)
+
+Some keys are not used inside the database, for example the connection to the database.
+Proposal:
+
+- **Programs.** `make config`, the portal and the QA tools read these keys with one shared
+  loader, with the same order of sources. The SDK reads no config: the application gives
+  it a connection.
+- **Names (developer, 2026-12-09).** Each variable is `EVENTLOG_` and the key path in upper
+  case. No key keeps a name without this prefix. Each PostgreSQL setting is in the section
+  `pg`, so its variable starts with `EVENTLOG_PG_`:
+
+  | Key                                                        | Variable                                             | Now                  |
+  | ---------------------------------------------------------- | ---------------------------------------------------- | -------------------- |
+  | `pg.host`                                                  | `EVENTLOG_PG_HOST`                                   | `PGHOST`             |
+  | `pg.port`                                                  | `EVENTLOG_PG_PORT`                                   | `PGPORT`             |
+  | `pg.database`                                              | `EVENTLOG_PG_DATABASE` (default `eventlog`)          | `PGDATABASE`         |
+  | `pg.login`                                                 | `EVENTLOG_PG_LOGIN`                                  | `PGUSER`             |
+  | `pg.password`                                              | `EVENTLOG_PG_PASSWORD`                               | `PGPASSWORD`         |
+  | `pg.sslmode`                                               | `EVENTLOG_PG_SSLMODE`                                | `PGSSLMODE`          |
+  | `pg.sslrootcert`                                           | `EVENTLOG_PG_SSLROOTCERT`                            | `PGSSLROOTCERT`      |
+  | `pg.url`                                                   | `EVENTLOG_PG_URL`                                    | `DATABASE_URL`       |
+  | `pg.setup_login`                                           | `EVENTLOG_PG_SETUP_LOGIN` (default `eventlog_admin`) | `POSTGRES_USER`      |
+  | `pg.setup_password`                                        | `EVENTLOG_PG_SETUP_PASSWORD`                         | `POSTGRES_PASSWORD`  |
+  | `pg.tcp_keepalives_idle` and the other keepalives          | `EVENTLOG_PG_TCP_KEEPALIVES_IDLE`                    | `sql/1-settings.sql` |
+  | `pg.cron_max_running_jobs` and the other server parameters | `EVENTLOG_PG_CRON_MAX_RUNNING_JOBS`                  | `Dockerfile:57`      |
+  | `portal.port` and the other portal keys                    | `EVENTLOG_PORTAL_PORT`                               | `PORTAL_PORT`        |
+
+  The keys use the term "login" of the ADRs (ADR C04), not "user", so `pg.login` and
+  `pg.password` match `pg.setup_login` and `pg.setup_password`. A key has two levels at most
+  (section and name), so an INI file holds each key. The loader gives the connection values
+  to node-postgres. A make target that runs `psql` sets the `PG*` variables of libpq from the
+  `EVENTLOG_PG_*` values, so libpq gets them too.
+- **Secrets (developer, 2026-12-09).** The user selects where a secret, such as the
+  password, is stored. Each secret key accepts:
+  - the value in a config file or in its variable (`EVENTLOG_PG_PASSWORD`);
+  - a reference to a file that holds the value: `{"file": "/run/secrets/db-password"}` in a
+    config file, or the variable with the suffix `_FILE` (`EVENTLOG_PG_PASSWORD_FILE`), as the
+    official PostgreSQL image does;
+  - for the connection, also the password file of libpq (`~/.pgpass`).
+  A key with `secret: true` is never printed. The wizard asks for it with no echo, or for
+  the path of its file.
+- **Order.** `make config` reads the connection keys first, then connects, then applies the
+  other keys.
+
+### The database name (developer, 2026-12-09)
+
+The name `events` is fixed in four places: `compose.yaml:8` (`POSTGRES_DB`) and its health
+check, `Dockerfile:57` (`cron.database_name`), and the targets `portal-up` and `psql` of the
+`Makefile` (`PGDATABASE=events`, `-d events`, now `eventlog`). The setup login `eventlog_admin` is
+fixed in `compose.yaml` and the `Makefile` too.
+
+Proposal:
+
+- One key `pg.database` (variable `EVENTLOG_PG_DATABASE`, default `eventlog`, developer
+  2026-12-09) gives all four values.
+  `cron.database_name` is not a separate key: pg_cron runs its jobs only in the database that
+  it names, so the build takes the value of `pg.database`.
+- One key `pg.setup_login` (variable `EVENTLOG_PG_SETUP_LOGIN`, default `eventlog_admin`) for the
+  setup login of the local container.
+- The password of the local container (`POSTGRES_PASSWORD: events` in `compose.yaml`) is the
+  secret key `pg.setup_password`, with the same sources as each secret.
+- On RDS, the parameter group sets `cron.database_name`. `make config` compares it with
+  `current_database()` and reports a difference: then pg_cron runs no job of the log.
+
+### What the build makes from the schema
+
+`build.js` reads the schema and makes:
+
+- one contract for each key (question 6), with the exact type and range of that key;
+- the init SQL with the defaults;
+- the `Dockerfile` lines of the `SERVER` keys;
+- the settings page of the handbook.
+
+Thus the schema is the only list of the settings. A new key gives a new contract from the
+build, with no hand-written SQL. The contracts of the other keys do not change.
+
+### Steps to add a setting
+
+1. Add the key to `config.schema.json`, with its type, range, description and kind.
+2. Add its default to `config.default.json`.
+3. In the routine, replace the constant with a read of the setting.
+4. Run `make check`. A lint check makes sure that each key has a default, that each default
+   has a key, and that each key that a routine reads is in the schema.
+5. If the key is of the kind `CALL` on a write path, run `make bench-micro STEP=setting-read`.
+
+These steps become an SOP when the framework is built.
+
+### First build
+
+The first build proves each kind with one or two keys. The other candidates follow with the
+steps above.
+
+| Kind       | Keys of the first build                       |
+| ---------- | --------------------------------------------- |
+| `CALL`     | Default recovery mode and limit               |
+| `RUN`      | Connection watcher interval, pacer run length |
+| `SCHEDULE` | Index builder interval                        |
+| `SERVER`   | `cron.max_running_jobs`                       |
+
+The hot-path values (body limit, batch limit, write retry) wait for the `setting-read`
+benchmark.
+
+### More candidates from a new scan (2026-12-09)
+
+The scan of `sql/` and `lineage/` found no other values than the inventory. One candidate
+is new: the highest row limit of the read routines (`10000` in 7 routines, for example
+`lineage/0043:33`). The caller gives the row limit, but the highest value protects the
+server, so it can become a setting of the kind `CALL`.
+
+## Layer (b)
+
+The config files list the server parameters in a separate section. `make images` writes the
+`Dockerfile` lines from them at build time (question 8), as `./configure` does before `make`
+in other projects. The infrastructure code reads the same section for the RDS parameter
+group. `make config` cannot set them, and on RDS nothing in the database can (ADR A02). The
+target compares the values with `SHOW` and reports a difference, with no change.
+
+## Options
+
+| Option                                  | Pros                                                                              | Cons                                                                                                                                                                                                                                |
+| --------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. GUC: `ALTER DATABASE SET eventlog.x` | Native. `current_setting` is cheap. Works on RDS.                                 | A caller can `SET event_streams.x` in its session and change the behavior of an entry point (ADR C02). Only new sessions see a change. No audit, no replay. Needs the database owner or the setup administrator, not the log owner. |
+| B. Plain table                          | Simple. One indexed read. Changes at once.                                        | Not derived from events (ADR B01). No audit, no history, no replay.                                                                                                                                                                 |
+| C. Event and projection (proposed)      | Audit, replay and history (ADR B01, B02). Rights by role (ADR C04). Works on RDS. | A new contract, trigger, role and table. A read on the hot path costs a lookup or needs a cache.                                                                                                                                    |
+| D. File read at build time              | Zero cost at run time: the values stay constants.                                 | A change needs a new database (ADR A03) or a structure event that replaces each routine, by `deriver_log`. No change at run time. RDS does not use the image, so the build output must carry the values.                            |
+
+Option D is near to now: `lineage/0003` says to change the body limit with a structure event
+that replaces the function. A mix is possible: C for most settings, D for the hot-path
+values if the benchmark shows a cost.
+
+## Benchmark plan (SOP 0006, ADR A09)
+
+One benchmark for each decision. Limits are set before the run and are provisional. The
+control is from 0.98 to 1.02.
+
+| Decision                                       | Step (`make bench-micro STEP=...`)                                   | Designs                                                                                          | Limit                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Read on the hot path (body limit, batch limit) | `setting-read`: one append and a batch of 100                        | Constant (now); table lookup in each call; session cache with a version check; `current_setting` | Lineage over the constant at most 1.02, median ratio   |
+| Cache of a session                             | `setting-cache`: the read alone, after a change in another session   | Version check in each call; check by time; no check                                              | Recorded; the change must be seen in the next call     |
+| Read in a job run                              | `watcher-setting`: an idle watcher run (as run W2 b of RFC 0057)     | Constant; table lookup                                                                           | At most 10 µs more for each run                        |
+| Interval change                                | `job-interval`: CPU of the database container (as run d of RFC 0057) | `cron.alter_job`; a fixed 1 s job that skips runs                                                | Recorded; a skipped run still starts a pg_cron process |
+| Retry pause                                    | `setting-retry`: one conflicting append                              | Constant; table lookup                                                                           | Recorded; only the retry path pays                     |
+
+Then the overall run (`make bench PROFILE=capacity`) of the chosen design against now.
+Judge on the isolated steps first (ADR A09).
+
+## Open questions for the developer
+
+1. Which candidates become settings? All, or only the job intervals, the pacer values and
+   the recovery defaults? **Answer (developer, 2026-12-09):** the inventory is the baseline.
+   The important part is a framework to add settings later (see "Framework for a new
+   setting").
+2. A changed recovery default: does it apply to existing subscriptions? Now the projection
+   stores the default in the row (`lineage/0013:12`). To follow the setting, the row must
+   store NULL for "default". **Answer (developer, 2026-12-09):** no. A default applies when a
+   subscription is registered. An existing subscription keeps its stored value, as now. No
+   change to the projection.
+3. A key removed from the file: does `make config` set the default again, or leave the
+   value? **Answer (developer, 2026-12-09):** the default again.
+4. The name of the role, the aggregate and the event (ADR F01, SOP 0014). Proposal: the
+   aggregate `system setting` (as `system contract` and `system login`), the root is the
+   key, one event for each key such as "connection watcher interval changed", and the role
+   `writer_setting` (as `writer_profile`). **Answer (developer, 2026-12-09):** agreed.
+5. The TCP keepalives are database GUCs now (`sql/1-settings.sql`). Do they move to the file,
+   applied by the setup administrator, or stay? **Answer (developer, 2026-12-09):** they move
+   to the config file, as keys of the kind `DATABASE`.
+6. One contract with all settings, or one contract for each setting? A new setting changes
+   the contract (ADR D02, D05). **Answer (developer and Claude Code, 2026-12-09):** one
+   contract for each setting. A new key adds a contract, and does not give a new version of
+   a shared contract. A change of one range changes only the contract of that key. Each
+   contract has the exact type of its value, so the value that pg_cron runs is always typed
+   (RFC 0057, review R2). The build makes all contracts, so the count costs no hand work.
+7. Does the file go into git with production values, or does each environment have its own
+   file? **Answer (developer, 2026-12-09):** only `config.default.json` is in git. Each user
+   makes `config.{env}.*` with the wizard, and git ignores it.
+8. Does layer (b) generate the `Dockerfile` lines from the file, or only list them?
+   **Answer (developer, 2026-12-09):** `make images` generates them at build time.
+
+## Built: the first version (2026-12-09)
+
+Built in the worktree of the branch `rename-event-log`, before `make check` could run. The
+voice suite used the machine, so no build, check or benchmark ran yet.
+
+| Part                                                                    | Where                                                                                                                                                                               |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Schema and defaults                                                     | `config.schema.json`, `config.default.json`                                                                                                                                         |
+| Loader: sources, JSON, YAML and INI, secrets, conversion                | `src/config/settings.js` (types in `settings.d.ts`)                                                                                                                                 |
+| Commands: apply, wizard, get, env                                       | `src/config/cli.js`, `make config`, `make config-init`, `./config`                                                                                                                  |
+| Build: contracts, first values, `ALTER DATABASE SET`, server parameters | `build.js`, `build/init/1-settings.sql`, `build/postgresql.conf`, `Dockerfile`                                                                                                      |
+| Role, projection, entry point, reads                                    | `sql/0-roles.sql` (`writer_setting`), lineage 0182 to 0188                                                                                                                          |
+| Routines that read a setting                                            | lineage 0153 and 0008, the append, and 0177, the closure (recovery defaults), 0180 and 0181 (watcher interval), 0142 (pacer run length), and the job of 0103 through the projection |
+| Portal and tests                                                        | `src/portal/server/config.ts` and `sessions.ts`, `tests/portal`                                                                                                                     |
+| Lint and tests                                                          | `qa/settings.js`, `qa/settings.test.js`, `tests/pgtap/system-settings.sql`, `tests/system-settings.feature`                                                                         |
+| Benchmark steps                                                         | `watcher-setting`, `setting-read`, `setting-cache`, `job-interval` and `setting-retry` in `qa/microbench.js`                                                                        |
+| SDK and portal tests                                                    | `tests/sdk/settings.feature`, `tests/portal/config.feature`                                                                                                                         |
+| Docs                                                                    | ADR A04, SOP 0007, SOP 0016, the glossary, handbook 02                                                                                                                              |
+
+Decisions of the build:
+
+- **Typed integers with a unit, not intervals.** `connection_watcher.interval_ms`,
+  `pacer.run_length_seconds` and `index_builder.interval_seconds` are integers. JSON Schema
+  can check the range of an integer, and the projection gives pg_cron only an integer.
+- **The event name leaves out the unit**: "connection watcher interval changed".
+- **The setup appends the contracts and the first values** at the end of the lineage, in the
+  same transaction, so no job runs without its settings. The structure replay replays the
+  aggregate `system setting` too.
+- **The append resolves the recovery defaults.** The append of "consumer group subscription
+  registered" writes `recovery.default_mode` and `recovery.default_limit` into a body that
+  does not give them. The projection reads only the body, so a replay gives each
+  subscription the values of its registration (ADR B02, review round 6).
+- **`consumer_group_recovery` is PL/pgSQL now.** A SQL function checks its body when it is
+  created, and the settings come later in the lineage.
+- **The column defaults of `consumer_groups` stay**, only for a direct insert by a test.
+- **The defaults of `pg.sslmode` and the local environment.** The default is `prefer`, as in
+  libpq. The local container has no TLS, so the schema gives `pg.sslmode` the field
+  `x-local-default: disable`. The loader uses it when a caller or `EVENTLOG_ENV` names the
+  environment `local`, and no variable and no config file sets the mode (review rounds 2
+  and 3).
+- **The local setup password.** Without `pg.setup_password`, `make up` generates one and
+  keeps it in `.local/setup-password`, which git ignores. The container uses it only when it
+  makes a new database. In the local environment without `pg.login`, `make config` connects as
+  the setup login with it. Elsewhere `pg.login` or `pg.url` must name a login with
+  `writer_setting`.
+- **An empty variable is not set**, as the portal did before.
+- **The image build reads resolved values, not config files.** `make all` writes
+  `build/config.build.json` with the values of the build: no secret and no `PROCESS` key except
+  `pg.database`. The `Dockerfile` copies only this file, the schema and the defaults, and
+  `.dockerignore` keeps each other `config.*` file out of the build context. Thus the
+  variables of the host apply to the image too, and a secret in a config file never enters
+  the image build.
+
+### Review round 1 (fable, high effort, 2026-12-09)
+
+The review read the code only, because no build could run. It found 2 high, 4 medium and 4 low
+findings. All are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                           | Fix                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| H1  | `qa/integration.js` gave the database `events` to `qa_main`                                                                       | `eventlog`                                                                                                                                                                                                                                                                                                                                                                          |
+| H2  | `tests/portal/logins.ts` granted CONNECT on the database `events`                                                                 | `eventlog`                                                                                                                                                                                                                                                                                                                                                                          |
+| M1  | The QA build read the config of the developer: a changed default broke pgTAP, and a changed `pg.database` broke each QA container | New target `qa-build`. The environment `defaults` reads only `config.default.json`, with no file and no variable. Each QA target and `images-qa` use it. `make images` builds the application image with `ENV`, then the QA image with the defaults. `make up` and `make reset` build with `ENV` again before they use `build/`. The CLI refuses `defaults` for `apply` and `init`. |
+| M2  | `make config` read `cron.database_name` with `current_setting`, which fails for a login that is not a superuser, after the commit | The report reads `pg_settings` and says "cannot read" for a parameter that the login cannot see. A report error never fails the command after the commit (`reportParameters` in the loader).                                                                                                                                                                                        |
+| M3  | The portal did not read `pg.url`                                                                                                  | The portal takes the host, the port and the database from `pg.url` (`urlTarget`), never its login or password. `pg.url` replaces `pg.host`, `pg.port` and `pg.database`, as for `make config`.                                                                                                                                                                                      |
+| M4  | `make portal-up` turned off TLS in each environment                                                                               | `$(LOCAL_TLS)`, so only `ENV=local` has no TLS by default                                                                                                                                                                                                                                                                                                                           |
+| L1  | An error message could show a secret value                                                                                        | The problem of a secret key never shows the value                                                                                                                                                                                                                                                                                                                                   |
+| L2  | The `SETTINGS` macro hid a config error                                                                                           | The output goes into a shell variable first, so an error stops the recipe                                                                                                                                                                                                                                                                                                           |
+| L3  | The cache key of the seeded bench volume left out the settings                                                                    | The key includes the schema, the defaults and `build/config.build.json`                                                                                                                                                                                                                                                                                                             |
+| L4  | The handbook gave twelve permission roles                                                                                         | Thirteen                                                                                                                                                                                                                                                                                                                                                                            |
+
+The config commands now have their own tests, `tests/config/config.feature` (RFC 0059).
+
+### Review round 2 (fable, high effort, 2026-12-09)
+
+The review read the code only. It found 2 high, 2 medium and 3 low findings. All are fixed, but
+not checked yet.
+
+| #   | Finding                                                                                                                                                                                       | Fix                                                                                                                                                                        |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| H1  | Two steps of `tests/config` had the same text, so quickpickle stopped 3 scenarios with "Ambiguous step"                                                                                       | The assertions say "the file ... now sets ..."                                                                                                                             |
+| H2  | On a terminal, the wizard showed each typed character of a secret: a replaced `_writeToOutput` has no effect on `readline/promises`. The test used a pipe, so it passed for the wrong reason. | The wizard gives readline an output stream that drops all text while it asks for a secret. A new scenario runs the wizard as on a terminal (the test option `--terminal`). |
+| M1  | The tests kept `ENV` and `MAKEFLAGS` of a calling make, so `make check ENV=staging` changed a plan                                                                                            | The tests remove `ENV`, `MAKEFLAGS`, `MFLAGS` and `MAKELEVEL`. A plan adds `MAKEFLAGS=n` again.                                                                            |
+| M2  | `ENV` is also the start file of `sh` (POSIX), so an exported `ENV` broke each target                                                                                                          | make takes `ENV` only from the command line, then from `EVENTLOG_ENV`, else `local`. A scenario shows that an exported `ENV` changes no plan.                              |
+| L1  | A parse error of a config file quoted the text near the error, which can be a secret                                                                                                          | The error gives only the file and the line: "line N is not valid JSON", YAML or INI                                                                                        |
+| L2  | `$(LOCAL_TLS)` set the TLS mode with a variable, so `pg.sslmode` in `config.local.json` had no effect                                                                                         | The macro is removed. The loader uses `x-local-default` only when no variable and no file sets the mode.                                                                   |
+| L3  | The wizard kept the mode of a file that it replaced, so a secret could be readable by others                                                                                                  | The wizard sets the mode `0600` after each write                                                                                                                           |
+
+The developer also decided that the kinds of a setting follow SOP 0017: `CALL`, `RUN`,
+`SCHEDULE`, `SERVER`, `DATABASE` and `PROCESS`.
+
+### Review round 3 (fable, high effort, 2026-12-09)
+
+The review read the code only. It found 1 high, 2 medium and 3 low findings. All are fixed, but
+not checked yet.
+
+| #   | Finding                                                                                                  | Fix                                                                                                                                                                                                                                                                                 |
+| --- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| H1  | With no `EVENTLOG_ENV`, the loader used `local`, so `x-local-default` turned off TLS in the portal image | `x-local-default` applies only when a caller (`--env local`) or `EVENTLOG_ENV=local` names the environment. With no name, the loader still reads `config.local.*`, but `pg.sslmode` stays `prefer`. The Makefile always gives the name. New scenarios for the portal and for `get`. |
+| M1  | A YAML warning quotes the source line, for example for an unknown tag                                    | The loader reads YAML with `logLevel: 'error'`. A scenario with `password: !vault ...` checks that the output has no secret.                                                                                                                                                        |
+| M2  | readline kept the typed answers in its history                                                           | `historySize: 0`                                                                                                                                                                                                                                                                    |
+| L1  | The muted stream of the wizard could hold a write until its callback                                     | It decides at the time of each write, and calls its callback at once                                                                                                                                                                                                                |
+| L2  | The wizard made a replaced file private only after it wrote the secret                                   | It makes an existing file private before the write                                                                                                                                                                                                                                  |
+| L3  | SOP 0017 was not followed for the kinds                                                                  | The glossary has the term "Setting kind" with each value. A lint test refuses `x-kind: call`. The pgTAP description uses the upper-case kinds.                                                                                                                                      |
+
+Open: the runs of the benchmark steps, and the hot-path values (body limit, batch limit,
+write retry), which wait for the result of `setting-read` and `setting-retry`.
+
+Notes on the benchmark steps, written before a run:
+
+- `setting-read` and `setting-cache` read a stand-in key, `qa_micro.body_limit`, which the step
+  inserts into `system_settings` and deletes after it. The batch reads the limit once for each
+  item, as the check of each event does.
+- The session cache keeps its value in session variables, and compares a version row in each
+  call. A rollback undoes a `set_config` of its transaction, so each procedure fills the cache
+  and commits before it measures.
+- `setting-cache` records, for each design, whether it sees a change of another session in its
+  next call. Only a design that does is a candidate.
+- `setting-retry` measures the conflict handler and the read of the pause, with no sleep. The
+  sleep of 10 ms or more is the same in each design.
+- `job-interval` pauses the other jobs, and measures the CPU share of the container in windows
+  of 20 seconds, as run d of RFC 0057 did.
+
+### Review round 4 (fable, high effort, 2026-12-09)
+
+The review read the code only. It found 1 high and 2 medium findings. All are fixed, but not
+checked yet.
+
+| #   | Finding                                                                                                                                  | Fix                                                                                                                                 |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| H1  | `package.json` asked for `yaml` 2.8.1, and the lock file had no root entry for it, so `npm ci` stops                                     | `package.json` asks for 2.9.1, the version that the lock file has. `make depend-update` must still write the root entry (SOP 0012). |
+| M1  | `loadSettings ({ env: environment.EVENTLOG_ENV })` gives `undefined` to an optional property, which `exactOptionalPropertyTypes` refuses | The portal gives only `environment`. The loader reads `EVENTLOG_ENV` from it.                                                       |
+| M2  | The CI workflow built the QA image with no `build/config.build.json`                                                                     | The workflow runs `make qa-build` after `make depend`                                                                               |
+
+### Review round 5 (fable, high effort, 2026-12-09)
+
+The review read the code only. It found 4 low findings. Three are fixed, but not checked yet.
+
+| #   | Finding                                                                         | Fix                                                                                                                                        |
+| --- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| L1  | `config get` printed a secret key                                               | `get` refuses a key with `x-secret`. Only `env` prints a secret, for the shell of a make target. A scenario checks it.                     |
+| L2  | The portal gave an IPv6 host of `pg.url` with its brackets, for example `[::1]` | `urlTarget` removes the brackets. A scenario reads `postgres://[::1]:5432/eventlog`.                                                       |
+| L3  | Eight places refer to RFC 0059, which is not on this branch                     | No change: RFC 0059 comes with the merge of the branch `make-target-tests`.                                                                |
+| L4  | The role checks did not list `writer_setting`                                   | `tests/pgtap/admin-reads.sql` checks it too. `tests/access-control.feature` lists thirteen roles, with the capability of `writer_setting`. |
+
+### First `make check` (2026-12-09)
+
+The first `make check` after review round 5 failed: the projection of a setting of the kind
+`SCHEDULE` calls `cron.alter_job`, and pg_cron does not grant it to public. The fix:
+`sql/1-extensions.sql` grants EXECUTE on `cron.alter_job` to `owner_log`, and the setup checks
+the grant (ADR A12). Then `make format`, `make lint` and `make check` passed: pgTAP 1071, SDK
+44 and config 27 tests.
+
+### Review round 6 (fable, high effort, 2026-12-09)
+
+The review read the code only. It found 2 medium and 2 low findings. All are fixed, but not
+checked yet.
+
+| #   | Finding                                                                                                                          | Fix                                                                                                                                                                                                                                                                                                                    |
+| --- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | The projection of a subscription read the recovery defaults, so a replay after a change of a default gave other values (ADR B02) | The append (`log_insert_checked` and its inline copy in `log_insert_with_retry`) writes `recovery.default_mode` and `recovery.default_limit` into a body that does not give them. The projection reads only the body. A pgTAP test checks the body. The texts that said "a replay gets the same values" are corrected. |
+| M2  | An ssl parameter in `pg.url` could change TLS in a different way for `make config` (libpq rules of node-postgres) and the portal | The loader refuses a `pg.url` with a parameter that starts with `ssl`, and tells to use `pg.sslmode` and `pg.sslrootcert`. The description of `pg.url` says so. A scenario for the config commands and one for the portal.                                                                                             |
+| L1  | ADR A12 and this RFC did not record the grant of `cron.alter_job`                                                                | ADR A12 has the grant and its limit. This RFC records the first `make check`.                                                                                                                                                                                                                                          |
+| L2  | The setup check had one message for ltree, the schema `cron` and `cron.alter_job`                                                | A separate check says "owner_log cannot call cron.alter_job, which a setting of the kind SCHEDULE needs (RFC 0058)".                                                                                                                                                                                                   |
+
+### Review round 7 (fable, high effort, 2026-12-09)
+
+After round 6, `make check` passed: pgTAP 1072, SDK 44 and config 28 tests. The review read the
+code. It found 1 medium and 4 low findings. All are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                                                                                            | Fix                                                                                                                                                                                                                                                                                                                          |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | The index builder took its recovery mode from `recovery.default_mode`, so a change of the default changed the builder                                                                              | `consumer_group_recovery` gives the group "index builder" a fixed `ACK_RECOVERY`, as it gives a fixed NULL limit. A pgTAP test changes the default mode and checks the builder.                                                                                                                                              |
+| L1  | The loader and the portal read `pg.url` with the WHATWG URL parser, and node-postgres reads it with its own parser, so the `@/` form and the query parameters `host` and `port` gave other targets | One function, `urlTarget` in the loader, reads `pg.url` with `pg-connection-string`, the parser of node-postgres. The loader and the portal use it. It refuses a value that the parser does not accept, and the query parameters that start with `ssl`, and `host` and `port`. Scenarios for the `@/` form and for `?host=`. |
+| L2  | The handbook did not list the grant of `cron.alter_job`                                                                                                                                            | Chapter 1 has the grant and its privilege                                                                                                                                                                                                                                                                                    |
+| L3  | SOP 0016 did not say that a projection never reads a setting                                                                                                                                       | Step 4 says it, with ADR B02                                                                                                                                                                                                                                                                                                 |
+| L4  | Three texts still said that the projection reads the defaults                                                                                                                                      | `lineage/0009`, the "Built" table of this RFC and `qa/replay-structure.js` are corrected                                                                                                                                                                                                                                     |
+
+### Review round 8 (fable, high effort, 2026-12-09)
+
+After round 7, `make check` passed: pgTAP 1073, SDK 44 and config 29 tests. The review found 2
+low findings. Both are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                                                                                            | Fix                                                                                                                                                                                                                                           |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | `connectionOptions` gave `pg.url` to node-postgres as a connection string. node-postgres takes a missing port from `PGPORT`, and the portal uses 5432, so the two could connect to different ports | With `pg.url`, the options get the host, the port and the database from `urlTarget`, and the login and the password from the parser of node-postgres. A scenario sets `PGPORT=5433` and checks that a `pg.url` with no port connects to 5432. |
+| L2  | `pg-connection-string` and `yaml` were runtime dependencies with no entry in RFC 0025                                                                                                              | Both are in `devDependencies`, because only the CLI, `build.js` and the portal bundle use them. RFC 0025 lists them. A lint check fails when `pg` resolves another `pg-connection-string` than the pin.                                       |
+
+**The choice of the parsers.** `pg.url` is read with `pg-connection-string`, the parser of
+node-postgres, so each part of the system reads a URL as the client that connects reads it.
+The `yaml` package reads the YAML format. The INI format has a small parser of our own, with
+no dependency.
+
+### Review round 9 (fable, high effort, 2026-12-09)
+
+After round 8, `make check` and `make check-portal` passed: pgTAP 1073, SDK 44, config 30 and
+portal 46 tests. The review found 4 low findings. All are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                                      | Fix                                                                                                                                                                                                                           |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | RFC 0025 gave `pg-connection-string` and `yaml` the kind QA, but they go into the portal bundle and `make config`                            | The kind is build. `build.js` is a user of `pg-connection-string`.                                                                                                                                                            |
+| L2  | SOP 0012 did not search `src/config/` and `src/portal/` before a removal, and did not say how to update `pg`                                 | Removal step 1 searches both folders. A new review step says: when you update `pg`, set the pin of `pg-connection-string` to the version that `pg` resolves, or `make lint` fails.                                            |
+| L3  | The lock check read the pin only from `devDependencies`, and passed with no pin or with a range                                              | The check reads the pin from `dependencies` or `devDependencies`. It reports a missing pin and a pin that is not an exact version. Unit tests cover the three cases.                                                          |
+| L4  | `urlTarget` refused only the ssl, host and port parameters. Another parameter, such as `options`, can change the connection of node-postgres | `urlTarget` refuses each query parameter other than `user` and `password`, with the same message. A config scenario covers `options` and `application_name`. The `pg.url` description in `config.schema.json` tells the rule. |
+
+### Review round 10 (fable, high effort, 2026-12-09)
+
+After round 9, `make check` passed: pgTAP 1073, SDK 44, config 31 and portal 46 tests. The
+review found 3 low findings. All are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                                        | Fix                                                                                                                                                                                                                                                                                                                  |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | The `urlTarget` message named each refused query key. A raw `?` in a password starts the query, so the message could show part of the password | The message names a key only when it is a key of the fixed list in `urlTarget`. For each other key, it says "another query parameter". A config scenario uses `postgres://app:12?Xy9z@db.example/eventlog` and checks that the command does not print `Xy9z`. Round 13 replaced this: the message never names a key. |
+| L2  | SOP 0012 did not search `tests/` and the `scripts` of `package.json` before a removal, and validated only with `make check`                    | Step 1 also searches `tests/` and the `scripts` of `package.json`. Step 4 also runs `make check-portal` when `tests/portal/` used the package, and `make chaos` when `tests/chaos/` used it.                                                                                                                         |
+| L3  | With no pin, the lock check said "the pin undefined"                                                                                           | With no pin, the message says that there is no pin.                                                                                                                                                                                                                                                                  |
+
+### Review round 11 (fable, high effort, 2026-12-09)
+
+After round 10, `make check` and `make check-portal` passed: pgTAP 1073, SDK 44, config 32 and
+portal 46 tests. The review found 4 low findings. All are fixed, but not checked yet.
+
+| #   | Finding                                                                                                       | Fix                                                                                                                                                                                                                                                                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | The wizard checked only the schema, so it accepted a `pg.url` that the loader refuses                         | `valueProblem` in `settings.js` checks the schema, then the target of `pg.url`. The loader and the wizard use it, also for an empty answer that takes the variable. A wizard scenario gives a refused `pg.url`: the wizard prints "Try again." and does not show the URL.                                                                                                                 |
+| L2  | With a raw `?` in the password, the part after it can be a keyword, such as `host`, and the message showed it | When the query has an `@`, the message names no key: "pg.url has a query parameter other than user and password, or a raw ? in the login or the password. Percent-encode ? as %3F". A scenario uses `postgres://app:qa1?host&qa2@db.example/eventlog` and checks that the command does not print `qa1`, `host` or `qa2`. Round 13 replaced this: the message is always one fixed message. |
+| L3  | The fixed list of keys in `urlTarget` did not have all libpq and node-postgres keywords                       | The list has `ssl_min_protocol_version`, `ssl_max_protocol_version`, `requirepeer`, `servicefile`, `sslkeylogfile`, `scram_client_key`, `scram_server_key`, the `oauth_*` keywords and `binary`. The round-10 text says "a key of the fixed list in `urlTarget`". Round 13 removed the list.                                                                                              |
+| L4  | RFC 0025 gave `pg` the kind QA, but `make config` and the portal bundle use it                                | The kind is build. The users are `make config` (`src/config/cli.js`), the admin portal bundle, integration and benchmark.                                                                                                                                                                                                                                                                 |
+
+### Review round 12 (fable, high effort, 2026-12-09)
+
+After round 11, `make check` and `make check-portal` passed: pgTAP 1073, SDK 44, config 34 and
+portal 46 tests. The review found 2 low findings. Both are fixed, but not checked yet.
+
+| #   | Finding                                                                                                                 | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | A regression of round 11: `urlTarget` refused each query with an `@`, also `?user=qa&password=p@ss`                     | Only the keys refuse a URL: a key other than `user` and `password`, as before round 11. The `@` changes only the message: when a URL is refused and its query has an `@`, the message names no key. The message also tells to percent-encode `@` as `%40` in a query value. A scenario accepts `?user=qa&password=qa-secret@x`. A scenario with `app:qa1/qa2?host&qa3@` checks that the output does not show `host` or the other parts of the password. The round-11 scenarios with a raw `?` in the password still apply. |
+| L2  | A variable with the wrong type stopped the wizard before the question, and the loader message did not name the variable | The wizard keeps the raw text as the fallback, and an empty answer gets the problem and "Try again.". The loader adds `(from <source>)` to the message of the conversion, which shows no secret value. A wizard scenario and a loader scenario set `EVENTLOG_PACER_RUN_LENGTH_SECONDS=soon`.                                                                                                                                                                                                                               |
+
+### Review round 13 (fable, high effort, 2026-12-09)
+
+After round 12, the pgTAP and SDK tests passed (SDK 44). The config tests passed 37 of 38.
+"A variable with the wrong type names the variable" failed: `config env` loads only the
+PROCESS keys, so it did not convert `pacer.run_length_seconds`. The scenario now runs
+`config get pacer.run_length_seconds`, which loads that key through the loader. The review
+found 1 low finding. It is fixed, but not checked yet.
+
+| #   | Finding                                                                                                                                                   | Fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | The loader removes a `#` fragment before it reads the query, so the fragment hid the `@`. `postgres://app:qa1?host#qa2@db.example/eventlog` showed `host` | The refusal of the query never names a key. It is always one fixed message: "pg.url can give only user and password in its query. Percent-encode ?, # and @ in a login or a password as %3F, %23 and %40. Set TLS with pg.sslmode and pg.sslrootcert, and give the server name and the port before the /database path". The fixed list of keys is removed. The scenarios expect the fixed message. A scenario with the `qa1?host#qa2@` URL checks that the command prints none of `qa1`, `host` and `qa2`. |
+
+### Review round 14 (fable, high effort, 2026-12-09)
+
+After round 13, `make check` and `make check-portal` passed: pgTAP 1073, SDK 44, config 39 and
+portal 46. The review read the code only, and it found no defects. The loop of reviews ends here.
+
+## Decision
+
+The developer answered all questions (2026-12-09). The first version is built. It is
+checked when `make check` runs, and the benchmarks follow.

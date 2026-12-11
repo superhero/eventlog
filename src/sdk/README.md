@@ -1,0 +1,184 @@
+# @eventlog/sdk
+
+Typed functions for the routines that the eventlog database grants to its client
+roles (RFC 0046). The application gives a node-postgres client or pool.
+
+## Build
+
+Run `make sdk`. The output is in `dist/`.
+
+## Produce
+
+```ts
+import pg from 'pg';
+import { registerContract, logInsertAndQueueWithRetry } from '@eventlog/sdk';
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+await registerContract(pool, { aggregate: 'order', event: 'placed', schema: { type: 'object' } });
+const eventId = await logInsertAndQueueWithRetry(pool, { aggregate: 'order', root: '123', event: 'placed', version: '1.0', eventBody: {} });
+```
+
+`registerContract` takes the optional `idempotent` (RFC 0057). Each root then has at most one
+event of that aggregate and event name, in any version. All versions of an event have the same
+value: without it, a new version takes the value of the registered versions, or `false` when
+none is registered. A different value is rejected (SQLSTATE 22023). A repeated append or
+publication to a root that has the event is skipped: it stores nothing, publishes nothing,
+and returns the ID of the event that exists, with no error. A batch returns one ID for each
+item, so two equal items give the same ID. Such an append needs READ COMMITTED (SQLSTATE
+25000). A producer that reads its input again can then send each item again safely:
+
+```ts
+await registerContract(pool, { aggregate: 'task', event: 'requested', schema: { type: 'object' }, idempotent: true });
+const first = await logInsertAndQueueWithRetry(pool, { aggregate: 'task', root: 'item-7', event: 'requested', version: '1.0', eventBody: {} });
+const again = await logInsertAndQueueWithRetry(pool, { aggregate: 'task', root: 'item-7', event: 'requested', version: '1.0', eventBody: {} });
+// again === first
+```
+
+## Consume
+
+Use one client for each consumer, because the connection ID is the consumer ID (SOP 0010).
+
+```ts
+import pg from 'pg';
+import { listen, connectionsIdentify, completeNotification, consumersConfirmWithRetry, finalizeEvent, consumersRegisterWithRetry } from '@eventlog/sdk';
+
+// The reader must see the committed state of the primary.
+const readerPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const consumer = new pg.Client({ connectionString: process.env.DATABASE_URL, keepAlive: true, keepAliveInitialDelayMillis: 30000 });
+await consumer.connect();
+const consumerId = await connectionsIdentify(consumer);
+await listen(consumer, consumerId, async notification =>
+{
+  const work = await completeNotification(consumer, readerPool, notification);
+  for (const group of work.groups)
+  {
+    await consumersConfirmWithRetry(consumer, group, work.eventId);
+    // Do the work.
+    await finalizeEvent(consumer, { consumerGroupName: group, eventId: work.eventId, consumerId });
+  }
+}, error =>
+{
+  // A failed handler. Log it, and stop on the errors that your service cannot continue after.
+  console.error(error);
+}, async notification =>
+{
+  // Another connection unregistered this consumer from the group. Its confirmed work stays
+  // with it. Register again, or stop.
+  await consumersRegisterWithRetry(consumer, notification.consumerGroupName ?? 'billing');
+});
+await consumersRegisterWithRetry(consumer, 'billing');
+```
+
+The reader of `completeNotification` must see the committed state of the primary. Otherwise
+it does not find new events.
+
+`listen` calls the handler for each notification at once, so the handlers run at the same
+time. The SDK sends its own statements on a client one after the other, in a chain for each
+client, so the calls of two handlers do not overlap on the connection. A pool needs no chain.
+The chain does not include the statements that your code sends on the client itself, with
+`client.query`. Otherwise node-postgres queues them, and pg 9 removes that queue.
+
+- Do not send your own statements on the consumer client while any SDK call runs on it. This
+  includes the registration and `onUnregistered`. Send them on another connection.
+- Do not open a transaction on the consumer connection. The SDK statements of other calls can
+  run in it, and a confirmation in it does not commit until your COMMIT (SOP 0010, step 8).
+  The retry procedures do not commit: they run in the transaction of the caller. Without an
+  open transaction, each call commits when it ends.
+- To keep your own handler code in order, you can run the handlers one at a time. The serial
+  profile of the chaos consumer (`tests/chaos/consumer.ts`) is an example. This does not make
+  direct statements on the consumer client safe.
+
+A client `query_timeout` starts only when the statement leaves the chain: to limit a statement,
+use `statement_timeout`.
+
+Always give `onError` (the fourth argument). Without it, `listen` emits each error as
+`'error'` on the client, and Node.js stops the process when the client has no `'error'`
+listener.
+
+Another connection can unregister the consumer, for example an administrator with
+`consumersUnregisterOtherWithRetry`. Call it in a READ COMMITTED transaction, the default:
+in another isolation level it fails with SQLSTATE 25000. The consumer then gets a JSON object
+on its channel, not an array, and gets no more work in the group. Give `listen` an
+`onUnregistered` handler as the fifth argument, and register again or stop there. Without it,
+`listen` reports a `ConsumerUnregisteredError` to `onError`, or emits it as `'error'` when
+there is no `onError` (SOP 0010, step 9). The group name is null when it does not fit in a
+notification.
+
+The unregistration gives the unconfirmed work of the consumer back to the group. A
+notification of that work then fails in `completeNotification` with an
+`UnassignedWorkError`, or in the confirmation with SQLSTATE 55000. Nothing changes, so skip
+it.
+
+Each notification has an `attempt` number (RFC 0057). It is 1 for the first assignment in
+the group. Above 1, the connection of an earlier consumer closed, and the group got the work
+back. With `DLQ_RECOVERY`, that consumer can have started the work. Check your record of the
+attempts before you start it again (SOP 0010, step 8). `registerSubscription` takes the
+optional `recoveryMode` (`'NO_RECOVERY'`, `'ACK_RECOVERY'` or `'DLQ_RECOVERY'`, default
+`'ACK_RECOVERY'`) and `recoveryLimit` (1 to 1000, default 3):
+
+```ts
+await registerSubscription(writer, { consumerGroupName: 'tasks', aggregate: 'task', event: 'requested', version: '1.0', recoveryMode: 'DLQ_RECOVERY', recoveryLimit: 2 });
+```
+
+When the connection of a consumer closes, a system job, the connection watcher, finds it
+within a few seconds. Then its work goes back to the group, or becomes a dead letter, as the
+recovery mode says, also when no new event comes. Nothing in the SDK starts it.
+
+`tests/chaos/consumer.ts` is a small consumer with these functions, with client keepalives
+and an `onUnregistered` handler. It stops at once when its connection is lost or another
+connection unregisters it. It does not connect again. `make chaos` kills such consumers, and
+shows which work each recovery mode finalizes, makes a dead letter, or runs two times (RFC
+0057).
+
+## Functions
+
+| Function                                                                                                                                                             | Routine                                                     | Roles                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
+| `logInsertWithRetry`                                                                                                                                                 | `log_insert_with_retry`                                     | writer, publisher, deriver                                   |
+| `logInsertAndQueueWithRetry`                                                                                                                                         | `log_insert_and_queue_with_retry`                           | publisher                                                    |
+| `logInsertAndQueueDueWithRetry`                                                                                                                                      | `log_insert_and_queue_due_with_retry`                       | publisher                                                    |
+| `logInsertBatchWithRetry`                                                                                                                                            | `log_insert_batch_with_retry`                               | writer, publisher, deriver                                   |
+| `logInsertAndQueueBatchWithRetry`                                                                                                                                    | `log_insert_and_queue_batch_with_retry`                     | publisher                                                    |
+| `logInsertAndQueueDueBatchWithRetry`                                                                                                                                 | `log_insert_and_queue_due_batch_with_retry`                 | publisher                                                    |
+| `eventRead`                                                                                                                                                          | `event_read`                                                | reader                                                       |
+| `connectionsIdentify`, `connectionsCurrent`                                                                                                                          | `connections_identify`, `connections_current`               | writer, publisher (and the readers for `connectionsCurrent`) |
+| `consumersRegisterWithRetry`, `consumersUnregisterWithRetry`, `consumersUnregisterOtherWithRetry`, `consumersConfirmWithRetry`, `consumersHandleDeadLetterWithRetry` | `consumers_*_with_retry`                                    | writer, publisher                                            |
+| `consumerQueueReadGroups`                                                                                                                                            | `consumer_queue_read_groups`                                | writer, publisher                                            |
+| `consumerQueueReadOngoing`, `…Unconfirmed`, `…Unassigned`, `…DeadLetters`, `…Expired`, `…Consumers`                                                                  | `consumer_queue_read_*`                                     | `reader_consumer_queue`                                      |
+| `structureReadContracts`, `…Subscriptions`, `…Paces`                                                                                                                 | `structure_read_*`                                          | `reader_structure`                                           |
+| `aggregateReadRoots`, `aggregateReadEvents`                                                                                                                          | `aggregate_read_*`                                          | `reader_aggregate`                                           |
+| `statisticsReadEvents`, `…DeadLetters`, `…Assignment`, `…Paces`, `…LogGrowth`                                                                                        | `statistics_read_*`                                         | `reader_statistics`                                          |
+| `loginProfilesSaveWithRetry`, `loginProfilesRead`                                                                                                                    | `login_profiles_save_with_retry`, `login_profiles_read`     | `writer_profile`, for the own login                          |
+| `systemSettingsChangeWithRetry`, `systemSettingsRead`                                                                                                                | `system_settings_change_with_retry`, `system_settings_read` | `writer_setting` (RFC 0058)                                  |
+| `concurrentIndexesScheduleWithRetry`                                                                                                                                 | `concurrent_indexes_schedule_with_retry`                    | indexer                                                      |
+
+`aggregateReadRoots` returns the roots of an aggregate in root order, a page at a time. To
+get the next page, give the last root of a page as `afterRoot`. With `descending`, the order
+is the reverse (RFC 0055).
+
+The helpers append system events with `logInsertWithRetry`: `registerContract`,
+`removeContract`, `registerSubscription`, `removeSubscription`, `paceConsumerGroup`,
+`unpaceConsumerGroup`, `registerSchedule`, `removeSchedule`, `finalizeEvent` and
+`appendStructureEvent`.
+
+Each helper has a bulk form that takes a list and appends one batch with
+`logInsertBatchWithRetry` (RFC 0052): `registerContracts`, `removeContracts`,
+`registerSubscriptions`, `removeSubscriptions`, `paceConsumerGroups`,
+`unpaceConsumerGroups`, `registerSchedules`, `removeSchedules`, `finalizeEvents` and
+`appendStructureEvents`.
+
+## Catalog and logins
+
+These functions read the system catalog or change logins, for the admin portal (RFC 0051).
+
+| Function                                                                                                      | Reads or does                                                                             | Rights                                           |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `catalogReadProjections`, `catalogReadProjection`, `catalogReadLogSize`                                       | The projection tables, their columns, keys, indexes and triggers, and the size of the log | Any login of the event database                  |
+| `listLogins`, `createLogin`, `setLoginPassword`, `grantPermissionRole`, `revokePermissionRole`, `removeLogin` | The logins and their permission roles                                                     | `CREATEROLE`, with ADMIN on each permission role |
+| `changeOwnPassword`, `currentPermissionRoles`                                                                 | The own password and the own permission roles                                             | Each login                                       |
+
+A login with `CREATEROLE` must never connect to the event database, because a structure event
+can run code with the rights of the connected role (RFC 0049). Thus call the login functions on
+a connection to another database of the cluster. Only `changeOwnPassword` and
+`currentPermissionRoles` run on the event database. The password functions send only a
+SCRAM-SHA-256 verifier, and they accept only printable ASCII passwords of 32 characters or more.

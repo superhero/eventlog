@@ -1,0 +1,101 @@
+-- event: procedure created
+-- name: consumer_queues_pace
+-- The pacer: the system job runs it each minute, and it loops for the seconds of the setting
+-- pacer.run_length_seconds, 55 by default (RFC 0035, RFC 0058). A run reads it at its start.
+-- One connection each minute, not each second, so a busy pacer appends at most one
+-- "connection registered" each minute. The connection is identified by its first append, so an
+-- idle pacer appends nothing (ADR B05). Each round first runs the schedules whose time has
+-- passed, the earliest first, so the steps after them can assign the published work. Each
+-- schedule runs once in a round, so missed runs follow each other in order, one each round,
+-- and a schedule that fails cannot take the round. Then each step is one group, in name order.
+-- Each run and each step is one transaction, with the clock read when it starts. A failure is
+-- logged and the loop goes on, so one schedule or group cannot stop the others (ADR B03). Not
+-- SECURITY DEFINER: such a procedure cannot commit. pg_cron runs it as the owner. A test runs
+-- it for a shorter time.
+CREATE PROCEDURE consumer_queues_pace (run_for INTERVAL DEFAULT NULL)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + COALESCE(run_for, pg_catalog.make_interval(secs => (system_setting_value ('pacer.run_length_seconds'))::INTEGER));
+  stepped TEXT;
+  running TEXT;
+  published UUID;
+  item TEXT;
+  failures INTEGER;
+  -- A schedule or group that failed waits before it is tried again: 0.2 s after the first
+  -- failure, doubled after each next one, at most 10 s. Each is logged once in a run, so a
+  -- persistent failure logs about once a minute. Kept only in the run, so no event-sourced
+  -- state changes: the next run starts again.
+  waiting JSONB := '{}';
+  reported TEXT[] := '{}';
+BEGIN
+  -- pg_cron never removes run rows, and this job adds one each minute.
+  DELETE FROM cron.job_run_details AS d
+  WHERE d.jobid IN
+  (
+      SELECT
+        j.jobid
+      FROM
+        cron.job AS j
+      WHERE
+        j.jobname = 'pacer'
+  )
+    AND d.end_time < pg_catalog.now() - INTERVAL '1 hour';
+  COMMIT;
+  WHILE pg_catalog.clock_timestamp() < ending LOOP
+    -- At most 100 schedules each round, so the steps keep their pace after downtime.
+    FOR running IN
+      SELECT
+        s.schedule_name
+      FROM
+        schedules AS s
+      WHERE
+        s.schedule_next_due_at <= pg_catalog.clock_timestamp()
+      ORDER BY
+        s.schedule_next_due_at,
+        s.schedule_name
+      LIMIT 100
+    LOOP
+      item := 'schedule ' || running;
+      CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();
+      BEGIN
+        published := NULL;
+        CALL schedules_run (running, pg_catalog.clock_timestamp(), published);
+        waiting := waiting - item;
+      EXCEPTION
+        WHEN OTHERS THEN
+          failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
+          waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', pg_catalog.clock_timestamp() + LEAST (10, 0.1 * 2 ^ failures) * INTERVAL '1 second'));
+          IF item <> ALL (reported) THEN
+            reported := reported || item;
+            RAISE WARNING 'the pacer run of schedule % failed: % (SQLSTATE %)', running, SQLERRM, SQLSTATE
+              USING HINT = 'The pacer tries it again after a pause, and logs it again in its next run.';
+          END IF;
+      END;
+      COMMIT;
+    END LOOP;
+    FOREACH stepped IN ARRAY consumer_queues_step_groups (pg_catalog.clock_timestamp())
+    LOOP
+      item := 'group ' || stepped;
+      CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();
+      BEGIN
+        CALL consumer_queues_step (stepped, pg_catalog.clock_timestamp());
+        waiting := waiting - item;
+      EXCEPTION
+        WHEN OTHERS THEN
+          failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
+          waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', pg_catalog.clock_timestamp() + LEAST (10, 0.1 * 2 ^ failures) * INTERVAL '1 second'));
+          IF item <> ALL (reported) THEN
+            reported := reported || item;
+            RAISE WARNING 'the pacer step of group % failed: % (SQLSTATE %)', stepped, SQLERRM, SQLSTATE
+              USING HINT = 'The pacer tries it again after a pause, and logs it again in its next run.';
+          END IF;
+      END;
+      COMMIT;
+    END LOOP;
+    PERFORM
+      pg_catalog.pg_sleep(0.1);
+    COMMIT;
+  END LOOP;
+END;
+$$;

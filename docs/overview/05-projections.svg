@@ -1,0 +1,267 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
+  <title id="title">Projections and reads: state derived from the log</title>
+  <desc id="desc">Level 2, component 05. The events of the log go through a funnel of triggers, a fold, into ten projections in the same transaction. A reader reads only through the read entry points, never from a table.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
+
+    /* Surfaces: dark green page, blue panels, black outlines */
+    .page { fill: #1A2E24; }
+    .panel { fill: #23384F; stroke: #000000; stroke-width: 3; }
+    .cell { fill: #293F58; stroke: #000000; stroke-width: 3; }
+    .next { fill: #23384F; stroke: #7FB2E5; stroke-width: 3; stroke-dasharray: 12 8; }
+    .state { fill: #264250; stroke: #000000; stroke-width: 3; }
+    .funnel { fill: #68CFBA; fill-opacity: 0.16; }
+    .window { fill: #264250; stroke: #68CFBA; stroke-width: 4; }
+    .chip { fill: #23384F; stroke: #68CFBA; stroke-width: 2.5; }
+    .flow { fill: none; stroke: #C8CDD2; stroke-width: 3; }
+    .no-flow { fill: none; stroke: #F05A50; stroke-width: 3; stroke-dasharray: 10 7; }
+    .cross { fill: none; stroke: #F05A50; stroke-width: 6; stroke-linecap: round; }
+    .chain-link { fill: none; stroke: #C8CDD2; stroke-width: 6; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chain-head { fill: #C8CDD2; }
+    .icon { fill: none; stroke: #68CFBA; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Text */
+    .crumb { font-size: 18px; letter-spacing: 3px; fill: #B0B8C0; }
+    .title { font-size: 56px; font-weight: 700; fill: #E8EBEE; }
+    .lead { font-size: 26px; }
+    .h { font-size: 26px; font-weight: 700; fill: #E8EBEE; }
+    .h-big { font-size: 40px; font-weight: 700; }
+    .num { font-size: 72px; font-weight: 700; }
+    .t { font-size: 21px; }
+    .tb { font-size: 21px; font-weight: 700; fill: #E8EBEE; }
+    .s { font-size: 18px; fill: #B0B8C0; }
+    .agg { font-size: 16px; fill: #B0B8C0; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 18px; fill: #B0C2D3; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .ink { fill: #0F1B15; font-weight: 700; }
+    .tag { font-size: 22px; font-weight: 700; fill: #0F1B15; }
+    .pill-text { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .page-no { font-size: 17px; fill: #B0B8C0; }
+    .error { fill: #F05A50; }
+
+    /* Component colors */
+    .a01 { fill: #C8CDD2; } .k01 { stroke: #C8CDD2; }
+    .a02 { fill: #7FB2E5; } .k02 { stroke: #7FB2E5; }
+    .a03 { fill: #B8A4E6; } .k03 { stroke: #B8A4E6; }
+    .a04 { fill: #E2B866; } .k04 { stroke: #E2B866; }
+    .a05 { fill: #68CFBA; } .k05 { stroke: #68CFBA; }
+    .a06 { fill: #F09A7A; } .k06 { stroke: #F09A7A; }
+    .a07 { fill: #B8D66E; } .k07 { stroke: #B8D66E; }
+    .a08 { fill: #5CC8E0; } .k08 { stroke: #5CC8E0; }
+    .pill-off { fill: #1A2E24; stroke-width: 2.5; }
+    .arrowhead { fill: #C8CDD2; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <!-- The link from an event to the next event: dots and an arrowhead, from older to newer -->
+    <symbol id="chain-link" viewBox="0 0 48 20" width="48" height="20">
+      <path class="chain-link" d="M7 10 H25.5"/>
+      <path class="chain-head" d="M31 2 L47 10 L31 18 Z"/>
+    </symbol>
+    <!-- A table: one projection -->
+    <symbol id="table" viewBox="0 0 60 50" width="60" height="50">
+      <g class="icon">
+        <rect x="3" y="3" width="54" height="44" rx="4"/>
+        <path d="M3 17 H57 M3 32 H57 M23 3 V47"/>
+      </g>
+    </symbol>
+  </defs>
+
+  <!-- Page -->
+  <rect class="page" width="1920" height="1080"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="80" y="64" class="crumb">EVENTLOG · LEVEL 2</text>
+    <text x="80" y="132" class="title">Projections and reads: state derived from the log</text>
+    <text x="80" y="182" class="lead">The same events in the same order always give the same projections.</text>
+    <rect class="a05" x="1496" y="34" width="344" height="40" rx="20"/>
+    <text x="1668" y="62" class="tag mid">05 · Projections and reads</text>
+  </g>
+
+  <!-- The log: the input of the fold -->
+  <g id="chain">
+    <g transform="translate(80 228)">
+      <rect class="cell" width="264" height="100" rx="10"/>
+      <text x="20" y="38" class="agg">system contract</text>
+      <text x="20" y="74" class="tb">contract registered</text>
+    </g>
+    <use href="#chain-link" x="344" y="268"/>
+    <g transform="translate(392 228)">
+      <rect class="cell" width="264" height="100" rx="10"/>
+      <text x="20" y="38" class="agg">system connection</text>
+      <text x="20" y="74" class="tb">connection registered</text>
+    </g>
+    <use href="#chain-link" x="656" y="268"/>
+    <g transform="translate(704 228)">
+      <rect class="cell" width="264" height="100" rx="10"/>
+      <text x="20" y="38" class="agg">system consumer coordination</text>
+      <text x="20" y="74" class="tb">consumer registered</text>
+    </g>
+    <use href="#chain-link" x="968" y="268"/>
+    <g transform="translate(1016 228)">
+      <rect class="cell" width="264" height="100" rx="10"/>
+      <text x="20" y="38" class="agg">order</text>
+      <text x="20" y="74" class="tb">placed</text>
+    </g>
+    <use href="#chain-link" x="1280" y="268"/>
+    <g transform="translate(1328 228)">
+      <rect class="cell" width="264" height="100" rx="10"/>
+      <text x="20" y="38" class="agg">system consumer coordination</text>
+      <text x="20" y="74" class="tb">event queued</text>
+    </g>
+    <use href="#chain-link" x="1592" y="268"/>
+    <g transform="translate(1640 228)">
+      <rect class="next" width="200" height="100" rx="10"/>
+      <text x="100" y="58" class="tb a02 mid">next event</text>
+    </g>
+  </g>
+
+  <!-- The fold: triggers turn the events into state -->
+  <g id="fold">
+    <polygon class="funnel" points="80,342 1840,342 1620,436 300,436"/>
+    <text x="960" y="384" class="tb a05 mid">Triggers update the projections in the append transaction.</text>
+    <text x="960" y="414" class="t mid">One commit makes both visible.</text>
+    <text x="80" y="540" class="h-big a05">fold</text>
+    <text x="80" y="576" class="s">events in,</text>
+    <text x="80" y="602" class="s">state out</text>
+    <text x="1840" y="560" class="num a05 end">10</text>
+    <text x="1840" y="596" class="s end">projections</text>
+  </g>
+
+  <!-- The ten projections -->
+  <g id="projections">
+    <g transform="translate(300 452)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Contracts</text>
+      <text x="18" y="72" class="code">contract</text>
+    </g>
+    <g transform="translate(566 452)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Structure</text>
+      <text x="18" y="72" class="s">tables, indexes, routines</text>
+    </g>
+    <g transform="translate(832 452)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Connections</text>
+      <text x="18" y="72" class="code">connections</text>
+    </g>
+    <g transform="translate(1098 452)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Subscriptions</text>
+      <text x="18" y="72" class="code">consumer_groups</text>
+    </g>
+    <g transform="translate(1364 452)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Consumers</text>
+      <text x="18" y="72" class="code">consumers</text>
+    </g>
+    <g transform="translate(300 568)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Queues</text>
+      <text x="18" y="72" class="code">consumer_queues</text>
+    </g>
+    <g transform="translate(566 568)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Paces</text>
+      <text x="18" y="72" class="code">consumer_group_paces</text>
+    </g>
+    <g transform="translate(832 568)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Schedules</text>
+      <text x="18" y="72" class="code">schedules</text>
+    </g>
+    <g transform="translate(1098 568)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Login profiles</text>
+      <text x="18" y="72" class="code">login_profiles</text>
+    </g>
+    <g transform="translate(1364 568)">
+      <rect class="state" width="256" height="96" rx="12"/>
+      <text x="18" y="40" class="tb a05">Aggregates</text>
+      <text x="18" y="72" class="code">aggregates</text>
+    </g>
+  </g>
+
+  <!-- Reads: only through the read entry points -->
+  <g id="reads" transform="translate(80 700)">
+    <rect class="panel" width="1760" height="290" rx="14"/>
+    <text x="32" y="48" class="h">Read entry points</text>
+
+    <!-- The reader -->
+    <g transform="translate(32 96)">
+      <rect class="panel" width="170" height="64" rx="12"/>
+      <text x="85" y="40" class="tb mid">Reader</text>
+    </g>
+    <path class="flow" d="M204 128 H292" marker-end="url(#arrow)"/>
+
+    <!-- The window: the only way to read -->
+    <rect class="window" x="300" y="78" width="960" height="104" rx="14"/>
+    <text x="330" y="118" class="code">event_read</text>
+    <text x="460" y="118" class="t">one event</text>
+    <text x="330" y="160" class="t">queue lists:</text>
+    <g transform="translate(456 136)">
+      <rect class="chip" x="0" y="0" width="150" height="34" rx="17"/>
+      <text x="75" y="24" class="s mid">unassigned</text>
+      <rect class="chip" x="162" y="0" width="160" height="34" rx="17"/>
+      <text x="242" y="24" class="s mid">unconfirmed</text>
+      <rect class="chip" x="334" y="0" width="120" height="34" rx="17"/>
+      <text x="394" y="24" class="s mid">ongoing</text>
+      <rect class="chip" x="466" y="0" width="150" height="34" rx="17"/>
+      <text x="541" y="24" class="s mid">dead letters</text>
+      <rect class="chip" x="628" y="0" width="120" height="34" rx="17"/>
+      <text x="688" y="24" class="s mid">expired</text>
+    </g>
+    <path class="flow" d="M1262 128 H1596" marker-end="url(#arrow)"/>
+
+    <!-- The projections -->
+    <use href="#table" x="1600" y="100"/>
+    <use href="#table" x="1670" y="100"/>
+    <text x="1665" y="178" class="s mid">projections</text>
+
+    <!-- No direct way from the reader to a table -->
+    <path class="no-flow" d="M117 162 V236 H1635"/>
+    <path class="cross" d="M1649 220 L1681 252 M1681 220 L1649 252"/>
+    <text x="330" y="268" class="tb error">✕ No permission role reads a table.</text>
+  </g>
+
+  <!-- Footer: the slide map -->
+  <g id="footer">
+    <g transform="translate(80 1014)">
+      <rect class="pill-off k01" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a01">01</text>
+    </g>
+    <g transform="translate(148 1014)">
+      <rect class="pill-off k02" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a02">02</text>
+    </g>
+    <g transform="translate(216 1014)">
+      <rect class="pill-off k03" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a03">03</text>
+    </g>
+    <g transform="translate(284 1014)">
+      <rect class="pill-off k04" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a04">04</text>
+    </g>
+    <g transform="translate(352 1014)">
+      <rect class="a05" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text ink">05</text>
+    </g>
+    <g transform="translate(420 1014)">
+      <rect class="pill-off k06" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a06">06</text>
+    </g>
+    <g transform="translate(488 1014)">
+      <rect class="pill-off k07" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a07">07</text>
+    </g>
+    <g transform="translate(556 1014)">
+      <rect class="pill-off k08" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a08">08</text>
+    </g>
+    <text x="1840" y="1035" class="page-no end">05 / 08</text>
+  </g>
+</svg>

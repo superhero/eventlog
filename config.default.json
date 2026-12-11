@@ -1,0 +1,40 @@
+{
+  "$schema": "./config.schema.json",
+  "recovery": {
+    "default_mode": "ACK_RECOVERY",
+    "default_limit": 3
+  },
+  "connection_watcher": {
+    "interval_ms": 1000
+  },
+  "pacer": {
+    "run_length_seconds": 55
+  },
+  "index_builder": {
+    "interval_seconds": 10
+  },
+  "pg": {
+    "host": "localhost",
+    "port": 5432,
+    "database": "eventlog",
+    "login": null,
+    "password": null,
+    "sslmode": "prefer",
+    "sslrootcert": null,
+    "url": null,
+    "setup_login": "eventlog_admin",
+    "setup_password": null,
+    "cron_max_running_jobs": 5,
+    "tcp_keepalives_idle": 30,
+    "tcp_keepalives_interval": 10,
+    "tcp_keepalives_count": 3,
+    "tcp_user_timeout": 60000
+  },
+  "portal": {
+    "host": "0.0.0.0",
+    "port": 8080,
+    "logins_database": "postgres",
+    "web_root": null,
+    "insecure_cookie": false
+  }
+}

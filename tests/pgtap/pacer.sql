@@ -1,0 +1,108 @@
+BEGIN;
+SELECT
+  plan (12);
+-- The pacer is one system job for all paced and due work (RFC 0035). It runs each minute, and
+-- steps the groups that need it, one group in each transaction.
+SELECT
+  results_eq ($$SELECT schedule, command, active FROM cron.job WHERE jobname = 'pacer'$$, $$VALUES ('* * * * *'::TEXT, 'CALL consumer_queues_pace ()'::TEXT, TRUE)$$, 'the pacer job runs the pacer each minute');
+SELECT
+  ok
+  (
+    (
+      SELECT
+        p.prosrc LIKE '%consumer_queues_step_groups (pg_catalog.clock_timestamp())%'
+        AND p.prosrc LIKE '%CALL consumer_queues_step (stepped, pg_catalog.clock_timestamp())%'
+        AND p.prosrc LIKE '%CALL schedules_run (running, pg_catalog.clock_timestamp(), published)%'
+        AND p.prosrc LIKE '%pg_catalog.pg_sleep(0.1)%'
+      FROM
+        pg_catalog.pg_proc AS p
+      WHERE
+        p.proname = 'consumer_queues_pace'
+    ), 'the pacer runs each due schedule and steps each listed group with the clock, for about 55 seconds, with a sleep of 100 ms'
+  );
+SELECT
+  IS
+  (
+    (
+      SELECT
+        pg_catalog.pg_get_function_arguments(p.oid)
+      FROM
+        pg_catalog.pg_proc AS p
+      WHERE
+        p.proname = 'consumer_queues_pace'
+    ), 'IN run_for interval DEFAULT NULL::interval', 'the pacer runs for the setting pacer.run_length_seconds, unless a test gives a shorter time'
+  );
+SELECT
+  throws_ok ($$CALL consumer_queues_pace ()$$, '2D000', NULL, 'the pacer commits between steps, so it runs only as the job');
+-- Stand-in connections are the consumers (ADR B05).
+WITH a AS
+(
+  SELECT
+    s.pid,
+    s.backend_start,
+    pg_catalog.row_number() OVER (ORDER BY s.backend_type DESC, s.pid) AS n
+  FROM
+    pg_catalog.pg_stat_activity AS s
+  WHERE
+    s.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')
+)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+SELECT
+  t.id::UUID,
+  a.pid,
+  a.backend_start,
+  SESSION_USER
+FROM
+  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000d2'])
+  WITH ORDINALITY AS t (id, n)
+    INNER JOIN a ON a.n = t.n;
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-pacer","event":"created","schema":{"type":"object"}}'::JSONB);
+-- A paced group with a full window and waiting work.
+CALL log_insert ('system consumer coordination', 'qa-pacer-paced', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-pacer-paced","aggregate":"qa-pacer","event":"created","version":"1.0"}'::JSONB);
+CALL log_insert ('system consumer coordination', 'qa-pacer-paced', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-pacer-paced","events":1,"seconds":60}'::JSONB);
+CALL consumers_register ('qa-pacer-paced', '00000000-0000-0000-0000-0000000000d1');
+CALL consumers_register ('qa-pacer-paced', '00000000-0000-0000-0000-0000000000d2');
+-- An unpaced group whose work waits only for a consumer: the live path assigns it.
+CALL log_insert ('system consumer coordination', 'qa-pacer-unpaced', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-pacer-unpaced","aggregate":"qa-pacer","event":"created","version":"1.0"}'::JSONB);
+CALL log_insert_and_queue ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB);
+CALL log_insert_and_queue ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB);
+SELECT
+  results_eq ($$SELECT consumer_group_name, COUNT(consumer_id)::INTEGER, COUNT(*)::INTEGER FROM consumer_queues WHERE consumer_group_name LIKE 'qa-pacer-%' GROUP BY 1 ORDER BY 1$$, $$VALUES ('qa-pacer-paced', 1, 2), ('qa-pacer-unpaced', 0, 2)$$, 'the paced group has a full window and waiting work, and the unpaced group no consumer');
+SELECT
+  is_empty ($$SELECT pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.clock_timestamp())) AS consumer_group_name INTERSECT SELECT pg_catalog.unnest(ARRAY['qa-pacer-paced', 'qa-pacer-unpaced'])$$, 'a paced group with a full window, and an unpaced group, are not stepped');
+-- Due work in a group without a subscription, and work with a deadline in another.
+DO $$
+DECLARE
+  published UUID;
+  appended UUID;
+BEGIN
+  CALL log_insert ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB, published);
+  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', published, 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-due"]'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '1 hour'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
+  published := NULL;
+  appended := NULL;
+  CALL log_insert ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB, published);
+  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', published, 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-late"]'::JSONB, 'deadline_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '2 hours'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
+END;
+$$;
+SELECT
+  is_empty ($$SELECT pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.clock_timestamp())) AS consumer_group_name INTERSECT SELECT pg_catalog.unnest(ARRAY['qa-pacer-due', 'qa-pacer-late'])$$, 'work that is not due, and a deadline that has not passed, are not stepped');
+SELECT
+  results_eq ($$SELECT consumer_group_name FROM pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.now() + INTERVAL '61 seconds')) AS listed (consumer_group_name) WHERE consumer_group_name LIKE 'qa-pacer-%'$$, $$VALUES ('qa-pacer-paced')$$, 'a paced group is stepped when its window has room');
+SELECT
+  results_eq ($$SELECT consumer_group_name FROM pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.now() + INTERVAL '3 hours')) AS listed (consumer_group_name) WHERE consumer_group_name LIKE 'qa-pacer-%'$$, $$VALUES ('qa-pacer-due'), ('qa-pacer-late'), ('qa-pacer-paced')$$, 'groups with due work or a passed deadline are stepped, each once, in name order');
+SELECT
+  ok (NOT has_function_privilege('writer_log', 'consumer_queues_step_groups(TIMESTAMPTZ)', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_step_groups(TIMESTAMPTZ)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE'),
+    'the pacer and its list are private');
+-- An unpace assigns the waiting work of the group at once: the paced group has a free
+-- consumer and waiting work (developer).
+CALL log_insert_with_retry ('system consumer coordination', 'qa-pacer-paced', 'consumer group unpaced', '1.0', '{"consumer_group_name":"qa-pacer-paced"}'::JSONB, NULL);
+SELECT
+  is_empty ($$SELECT FROM consumer_group_paces WHERE consumer_group_name = 'qa-pacer-paced'$$, 'the unpace removes the pace');
+SELECT
+  results_eq ($$SELECT COUNT(consumer_id)::INTEGER, COUNT(*)::INTEGER FROM consumer_queues WHERE consumer_group_name = 'qa-pacer-paced'$$, $$VALUES (2, 2)$$, 'the unpace assigns the waiting work of the group at once');
+SELECT
+  finish ();
+ROLLBACK;

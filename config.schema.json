@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "The settings of eventlog (RFC 0058). Each key has a type, a range, a description and a kind (x-kind, in upper case as SOP 0017 says). config.default.json holds the defaults. Each key also has the variable EVENTLOG_<SECTION>_<NAME>. Add a key with SOP 0016.",
+  "title": "eventlog settings",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_mode": {
+          "description": "The recovery mode of a new subscription that gives no mode (RFC 0057). An existing subscription keeps its mode.",
+          "enum": ["NO_RECOVERY", "ACK_RECOVERY", "DLQ_RECOVERY"],
+          "x-kind": "CALL"
+        },
+        "default_limit": {
+          "description": "The recovery limit of a new subscription that gives no limit (RFC 0057). An existing subscription keeps its limit.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "x-kind": "CALL"
+        }
+      }
+    },
+    "connection_watcher": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interval_ms": {
+          "description": "How often, in milliseconds, the connection watcher looks for consumers whose connection closed (RFC 0057). The next run of the watcher uses a new value.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 59000,
+          "x-kind": "RUN"
+        }
+      }
+    },
+    "pacer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run_length_seconds": {
+          "description": "How long, in seconds, each run of the pacer loops (RFC 0035). The job starts a run each minute, so the run must end before the next minute. The next run uses a new value.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 59,
+          "x-kind": "RUN"
+        }
+      }
+    },
+    "index_builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interval_seconds": {
+          "description": "How often, in seconds, pg_cron starts the index builder (RFC 0031). A change reschedules the job at once.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 59,
+          "x-kind": "SCHEDULE",
+          "x-job": "index builder"
+        }
+      }
+    },
+    "pg": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "The host name or address of the PostgreSQL server.",
+          "type": "string",
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "port": {
+          "description": "The port of the PostgreSQL server.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "x-kind": "PROCESS"
+        },
+        "database": {
+          "description": "The name of the event database. The image also gives it to pg_cron (cron.database_name), because pg_cron runs its jobs only in that database.",
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+          "x-kind": "PROCESS"
+        },
+        "login": {
+          "description": "The login that make config uses. It needs the permission role writer_setting.",
+          "type": ["string", "null"],
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "password": {
+          "description": "The password of pg.login. Give the value, or the path of a file that holds it.",
+          "type": ["string", "null", "object"],
+          "required": ["file"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "x-kind": "PROCESS",
+          "x-secret": true
+        },
+        "sslmode": {
+          "description": "The TLS mode to the database, with the meaning of libpq. The local container has no TLS, so the environment local uses disable when nothing sets the mode. On Amazon RDS, use verify-full and the RDS root certificate in pg.sslrootcert.",
+          "enum": ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"],
+          "x-kind": "PROCESS",
+          "x-local-default": "disable"
+        },
+        "sslrootcert": {
+          "description": "The path of the root certificate for TLS to the database, or system for the CA list of Node.js.",
+          "type": ["string", "null"],
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "url": {
+          "description": "A connection URL, such as postgres://login@host:5432/eventlog. If it is set, it replaces pg.host, pg.port, pg.database, pg.login and pg.password. Its query can give only user and password: pg.sslmode and pg.sslrootcert set TLS, and the URL itself gives the host and the port. Give the value, or the path of a file that holds it.",
+          "type": ["string", "null", "object"],
+          "required": ["file"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "x-kind": "PROCESS",
+          "x-secret": true
+        },
+        "setup_login": {
+          "description": "The setup administrator of the local database container. The container makes it only when it makes a new database.",
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+          "x-kind": "PROCESS"
+        },
+        "setup_password": {
+          "description": "The password of pg.setup_login in the local database container. Without a value, make up generates one and keeps it in .local/setup-password. Give the value, or the path of a file that holds it.",
+          "type": ["string", "null", "object"],
+          "required": ["file"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false,
+          "x-kind": "PROCESS",
+          "x-secret": true
+        },
+        "cron_max_running_jobs": {
+          "description": "The most pg_cron jobs that run at one time (cron.max_running_jobs). The system needs 5: the index builder, the pacer, two builds and the connection watcher (SOP 0008).",
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 100,
+          "x-kind": "SERVER",
+          "x-parameter": "cron.max_running_jobs"
+        },
+        "tcp_keepalives_idle": {
+          "description": "The seconds of no traffic before the server sends a keepalive to a client (RFC 0028).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7200,
+          "x-kind": "DATABASE",
+          "x-parameter": "tcp_keepalives_idle"
+        },
+        "tcp_keepalives_interval": {
+          "description": "The seconds between two keepalives that the client does not answer (RFC 0028).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "x-kind": "DATABASE",
+          "x-parameter": "tcp_keepalives_interval"
+        },
+        "tcp_keepalives_count": {
+          "description": "The number of keepalives with no answer, after which the server closes the connection (RFC 0028).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "x-kind": "DATABASE",
+          "x-parameter": "tcp_keepalives_count"
+        },
+        "tcp_user_timeout": {
+          "description": "The milliseconds that sent data can wait for an answer before the server closes the connection (RFC 0028).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000,
+          "x-kind": "DATABASE",
+          "x-parameter": "tcp_user_timeout"
+        }
+      }
+    },
+    "portal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "The address on which the admin portal listens (RFC 0051).",
+          "type": "string",
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "port": {
+          "description": "The port on which the admin portal listens.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "x-kind": "PROCESS"
+        },
+        "logins_database": {
+          "description": "The database of the login administration. A login with CREATEROLE connects only there. It must not be the event database (RFC 0051).",
+          "type": "string",
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "web_root": {
+          "description": "The folder of the browser part of the portal. Without a value, the portal uses the folder web beside its server.",
+          "type": ["string", "null"],
+          "minLength": 1,
+          "x-kind": "PROCESS"
+        },
+        "insecure_cookie": {
+          "description": "Send the session cookie also without TLS. Only for local use: make portal-up sets it.",
+          "type": "boolean",
+          "x-kind": "PROCESS"
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

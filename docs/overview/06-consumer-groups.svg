@@ -1,0 +1,247 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
+  <title id="title">Consumer groups: push each queued event to one consumer</title>
+  <desc id="desc">Level 2, component 06. One event publication fans out into one lane for each consumer group that subscribes. In each lane, the queued event goes to one consumer, and NOTIFY pushes it after the commit. A track shows the states of a queued event, and a callout lists who gets the next queued event.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
+
+    /* Surfaces: dark green page, blue panels, black outlines */
+    .page { fill: #1A2E24; }
+    .panel { fill: #23384F; stroke: #000000; stroke-width: 3; }
+    .cell { fill: #293F58; stroke: #000000; stroke-width: 3; }
+    .lane { fill: #363C49; stroke: #000000; stroke-width: 3; }
+    .fan { fill: none; stroke: #F09A7A; stroke-width: 4; }
+    .flow { fill: none; stroke: #C8CDD2; stroke-width: 3; }
+    .flow-06 { fill: none; stroke: #F09A7A; stroke-width: 4; }
+    .chain-link { fill: none; stroke: #C8CDD2; stroke-width: 6; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chain-head { fill: #C8CDD2; }
+    .consumer { fill: #23384F; stroke: #F09A7A; stroke-width: 4; }
+    .consumer-free { fill: #23384F; stroke: #B0B8C0; stroke-width: 3; }
+    .bolt { fill: #F09A7A; stroke: #000000; stroke-width: 1.5; }
+
+    /* States of a queued event: coral for the active path, grays for the rest.
+       Final states have a fill. Expired is dashed. Only a dead letter is red. */
+    .st-unassigned { fill: #23384F; stroke: #B0B8C0; stroke-width: 3; }
+    .st-unconfirmed { fill: #23384F; stroke: #F09A7A; stroke-width: 3; }
+    .st-ongoing { fill: #5A4640; stroke: #F09A7A; stroke-width: 4; }
+    .st-finalized { fill: #F09A7A; stroke: #000000; stroke-width: 3; }
+    .st-expired { fill: #3C4F63; stroke: #B0B8C0; stroke-width: 3; stroke-dasharray: 9 6; }
+    .st-dead { fill: #23384F; stroke: #F05A50; stroke-width: 4; }
+    .st-handled { fill: #B0B8C0; stroke: #000000; stroke-width: 3; }
+
+    /* Text */
+    .crumb { font-size: 18px; letter-spacing: 3px; fill: #B0B8C0; }
+    .title { font-size: 56px; font-weight: 700; fill: #E8EBEE; }
+    .lead { font-size: 26px; }
+    .h { font-size: 26px; font-weight: 700; fill: #E8EBEE; }
+    .group { font-size: 30px; font-weight: 700; }
+    .t { font-size: 21px; }
+    .sb { font-size: 19px; font-weight: 700; }
+    .sb-light { font-size: 19px; font-weight: 700; fill: #E8EBEE; }
+    .s { font-size: 18px; fill: #B0B8C0; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 19px; fill: #B0C2D3; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .ink { fill: #0F1B15; font-weight: 700; }
+    .ink-sb { font-size: 19px; font-weight: 700; fill: #0F1B15; }
+    .tag { font-size: 22px; font-weight: 700; fill: #0F1B15; }
+    .pill-text { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .page-no { font-size: 17px; fill: #B0B8C0; }
+    .error { fill: #F05A50; }
+
+    /* Component colors */
+    .a01 { fill: #C8CDD2; } .k01 { stroke: #C8CDD2; }
+    .a02 { fill: #7FB2E5; } .k02 { stroke: #7FB2E5; }
+    .a03 { fill: #B8A4E6; } .k03 { stroke: #B8A4E6; }
+    .a04 { fill: #E2B866; } .k04 { stroke: #E2B866; }
+    .a05 { fill: #68CFBA; } .k05 { stroke: #68CFBA; }
+    .a06 { fill: #F09A7A; } .k06 { stroke: #F09A7A; }
+    .a07 { fill: #B8D66E; } .k07 { stroke: #B8D66E; }
+    .a08 { fill: #5CC8E0; } .k08 { stroke: #5CC8E0; }
+    .pill-off { fill: #1A2E24; stroke-width: 2.5; }
+    .arrowhead { fill: #C8CDD2; }
+    .arrowhead-06 { fill: #F09A7A; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <marker id="arrow-06" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path class="arrowhead-06" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <!-- The link from an event to the next event: dots and an arrowhead, from older to newer -->
+    <symbol id="chain-link" viewBox="0 0 48 20" width="48" height="20">
+      <path class="chain-link" d="M7 10 H25.5"/>
+      <path class="chain-head" d="M31 2 L47 10 L31 18 Z"/>
+    </symbol>
+    <!-- NOTIFY: a lightning bolt -->
+    <symbol id="bolt" viewBox="0 0 24 36" width="24" height="36">
+      <path class="bolt" d="M14 1 L2 20 H11 L8 35 L22 13 H13 Z"/>
+    </symbol>
+  </defs>
+
+  <!-- Page -->
+  <rect class="page" width="1920" height="1080"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="80" y="64" class="crumb">EVENTLOG · LEVEL 2</text>
+    <text x="80" y="132" class="title">Consumer groups: one consumer gets each event</text>
+    <text x="80" y="182" class="lead">Each subscribed consumer group gets its own queued event. NOTIFY pushes it after the commit.</text>
+    <rect class="a06" x="1536" y="34" width="304" height="40" rx="20"/>
+    <text x="1688" y="62" class="tag mid">06 · Consumer groups</text>
+  </g>
+
+  <!-- One publication appends two events -->
+  <g id="publication">
+    <text x="80" y="311" class="s">One publication appends both.</text>
+    <g transform="translate(80 335)">
+      <rect class="cell" width="216" height="130" rx="10"/>
+      <text x="20" y="32" class="s">order</text>
+      <text x="20" y="96" class="h">placed</text>
+    </g>
+    <use href="#chain-link" x="296" y="390"/>
+    <g transform="translate(344 335)">
+      <rect class="cell" width="216" height="130" rx="10"/>
+      <text x="20" y="32" class="s">system consumer</text>
+      <text x="20" y="54" class="s">coordination</text>
+      <text x="20" y="96" class="h">event queued</text>
+    </g>
+  </g>
+
+  <!-- Fan out: one lane for each consumer group -->
+  <g id="fan-out">
+    <path class="fan" d="M560 400 H598 V310 H641" marker-end="url(#arrow-06)"/>
+    <path class="fan" d="M560 400 H598 V490 H641" marker-end="url(#arrow-06)"/>
+  </g>
+
+  <!-- Lane: billing, with two consumers -->
+  <g id="lane-billing">
+    <rect class="lane" x="646" y="240" width="840" height="140" rx="14"/>
+    <text x="672" y="294" class="group a06">billing</text>
+    <text x="672" y="342" class="code">order · * · 1.*</text>
+    <rect class="st-finalized" x="1104" y="280" width="150" height="62" rx="31"/>
+    <text x="1179" y="318" class="ink-sb mid">finalized</text>
+    <rect class="st-unconfirmed" x="1270" y="280" width="190" height="62" rx="31"/>
+    <text x="1365" y="318" class="sb a06 mid">unconfirmed</text>
+    <path class="flow-06" d="M1488 310 H1558" marker-end="url(#arrow-06)"/>
+    <use href="#bolt" x="1510" y="262"/>
+    <circle class="consumer" cx="1594" cy="310" r="28"/>
+    <text x="1594" y="317" class="sb a06 mid">1</text>
+    <text x="1594" y="366" class="s mid">gets it</text>
+    <circle class="consumer-free" cx="1720" cy="310" r="28"/>
+    <text x="1720" y="317" class="sb mid">2</text>
+    <text x="1720" y="366" class="s mid">online</text>
+  </g>
+
+  <!-- Lane: shipping, with one consumer -->
+  <g id="lane-shipping">
+    <rect class="lane" x="646" y="420" width="840" height="140" rx="14"/>
+    <text x="672" y="474" class="group a06">shipping</text>
+    <text x="672" y="522" class="code">order · placed · 1.0</text>
+    <rect class="st-finalized" x="1104" y="460" width="150" height="62" rx="31"/>
+    <text x="1179" y="498" class="ink-sb mid">finalized</text>
+    <rect class="st-unconfirmed" x="1270" y="460" width="190" height="62" rx="31"/>
+    <text x="1365" y="498" class="sb a06 mid">unconfirmed</text>
+    <path class="flow-06" d="M1488 490 H1558" marker-end="url(#arrow-06)"/>
+    <use href="#bolt" x="1510" y="442"/>
+    <circle class="consumer" cx="1594" cy="490" r="28"/>
+    <text x="1594" y="497" class="sb a06 mid">3</text>
+    <text x="1594" y="546" class="s mid">gets it</text>
+    <use href="#bolt" x="1514" y="580" width="16" height="24"/>
+    <text x="1540" y="600" class="s">NOTIFY after the commit</text>
+  </g>
+
+  <!-- States of a queued event -->
+  <g id="states" transform="translate(80 640)">
+    <rect class="panel" width="1100" height="350" rx="14"/>
+    <text x="28" y="42" class="h">Queued event states</text>
+
+    <!-- Main track -->
+    <rect class="st-unassigned" x="28" y="112" width="200" height="60" rx="30"/>
+    <text x="128" y="149" class="sb-light mid">Unassigned</text>
+    <path class="flow" d="M230 142 H302" marker-end="url(#arrow)"/>
+    <text x="266" y="130" class="s mid">assign</text>
+    <rect class="st-unconfirmed" x="308" y="112" width="200" height="60" rx="30"/>
+    <text x="408" y="149" class="sb a06 mid">Unconfirmed</text>
+    <path class="flow" d="M510 142 H582" marker-end="url(#arrow)"/>
+    <text x="546" y="130" class="s mid">confirm</text>
+    <rect class="st-ongoing" x="588" y="112" width="200" height="60" rx="30"/>
+    <text x="688" y="149" class="sb-light mid">Ongoing</text>
+    <path class="flow" d="M790 142 H862" marker-end="url(#arrow)"/>
+    <text x="826" y="130" class="s mid">finalize</text>
+    <rect class="st-finalized" x="868" y="112" width="200" height="60" rx="30"/>
+    <text x="968" y="149" class="ink-sb mid">Finalized</text>
+
+    <!-- Release and recovery: back to unassigned -->
+    <path class="flow" d="M408 110 V84 H128 V108" marker-end="url(#arrow)"/>
+    <text x="268" y="76" class="s mid">release · recover</text>
+    <path class="flow" d="M688 110 V84 H408"/>
+    <text x="548" y="76" class="s mid">recover (DLQ_RECOVERY)</text>
+
+    <!-- Side tracks -->
+    <path class="flow" d="M128 174 V260" marker-end="url(#arrow)"/>
+    <text x="142" y="226" class="s">deadline passed</text>
+    <rect class="st-expired" x="28" y="266" width="200" height="60" rx="30"/>
+    <text x="128" y="303" class="sb-light mid">Expired</text>
+
+    <path class="flow" d="M408 174 V296 H582" marker-end="url(#arrow)"/>
+    <text x="422" y="226" class="s">closed, not recovered</text>
+    <path class="flow" d="M688 174 V260" marker-end="url(#arrow)"/>
+    <text x="702" y="226" class="s">closed, not recovered</text>
+    <rect class="st-dead" x="588" y="266" width="200" height="60" rx="30"/>
+    <text x="688" y="303" class="sb error mid">✕ Dead letter</text>
+    <path class="flow" d="M790 296 H862" marker-end="url(#arrow)"/>
+    <text x="826" y="284" class="s mid">handle</text>
+    <rect class="st-handled" x="868" y="266" width="200" height="60" rx="30"/>
+    <text x="968" y="303" class="ink-sb mid">Handled</text>
+  </g>
+
+  <!-- Callout: who gets the next queued event -->
+  <g id="assignment" transform="translate(1220 640)">
+    <rect class="panel" width="620" height="350" rx="14"/>
+    <text x="28" y="42" class="h">Who gets the next one</text>
+    <text x="28" y="96" class="t">• A free consumer: online, with no</text>
+    <text x="43" y="124" class="t">unconfirmed queued event.</text>
+    <text x="28" y="168" class="t">• The oldest last confirmation first.</text>
+    <text x="28" y="212" class="t">• The lowest event ID first.</text>
+    <text x="28" y="256" class="t">• A pace can limit the assignments (07).</text>
+    <text x="28" y="314" class="s">No consumer gets a dead letter again.</text>
+  </g>
+
+  <!-- Footer: the slide map -->
+  <g id="footer">
+    <g transform="translate(80 1014)">
+      <rect class="pill-off k01" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a01">01</text>
+    </g>
+    <g transform="translate(148 1014)">
+      <rect class="pill-off k02" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a02">02</text>
+    </g>
+    <g transform="translate(216 1014)">
+      <rect class="pill-off k03" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a03">03</text>
+    </g>
+    <g transform="translate(284 1014)">
+      <rect class="pill-off k04" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a04">04</text>
+    </g>
+    <g transform="translate(352 1014)">
+      <rect class="pill-off k05" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a05">05</text>
+    </g>
+    <g transform="translate(420 1014)">
+      <rect class="a06" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text ink">06</text>
+    </g>
+    <g transform="translate(488 1014)">
+      <rect class="pill-off k07" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a07">07</text>
+    </g>
+    <g transform="translate(556 1014)">
+      <rect class="pill-off k08" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a08">08</text>
+    </g>
+    <text x="1840" y="1035" class="page-no end">06 / 08</text>
+  </g>
+</svg>

@@ -1,0 +1,3 @@
+# The image needs only the output of make portal.
+*
+!build/portal/

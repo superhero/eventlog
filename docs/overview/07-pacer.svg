@@ -1,0 +1,244 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
+  <title id="title">Pacer and schedules: time decides only in the live path</title>
+  <desc id="desc">Level 2, component 07. A stopwatch: pg_cron starts the pacer each full minute, and a run works in pacer rounds for about 55 seconds. Each round makes the schedule runs and one pacer step for each consumer group. The pacer appends each decision to the chain of the log, so a replay never reads the clock. Two timelines show the assignment due time and a publication schedule with a late run.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
+
+    /* Surfaces: dark green page, blue panels, black outlines */
+    .page { fill: #1A2E24; }
+    .panel { fill: #23384F; stroke: #000000; stroke-width: 3; }
+    .panel-07 { fill: #304347; stroke: #000000; stroke-width: 3; }
+    .cell { fill: #293F58; stroke: #000000; stroke-width: 3; }
+    .next { fill: #23384F; stroke: #7FB2E5; stroke-width: 3; stroke-dasharray: 12 8; }
+    .flow { fill: none; stroke: #C8CDD2; stroke-width: 3; }
+    .flow-07 { fill: none; stroke: #B8D66E; stroke-width: 5; }
+    .chain-link { fill: none; stroke: #C8CDD2; stroke-width: 6; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chain-head { fill: #C8CDD2; }
+    .dial { fill: #23384F; stroke: #000000; stroke-width: 4; }
+    .crown { fill: #B8D66E; stroke: #000000; stroke-width: 2; }
+    .run-arc { fill: none; stroke: #B8D66E; stroke-width: 14; stroke-linecap: round; }
+    .hand { stroke: #E8EBEE; stroke-width: 5; stroke-linecap: round; }
+    .axis { stroke: #C8CDD2; stroke-width: 3; }
+    .span { stroke: #C8CDD2; stroke-width: 2; }
+    .mark { stroke-width: 4; stroke-linecap: round; }
+    .wait { stroke: #B0B8C0; stroke-width: 8; stroke-linecap: round; }
+    .open { stroke: #B8D66E; stroke-width: 8; stroke-linecap: round; }
+    .late { stroke: #F05A50; stroke-width: 8; stroke-linecap: round; }
+    .late-link { fill: none; stroke: #F05A50; stroke-width: 3; }
+    .dot { stroke: #000000; stroke-width: 2; }
+    .bar { fill: #B8D66E; }
+    .outline { fill: none; stroke: #000000; stroke-width: 3; }
+
+    /* Text */
+    .crumb { font-size: 18px; letter-spacing: 3px; fill: #B0B8C0; }
+    .title { font-size: 56px; font-weight: 700; fill: #E8EBEE; }
+    .lead { font-size: 26px; }
+    .h { font-size: 26px; font-weight: 700; fill: #E8EBEE; }
+    .t { font-size: 21px; }
+    .tb { font-size: 21px; font-weight: 700; fill: #E8EBEE; }
+    .s { font-size: 18px; fill: #B0B8C0; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 18px; fill: #B0C2D3; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .ink { fill: #0F1B15; font-weight: 700; }
+    .tag { font-size: 22px; font-weight: 700; fill: #0F1B15; }
+    .badge { font-size: 20px; font-weight: 700; fill: #0F1B15; text-anchor: middle; }
+    .pill-text { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .page-no { font-size: 17px; fill: #B0B8C0; }
+    .error { fill: #F05A50; font-size: 19px; font-weight: 700; } .k-error { stroke: #F05A50; }
+
+    /* Component colors */
+    .a01 { fill: #C8CDD2; } .k01 { stroke: #C8CDD2; }
+    .a02 { fill: #7FB2E5; } .k02 { stroke: #7FB2E5; }
+    .a03 { fill: #B8A4E6; } .k03 { stroke: #B8A4E6; }
+    .a04 { fill: #E2B866; } .k04 { stroke: #E2B866; }
+    .a05 { fill: #68CFBA; } .k05 { stroke: #68CFBA; }
+    .a06 { fill: #F09A7A; } .k06 { stroke: #F09A7A; }
+    .a07 { fill: #B8D66E; } .k07 { stroke: #B8D66E; }
+    .a08 { fill: #5CC8E0; } .k08 { stroke: #5CC8E0; }
+    .pill-off { fill: #1A2E24; stroke-width: 2.5; }
+    .arrowhead { fill: #C8CDD2; }
+    .arrowhead-07 { fill: #B8D66E; }
+    .arrowhead-late { fill: #F05A50; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <marker id="arrow-07" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <path class="arrowhead-07" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <marker id="arrow-late" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead-late" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <!-- The link from an event to the next event: dots and an arrowhead, from older to newer -->
+    <symbol id="chain-link" viewBox="0 0 48 20" width="48" height="20">
+      <path class="chain-link" d="M7 10 H25.5"/>
+      <path class="chain-head" d="M31 2 L47 10 L31 18 Z"/>
+    </symbol>
+    <!-- The shape of the callout panel, to keep its color bar inside the corners -->
+    <clipPath id="callout-clip">
+      <rect width="500" height="276" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- Page -->
+  <rect class="page" width="1920" height="1080"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="80" y="64" class="crumb">EVENTLOG · LEVEL 2</text>
+    <text x="80" y="132" class="title">Pacer and schedules: time decides only in the live path</text>
+    <text x="80" y="182" class="lead">A pg_cron job reads the clock, decides, and stores each decision as an event.</text>
+    <rect class="a07" x="1508" y="34" width="332" height="40" rx="20"/>
+    <text x="1674" y="62" class="tag mid">07 · Pacer and schedules</text>
+  </g>
+
+  <!-- The stopwatch: one job run each full minute, about 55 seconds long -->
+  <g id="stopwatch">
+    <text x="240" y="246" class="tb a07 mid">each full minute</text>
+    <rect class="crown" x="226" y="262" width="28" height="16" rx="4"/>
+    <circle class="dial" cx="240" cy="390" r="110"/>
+    <path class="run-arc" d="M240 298 A92 92 0 1 1 194 310.3"/>
+    <line class="hand" x1="240" y1="390" x2="194" y2="310"/>
+    <circle cx="240" cy="390" r="7" class="a07"/>
+    <text x="240" y="446" class="tb a07 mid">about 55 s</text>
+  </g>
+  <path class="flow" d="M356 390 H432" marker-end="url(#arrow)"/>
+
+  <!-- One pacer round, repeated during the job run -->
+  <g id="round" transform="translate(440 240)">
+    <rect class="panel-07" width="860" height="276" rx="14"/>
+    <text x="30" y="48" class="h">One pacer round</text>
+    <path class="flow-07" d="M808 58 A22 22 0 1 0 786 80" marker-end="url(#arrow-07)"/>
+    <text x="750" y="48" class="s end">repeats</text>
+
+    <circle cx="48" cy="106" r="22" class="a07"/>
+    <text x="48" y="113" class="badge">1</text>
+    <text x="80" y="114" class="tb">Schedule runs</text>
+    <text x="80" y="148" class="t">At most one run for each schedule, and at most 100 in all.</text>
+
+    <circle cx="48" cy="198" r="22" class="a07"/>
+    <text x="48" y="205" class="badge">2</text>
+    <text x="80" y="206" class="tb">One pacer step for each consumer group</text>
+    <text x="80" y="240" class="t">Expire after the deadline, then assign within the pace.</text>
+  </g>
+
+  <!-- Callout: a replay does not read the clock -->
+  <g id="replay" transform="translate(1340 240)">
+    <rect class="panel" width="500" height="276" rx="14"/>
+    <rect class="bar" x="0" y="0" width="12" height="276" clip-path="url(#callout-clip)"/>
+    <rect class="outline" width="500" height="276" rx="14"/>
+    <text x="44" y="128" class="h a07">A replay applies these events.</text>
+    <text x="44" y="168" class="h a07">It never reads the clock.</text>
+  </g>
+
+  <!-- The round appends its decisions -->
+  <path class="flow" d="M752 518 V568" marker-end="url(#arrow)"/>
+  <text x="768" y="552" class="s">appends</text>
+  <path class="flow" d="M80 586 V574 H1424 V586"/>
+
+  <!-- The decisions, appended to the chain of the log -->
+  <g id="decisions">
+    <g transform="translate(80 590)">
+      <rect class="cell" width="300" height="80" rx="10"/>
+      <text x="150" y="49" class="tb mid">schedule run</text>
+    </g>
+    <use href="#chain-link" x="380" y="620"/>
+    <g transform="translate(428 590)">
+      <rect class="cell" width="300" height="80" rx="10"/>
+      <text x="150" y="49" class="tb mid">event queued</text>
+    </g>
+    <use href="#chain-link" x="728" y="620"/>
+    <g transform="translate(776 590)">
+      <rect class="cell" width="300" height="80" rx="10"/>
+      <text x="150" y="49" class="tb mid">event expired</text>
+    </g>
+    <use href="#chain-link" x="1076" y="620"/>
+    <g transform="translate(1124 590)">
+      <rect class="cell" width="300" height="80" rx="10"/>
+      <text x="150" y="49" class="tb mid">event assigned</text>
+    </g>
+    <use href="#chain-link" x="1424" y="620"/>
+    <g transform="translate(1472 590)">
+      <rect class="next" width="368" height="80" rx="10"/>
+      <text x="184" y="49" class="tb a02 mid">next event</text>
+    </g>
+  </g>
+
+  <!-- Timeline: assignment due time -->
+  <g id="due-time" transform="translate(80 700)">
+    <rect class="panel" width="860" height="290" rx="14"/>
+    <text x="28" y="44" class="h">Assignment due time</text>
+    <text x="832" y="44" class="code end">log_insert_and_queue_due_with_retry</text>
+    <text x="40" y="136" class="s">publish</text>
+    <text x="306" y="136" class="s a07 mid">due time</text>
+    <text x="566" y="136" class="s error mid">deadline</text>
+    <line class="wait" x1="46" y1="162" x2="300" y2="162"/>
+    <line class="open" x1="312" y1="162" x2="560" y2="162"/>
+    <line class="late" x1="572" y1="162" x2="820" y2="162"/>
+    <line class="mark k07" x1="306" y1="146" x2="306" y2="178"/>
+    <line class="mark k-error" x1="566" y1="146" x2="566" y2="178"/>
+    <text x="173" y="208" class="s mid">waits</text>
+    <text x="436" y="208" class="s mid">the pacer assigns it</text>
+    <text x="696" y="208" class="s mid">expired</text>
+  </g>
+
+  <!-- Timeline: a publication schedule with one late run -->
+  <g id="schedule" transform="translate(980 700)">
+    <rect class="panel" width="860" height="290" rx="14"/>
+    <text x="28" y="44" class="h">Publication schedule</text>
+    <line class="axis" x1="40" y1="162" x2="820" y2="162"/>
+    <line class="mark k07" x1="60" y1="146" x2="60" y2="178"/>
+    <line class="mark k07" x1="260" y1="146" x2="260" y2="178"/>
+    <line class="mark k07" x1="460" y1="146" x2="460" y2="178"/>
+    <line class="mark k07" x1="660" y1="146" x2="660" y2="178"/>
+    <text x="60" y="136" class="s mid">due_at</text>
+    <line class="span" x1="66" y1="198" x2="254" y2="198"/>
+    <text x="160" y="222" class="s mid">interval</text>
+    <!-- Runs: on time, late, on time again -->
+    <circle class="dot a07" cx="60" cy="162" r="9"/>
+    <circle class="dot error" cx="340" cy="162" r="9"/>
+    <path class="late-link" d="M340 151 V118 H260 V140" marker-end="url(#arrow-late)"/>
+    <text x="300" y="102" class="s error mid">late run of this due time</text>
+    <circle class="dot a07" cx="460" cy="162" r="9"/>
+    <text x="28" y="260" class="t">Next due time: the last due time plus the interval.</text>
+  </g>
+
+  <!-- Footer: the slide map -->
+  <g id="footer">
+    <g transform="translate(80 1014)">
+      <rect class="pill-off k01" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a01">01</text>
+    </g>
+    <g transform="translate(148 1014)">
+      <rect class="pill-off k02" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a02">02</text>
+    </g>
+    <g transform="translate(216 1014)">
+      <rect class="pill-off k03" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a03">03</text>
+    </g>
+    <g transform="translate(284 1014)">
+      <rect class="pill-off k04" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a04">04</text>
+    </g>
+    <g transform="translate(352 1014)">
+      <rect class="pill-off k05" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a05">05</text>
+    </g>
+    <g transform="translate(420 1014)">
+      <rect class="pill-off k06" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a06">06</text>
+    </g>
+    <g transform="translate(488 1014)">
+      <rect class="a07" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text ink">07</text>
+    </g>
+    <g transform="translate(556 1014)">
+      <rect class="pill-off k08" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a08">08</text>
+    </g>
+    <text x="1840" y="1035" class="page-no end">07 / 08</text>
+  </g>
+</svg>

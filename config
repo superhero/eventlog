@@ -1,0 +1,30 @@
+#!/bin/sh
+# Applies the config of an environment to the database, or starts the wizard that writes it
+# (RFC 0058). It only changes its arguments to make variables and runs the make target, so the
+# Makefile stays the interface (ADR A04):
+#   ./config [--env=<env>]        runs make config ENV=<env>
+#   ./config init [--env=<env>]   runs make config-init ENV=<env>
+set -eu
+target=config
+if [ "${1:-}" = init ]; then
+  target=config-init
+  shift
+fi
+env_name=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --env=*) env_name=${1#--env=} ;;
+    --env)
+      [ "$#" -ge 2 ] || { echo "config: --env needs a name" >&2; exit 2; }
+      env_name=$2
+      shift
+      ;;
+    *) echo "config: unknown argument $1. Use: ./config [init] [--env=<env>]" >&2; exit 2 ;;
+  esac
+  shift
+done
+cd "$(dirname "$0")"
+if [ -n "$env_name" ]; then
+  exec make --no-print-directory "$target" ENV="$env_name"
+fi
+exec make --no-print-directory "$target"

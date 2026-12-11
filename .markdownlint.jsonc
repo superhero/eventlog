@@ -1,0 +1,19 @@
+// The Markdown rules of make lint and make format-md (RFC 0060).
+{
+  "default": true,
+  // A code block can follow a list item with no blank line, so the list stays tight.
+  "blanks-around-fences": { "list_items": false },
+  // A list can go on after a code block or a paragraph, so it keeps its numbers.
+  "ol-prefix": false,
+  // Two GitHub alerts in a row are two block quotes with a blank line between them.
+  "no-blanks-blockquote": false,
+  // A list item inside a block quote, for example a rule in a GitHub alert, indents its
+  // continuation lines.
+  "no-multiple-space-blockquote": { "list_items": false },
+  // The house style wraps prose at about 96 characters. Tables and code keep their width.
+  "line-length": { "line_length": 100, "tables": false, "code_blocks": false, "headings": false },
+  // Tables: a pipe at the start and the end of each row, and the pipes of each column under
+  // each other.
+  "table-pipe-style": { "style": "leading_and_trailing" },
+  "table-column-style": { "style": "aligned" }
+}

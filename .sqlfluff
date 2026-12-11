@@ -1,0 +1,15 @@
+[sqlfluff]
+dialect = postgres
+templater = raw
+# pgFormatter owns all whitespace, capitalization and layout. Select only semantic rules.
+rules = AM04,AM05,AM08,ST03,ST05,ST10,ST11
+max_line_length = 0
+large_file_skip_byte_limit = 0
+
+# Explicit join types, including OUTER, make join intent visible.
+[sqlfluff:rules:ambiguous.join]
+fully_qualify_join_types = both
+
+# Use named CTEs for derived relations in both FROM and JOIN positions.
+[sqlfluff:rules:structure.subquery]
+forbid_subquery_in = both

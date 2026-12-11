@@ -1,0 +1,657 @@
+# The project interface (ADR A04, SOP 0007). package.json only defines the Node.js
+# commands used below.
+
+PROFILE ?= smoke
+OUTPUT ?=
+# The environment of the settings: config.$(ENV).json, .yaml or .ini in the root (RFC 0058).
+# ENV comes only from the command line (make up ENV=staging), else from EVENTLOG_ENV, else it is
+# local. The shell variable ENV names the start file of sh (POSIX), so an exported ENV is not
+# used (RFC 0058, review round 2).
+ifneq ($(origin ENV),command line)
+ENV := $(or $(EVENTLOG_ENV),local)
+endif
+# The name prefix of the volumes that make bench-clean deletes. It must not be empty.
+BENCH_VOLUMES ?= eventlog-bench-
+
+# Sets the EVENTLOG_ variables of the process keys from the config of ENV, for the targets that
+# run Docker Compose or psql. The assignment stops the recipe when the config has an error. The
+# loader gives the local environment no TLS to the database by default (x-local-default).
+SETTINGS = settings="$$(EVENTLOG_ENV=$(ENV) npm run --silent config -- env)" && eval "$$settings" &&
+
+.PHONY: all build depend deps depend-update depend-audit sdk check check-deep test lint check-integration check-sdk check-config check-selftest check-make check-make-deep chaos \
+	config config-init qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
+	reset psql logs clean mostlyclean distclean cleandir realclean help
+
+all: node_modules/.package-lock.json
+	EVENTLOG_ENV=$(ENV) npm run build
+
+# The build of QA: config.default.json only. The environment "defaults" reads no config file and
+# no variable, so a config of the developer never changes what the tests load (RFC 0058). Each
+# target builds before it uses build/: make up and make reset build with ENV again.
+qa-build: node_modules/.package-lock.json
+	EVENTLOG_ENV=defaults npm run build
+
+# Applies the config of ENV to the database: one event for each changed setting, in one
+# transaction (RFC 0058). ./config runs it too. The login of pg.login needs writer_setting.
+config: node_modules/.package-lock.json
+	npm run --silent config -- apply --env $(ENV)
+
+# Asks one question for each setting, and writes config.$(ENV).json (RFC 0058). ./config init
+# runs it too.
+config-init: node_modules/.package-lock.json
+	npm run --silent config -- init --env $(ENV)
+
+node_modules/.package-lock.json: package.json package-lock.json
+	npm ci
+
+depend:
+	npm ci
+
+# Rewrites package-lock.json from package.json without running install scripts. The
+# next target that needs node_modules installs from the new lock file.
+depend-update:
+	npm install --package-lock-only --ignore-scripts
+
+# Lists known vulnerabilities in the locked dependencies. It changes nothing.
+depend-audit:
+	npm audit
+
+# Compiles the TypeScript SDK into dist/. The compiler also checks its types.
+sdk: node_modules/.package-lock.json
+	npm run sdk:build
+
+check: check-selftest check-make lint check-integration check-sdk check-config
+
+# The deep check adds the slow suites that run only on demand: the portal, the chaos test and
+# the targets that start containers.
+check-deep: check check-portal chaos check-make-deep
+
+lint: qa-build sdk
+	npm run qa:static
+
+check-integration: qa-build
+	npm run qa:integration $(if $(ONLY),-- --only $(ONLY))
+
+# The feature files in tests/sdk are the tests of the SDK (RFC 0047). The compiler checks
+# the steps first, then Vitest runs the scenarios on one disposable database.
+check-sdk: qa-build
+	npm run test:sdk:types
+	npm run test:sdk
+
+# The config commands of RFC 0058 as processes: ./config and the plans of the make targets with
+# make -n, get, env, the wizard, and apply on a disposable database (RFC 0059).
+check-config: qa-build
+	npm run test:config:types
+	npm run test:config
+
+# The chaos test of RFC 0057: stand-in consumers and a producer, as real processes, killed at
+# random times. The stand-ins import the SDK from dist/, so sdk builds it first. EVENTS, KILLS
+# and SEED change the size and the random values of the run.
+chaos: qa-build sdk
+	npm run test:chaos:types
+	$(if $(EVENTS),CHAOS_EVENTS=$(EVENTS)) $(if $(KILLS),CHAOS_KILLS=$(KILLS)) $(if $(SEED),CHAOS_SEED=$(SEED)) npm run test:chaos
+
+# The admin portal (RFC 0051): tsc checks the types of the server part, esbuild bundles it with
+# the SDK and pg, and Vite builds the browser part. The output is build/portal/.
+portal: node_modules/.package-lock.json
+	npm run portal:types
+	npm run portal:server
+	npm run portal:web
+
+# Starts the portal on http://localhost:8080 against the database of ENV. Only here the cookie
+# is sent without TLS. Only ENV=local has no TLS to the database by default, from the loader.
+portal-up: portal
+	EVENTLOG_ENV=$(ENV) EVENTLOG_PORTAL_HOST=127.0.0.1 EVENTLOG_PORTAL_INSECURE_COOKIE=true npm run portal:start
+
+portal-image: portal
+	docker build -f src/portal/Dockerfile -t eventlog-portal:local .
+
+# The server features run with Vitest, and the browser tests with Playwright in the installed
+# Google Chrome. Both start a disposable database, as check-sdk does.
+check-portal: qa-build portal
+	npm run test:portal:types
+	npm run test:portal
+	npm run test:portal:browser
+
+check-selftest: node_modules/.package-lock.json
+	npm run qa:selftest
+
+# The plan of each target and variable, with make -n (RFC 0059, layer 1). It runs no command of
+# a target, so it needs no Docker.
+check-make: node_modules/.package-lock.json
+	npm run test:make:types
+	npm run test:make
+
+# The targets that start containers, each in a Docker Compose project of the test, and short
+# benchmark runs (RFC 0059, layer 2). It never touches the database of make up.
+check-make-deep: node_modules/.package-lock.json
+	npm run test:make:types
+	npm run test:make:deep
+
+# make format and make format-check run all formatters. Names of formatters after the target
+# select some of them: make format md, make format-check sql js. The names are goals of make,
+# so each has an empty rule, which stops when no format target is a goal.
+FORMATTERS = sql js md
+FORMAT_SELECTED = $(or $(filter $(FORMATTERS),$(MAKECMDGOALS)),$(FORMATTERS))
+
+format: node_modules/.package-lock.json
+	$(if $(filter sql,$(FORMAT_SELECTED)),npm run qa:format -- --only sql)
+	$(if $(filter js,$(FORMAT_SELECTED)),npm run qa:format -- --only js)
+	$(if $(filter md,$(FORMAT_SELECTED)),npm run qa:markdown:fix)
+
+format-check: node_modules/.package-lock.json
+	$(if $(filter sql,$(FORMAT_SELECTED)),npm run qa:format:check -- --only sql)
+	$(if $(filter js,$(FORMAT_SELECTED)),npm run qa:format:check -- --only js)
+	$(if $(filter md,$(FORMAT_SELECTED)),npm run qa:markdown)
+
+sql js md:
+	$(if $(filter format format-check fmt fmt-check,$(MAKECMDGOALS)),,$(error $@ selects a formatter: use make format $@ or make format-check $@))
+	@:
+
+# The application image takes the settings of ENV. The QA image takes the defaults only, so the
+# recipe builds build/ again for it.
+images: all
+	$(SETTINGS) docker compose build
+	docker build -f qa/Dockerfile.tools -t eventlog-qa-tools:local .
+	EVENTLOG_ENV=defaults npm run build
+	docker build --target qa -t eventlog-qa-postgres:local .
+
+images-qa: qa-build
+	docker build --target qa -t eventlog-qa-postgres:local .
+
+bench: qa-build
+	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
+		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
+		$(if $(filter 1,$(JOBS)),--jobs)
+
+bench-compare: node_modules/.package-lock.json
+	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
+	$(if $(REPORT),,$(error REPORT=<report file>[,<rerun file>] is required))
+	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all)
+
+bench-micro: qa-build
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES))
+
+bench-latency: qa-build
+	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE))
+
+# The filter of docker volume ls matches any part of a name, so the case keeps only the names
+# that start with the prefix. The quotes make a * or ? in the prefix a plain character. An empty
+# prefix would match each volume.
+bench-clean: qa-build
+	$(if $(BENCH_VOLUMES),,$(error BENCH_VOLUMES must not be empty: it is the name prefix of the volumes that make bench-clean deletes))
+	keep=$$(npm run --silent qa:capacity -- --print-volume); \
+	for volume in $$(docker volume ls -q --filter name=$(BENCH_VOLUMES)); do \
+	  case "$$volume" in "$(BENCH_VOLUMES)"*) ;; *) continue ;; esac; \
+	  if [ "$(ALL)" = 1 ] || [ "$$volume" != "$$keep" ]; then docker volume rm $$volume; fi; \
+	done
+
+up: all
+	docker image inspect eventlog-postgres:latest > /dev/null
+	$(SETTINGS) docker compose up -d --no-build --pull never --wait
+
+down: node_modules/.package-lock.json
+	$(SETTINGS) docker compose down
+
+reset: all
+	docker image inspect eventlog-postgres:latest > /dev/null
+	$(SETTINGS) docker compose down -v
+	$(SETTINGS) docker compose up -d --no-build --pull never --wait
+
+# Without a terminal, for example with SQL on stdin, exec must not allocate one (-T).
+psql: node_modules/.package-lock.json
+	$(SETTINGS) docker compose exec $$([ -t 0 ] || echo -T) postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+logs: node_modules/.package-lock.json
+	$(SETTINGS) docker compose logs --tail 200 postgres
+
+clean:
+	rm -rf build dist
+
+distclean: clean
+	rm -rf node_modules
+
+# Aliases for names other conventions use for the same operation.
+build: all
+deps: depend
+test: check
+fmt: format
+fmt-check: format-check
+benchmark: bench
+start: up
+stop: down
+mostlyclean: clean
+cleandir: distclean
+realclean: distclean
+
+define HELP
+eventlog: everything runs through make. Do not run npm, node, docker or
+docker compose directly; if something is missing, add a target (SOP 0007).
+Aliases are shown after "|": other conventions' names for the same thing.
+
+SETUP
+  make depend | deps
+      Installs the exact dependencies from package-lock.json.
+      When: on a fresh checkout, or after package.json changes. Other targets
+      run it automatically when the lock file is newer than node_modules.
+  make depend-update
+      Rewrites package-lock.json to match package.json, without installing.
+      When: after adding, removing or changing a dependency in package.json
+      (SOP 0012). Commit both files together.
+  make depend-audit
+      Lists known vulnerabilities in the locked dependencies. Changes nothing.
+      When: before adding or updating a dependency, and when reviewing them
+      (SOP 0012). A finding in a runtime package matters more than one in a
+      QA tool.
+  make images
+      Builds the PostgreSQL/plv8 application image and the two QA images.
+
+  make images-qa
+      Builds only the QA PostgreSQL image, so the application image that make up
+      uses does not change. Use it in a worktree.
+      When: once per machine, and after changing Dockerfile or qa/Dockerfile.tools.
+      Why: check, bench and up need them. The first build compiles plv8 with
+      half the CPUs and can take an hour; later builds reuse that layer.
+
+BUILD
+  make | make all | build [ENV=<env>]
+      Bundles Ajv and Avro and assembles build/init/ from sql/ and lineage/,
+      with the settings of ENV (default local, RFC 0058).
+      ENV is read only from the command line, for example make up ENV=staging,
+      or from the variable EVENTLOG_ENV. The shell variable ENV names the
+      start file of sh, so make does not use an exported ENV.
+      When: rarely by hand; every target below that needs it builds it first.
+
+CONFIG (RFC 0058)
+  make config [ENV=<env>] | ./config [--env=<env>]
+      Applies the settings of ENV to the running database: one event for
+      each setting that differs, all in one transaction. Then it reports
+      each server and database parameter that differs from the config.
+      A value comes from its variable EVENTLOG_<SECTION>_<NAME> first, then
+      from config.<env>.json, .yaml or .ini in the root, then from
+      config.default.json. The login of pg.login needs writer_setting.
+      The environment local has no TLS to the database by default; set
+      pg.sslmode to change it.
+      When: after a change of a config file or a variable.
+  make config-init [ENV=<env>] | ./config init [--env=<env>]
+      Asks one question for each setting, with its description and range,
+      and writes config.<env>.json. Empty input takes the variable, or the
+      default when the variable is not set. A secret is not shown; give its
+      value, or file:<path> for a file that holds it.
+      When: to make the config of a new environment.
+      Why: git ignores config.<env>.*, so each machine keeps its own. Only
+      config.default.json and config.schema.json are in git. Add a setting
+      with SOP 0016.
+
+SDK
+  make sdk
+      Compiles the TypeScript SDK in src/sdk into dist/, and checks its types.
+      When: after changing src/sdk. lint and check-integration run it first.
+      Why: the SDK has a typed function for each routine that lineage/ grants
+      to a client role. lint fails when a grant has no function, and
+      check-sdk tests each function on a disposable database.
+
+QUALITY
+  make check | test
+      Routine QA: check-selftest, check-make, lint, check-integration,
+      check-sdk, check-config. Each QA target builds from config.default.json
+      only (qa-build), so a config of an environment never changes the tests.
+      When: before every commit, and after any change to sql/, lineage/, src/plv8 or build.js.
+      Why: it is the same gate CI runs, in throwaway containers, so it never
+      touches your database.
+  make check-deep
+      Deep QA: check, then check-portal, chaos and check-make-deep.
+      When: only for a deeper analysis, for example after a change to
+      src/portal, the closure, the recovery modes or the connection watcher.
+      The routine check does not run these slow suites.
+  make lint
+      Static checks only: formatting, layout, SQLFluff, Squawk, JavaScript,
+      Markdown (markdownlint, RFC 0060) and feature coverage: each scenario names its test, and each test has
+      a scenario (SOP 0013).
+      When: while iterating; much faster than check, and needs no database.
+  make check-integration [ONLY=<probe>[,<probe>]]
+      Initializes a disposable PostgreSQL and runs integration and pgTAP tests.
+      When: when the SQL is clean but you need to know it behaves.
+      ONLY=pacer runs only the named integration probes, after the same build
+      and pgTAP tests. They run in the fixed order of qa/integration.js, not
+      in the order given. Use it to repeat one probe, such as a flaky one, in
+      about a minute. A wrong name fails and lists the probe names. Probes
+      that read what earlier probes left, such as the replay probes, need
+      those too. make check ONLY=... passes ONLY on, so it is a partial check:
+      use it only to iterate, never as the gate before a commit.
+  make check-sdk
+      Runs the feature files in tests/sdk with Vitest, on one disposable
+      PostgreSQL. Each scenario is a test, and the *.steps.ts files define
+      the steps. The compiler checks the steps first.
+      When: after changing src/sdk, tests/sdk, or a routine that the SDK calls.
+      Why: the feature files are the specification of the SDK, and they run.
+      Needs the QA image from make images-qa, as check-integration does.
+  make check-config
+      Runs the feature file tests/config/config.feature with Vitest: ./config
+      and the plans of make config and make up (make -n), get, env, the
+      wizard through stdin, and apply on one disposable PostgreSQL (RFC 0059).
+      When: after changing src/config, config.schema.json, ./config or the
+      targets that read the settings.
+      Needs the QA image from make images-qa, as check-sdk does.
+  make qa-build
+      Builds build/ from config.default.json only, with no config file and
+      no variable (the environment "defaults"). The QA targets run it.
+  make chaos [EVENTS=n] [KILLS=n] [SEED=n]
+      Runs the chaos test of RFC 0057, tests/chaos/consumers.feature, on one
+      disposable PostgreSQL. Stand-in consumers and a stand-in producer run as
+      real processes that use the SDK. The test kills them with SIGKILL or
+      pg_terminate_backend, starts new ones, and checks the outcome of each
+      event: finalized once, or a dead letter with a cause that the recovery
+      mode allows, and a task two times only with DLQ_RECOVERY. The scenarios
+      print their numbers. About one minute. EVENTS and KILLS set the size of
+      the last scenario. SEED is the base seed (default 57). Each scenario
+      derives its own seed from it, and prints both seeds when it starts. For
+      the other defaults, see tests/chaos/consumers.feature.
+      When: after changing src/sdk, the closure, the recovery modes or the
+      connection watcher, and with a large EVENTS and KILLS before a merge.
+      Why: only real processes that die show how a consumer loses its work.
+      Needs the QA image from make images-qa, as check-sdk does.
+  make check-portal
+      Builds the admin portal, then runs the feature files in tests/portal with
+      Vitest and the browser tests in tests/portal/browser with Playwright.
+      Each starts a disposable PostgreSQL and a portal server.
+      When: after changing src/portal, src/sdk or tests/portal.
+      Needs the QA image from make images-qa, and Google Chrome: Playwright
+      uses the installed Chrome, so it downloads no browser.
+  make check-selftest
+      Tests the QA tooling itself (formatter, layout rules).
+      When: after changing anything under qa/.
+  make check-make
+      Runs tests/make/make.feature: make -n prints the commands of each
+      target with and without its variables, and the test examines them
+      (RFC 0059). A target without a help entry, an alias with other commands
+      than its target, or a variable that does not reach its command fails.
+      It runs no command of a target, so it needs no Docker. A few seconds.
+      When: after changing the Makefile. make check runs it.
+  make check-make-deep
+      Runs tests/make/targets.feature: up, psql, logs, reset, down,
+      portal-up, bench-clean and short benchmark runs (RFC 0059). Each test
+      uses its own Docker Compose project, port and volumes, and removes them
+      at the end, so the database of make up stays as it is.
+      When: make check-deep runs it, when no other load runs on the machine.
+      Needs the image from make images and the QA images.
+  make format | fmt [sql] [js] [md]
+      Runs all formatters. Names select some of them, for example
+      make format md.
+        sql  the authored SQL files, with the plv8 JavaScript in their bodies
+        js   the authored JavaScript files, with the SQL that they embed
+        md   the Markdown files: markdownlint fixes, and aligned tables
+             (RFC 0060)
+      When: before lint, whenever lint reports formatting differences.
+  make format-check | fmt-check [sql] [js] [md]
+      Runs the same formatters, but only reports the differences. It writes
+      nothing.
+
+DATABASE (local development, Docker Compose)
+  make up | start
+      Starts PostgreSQL on localhost:5432 and waits until it is ready.
+      Data is kept between runs. The variable EVENTLOG_PG_PORT of the
+      environment changes the port, and COMPOSE_PROJECT_NAME gives another
+      database.
+  make psql
+      Opens a SQL shell on the running database as the setup login
+      (pg.setup_login, default eventlog_admin). SQL on
+      stdin also works: echo 'SELECT 1;' | make psql.
+  make logs
+      Shows the last 200 lines of the database log.
+      When: up failed, or initialization did not do what you expected.
+  make down | stop
+      Stops the database. Data is kept.
+  make reset
+      Deletes all database data and initializes from the current sql/.
+      When: only when you want your local database rebuilt from scratch.
+      Why: initialization runs only on an empty volume, so SQL changes reach a
+      running database only through reset. QA never needs it.
+
+ADMIN PORTAL (RFC 0051)
+  make portal
+      Builds the portal into build/portal/: the server part (server.js) and
+      the browser part (web/). tsc checks the types of the server part first.
+  make portal-up
+      Starts the portal on http://localhost:8080, against the database of
+      make up. EVENTLOG_PG_PORT=n connects to the database on another
+      port. Sign in with a database login. A superuser and the setup
+      administrator cannot sign in, and a login with CREATEROLE sees only the
+      logins. Stop it with Ctrl+C.
+      When: to use or try the portal locally.
+  make portal-image
+      Builds the image eventlog-portal:local. It holds only build/portal/
+      and runs as a non-root user. Set EVENTLOG_PG_HOST, EVENTLOG_PG_PORT and
+      EVENTLOG_PG_DATABASE when you start it, and EVENTLOG_PG_SSLMODE and
+      EVENTLOG_PG_SSLROOTCERT for TLS to the database (on Amazon RDS:
+      verify-full and the RDS root certificate). The default mode is prefer:
+      TLS without checks. Only EVENTLOG_ENV=local makes disable the default. The other EVENTLOG_PORTAL_* variables are in
+      config.schema.json. Put the portal behind a TLS proxy that passes the
+      Host header of the browser.
+
+PERFORMANCE
+  make bench | benchmark [PROFILE=smoke|quick|capacity|history] [OUTPUT=file]
+                         [ONLY=a,b] [VARIANT=check|none] [PLANS_ONLY=1]
+                         [RANDOM_PAGE_COST=n] [JOBS=1]
+      Capacity run in a disposable copy of a kept database. smoke (default)
+      proves the workloads run, in a few minutes. quick runs the capacity
+      workloads below 10,000,000 rows once each, with 1 and 4 writers, in
+      about 10 minutes (15 with new seeds): errors and large regressions
+      before a merge, judged with make bench-compare. capacity is the full
+      sweep, each cell three times with 1, 2 and 4 writers, about an hour.
+      history runs only the queue history workloads, from 1,000 to 10,000,000
+      rows. ONLY runs the named workloads of the profile, to compare designs
+      quickly.
+      VARIANT=none runs without the closed-connection check, and check,none
+      runs both, in alternating order in each repetition. Each
+      measurement in the report lists the statements that took its server time.
+      PLANS_ONLY=1 seeds each read workload of the profile and records the plan
+      of each filter, after untimed reads, with no load. It skips the other
+      workloads. Use it to compare plans, buffers and removed rows quickly:
+      they do not depend on the load. RANDOM_PAGE_COST=n (0.1 to 100) sets
+      random_page_cost in each run database, and the report records it.
+      JOBS=1 runs the pg_cron jobs, such as the pacer, in each run database.
+      Each measurement then restarts the server twice. Without it, no job runs.
+      Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
+      for each structure, in a Docker volume, and copied for each measurement.
+  make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
+      Compares a capacity report with a reference report, cell by cell: the
+      same workload, variant and writer count, each side's repetitions reduced
+      to their median. Flags a cell whose rate fell, or whose database CPU per
+      event rose, by more than MARGIN percent; a cell with errors; a list read
+      whose index or sort changed, or whose buffers rose by more than MARGIN;
+      and a recovery that failed, or took twice as long and 100 ms longer. A
+      plans-only report is compared with the cell with the fewest writers.
+      Prints the flagged cells (ALL=1 prints every cell), the cells in one
+      report only, and a ready-made rerun of the flagged workloads. With a
+      rerun as the second REPORT, a margin flag stands only when both runs
+      show it; errors and failed recoveries stand from either. Exits 1 when a
+      cell is flagged or a report is not complete.
+      When: after make bench PROFILE=quick, against the last full run of main.
+      Why a rerun: about one sample in twenty is more than 20 % off its cell's
+      median, so a single quick run flags two or three cells by noise alone.
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]]
+      Measures one step of the write path in isolation, inside a disposable
+      database. The designs alternate in short rounds in one session. Steps:
+        validation     the validator cache against find_function on every
+                       call, the connection cache against a lookup on every
+                       append, and the body check
+        closed-check   two designs of the closed-connection check, alone and
+                       in a publication
+        group-indexes  the queue lifecycle with and without the group
+                       indexes of RFC 0033
+        live-waiting   the live waiting query against its earlier form
+                       (RFC 0035, audit A1)
+        pace-window    the pace row against a count over a queue index, at
+                       paces of 10, 100 and 1000 (RFC 0035)
+        batch          the batch entry points against single calls, and the
+                       shared checks against the inline checks (RFC 0052)
+        recovery-parts
+                       each part of the recovery modes alone: the six
+                       unconfirmed indexes and the trigger of the rare
+                       events, against the code before them (RFC 0057)
+        registration   one contract and one subscription registered against
+                       100, 10,000 and 100,000 existing ones, in a server of
+                       its own (RFC 0038, audit B3); alone, the main server
+                       does not start
+        recovery-notify
+                       the notification with the attempt number against the
+                       code before it, and with its lookup (RFC 0057)
+        recovery       the recovery modes against the code before them: a
+                       publication, a confirmation and a finalization, and
+                       the closure of a connection with 1, 10 and 100
+                       confirmed events (RFC 0057)
+        roots          the variants of the roots projection: the write cost
+                       of each append, the wait that a new partition causes,
+                       and the reads at 1 and 10 million events (RFC 0055)
+        aggregates     variant E of the roots projection as built: the
+                       trigger cost of each append, alone and in a batch of
+                       100, and the reads at 1 and 10 million events
+                       (RFC 0055)
+        idempotent     idempotent events: a plain append with the check in
+                       the validation trigger, in log_insert and before the
+                       change; an idempotent hit and miss; and the lookup of
+                       the root through the projection, an index and a
+                       table (RFC 0057)
+        watcher        the connection watcher: the idle scan against a
+                       lookup for each consumer at 10, 100 and 1000
+                       consumers, the cleanup of the run log, and a whole
+                       idle run (RFC 0057)
+        idempotent-lookup
+                       the lookup of the root again, in a balanced order: a
+                       whole idempotent append through the projection, an
+                       index and a table, the probe alone, and the write of
+                       the index (RFC 0057, run d)
+        watcher-idle   the idle scan at 10 and 100 consumers again, in a
+                       balanced order, and the CPU share of the job at 1 and
+                       2 seconds, at 100 and 1000 consumers (RFC 0057, run d)
+        schedule-skip  the skip of a schedule run of an idempotent event: the
+                       lock and the read of the root before the append (review
+                       W1) against the flag of the due append, for a hit and a
+                       miss (RFC 0057, review W2)
+        watcher-lock   a whole idle run of the connection watcher with the
+                       blocks that release its session lock after an error,
+                       against the run before them (RFC 0057, review W2)
+        watcher-loop   the connection watcher as a loop that the job starts
+                       each minute, against one run for each round: the CPU
+                       share at 1 and 2 seconds, at 100 and 1000 consumers,
+                       and the delay after a crash (RFC 0057, run e)
+        watcher-setting
+                       an idle round of the connection watcher that reads
+                       its interval from the settings, against the interval
+                       as a constant (RFC 0058)
+        setting-read   the body limit on the hot path, in one append and a
+                       batch of 100: a constant, a lookup, a session cache
+                       with a version check, and current_setting (RFC 0058)
+        setting-cache  the read of a session cache with a version check, a
+                       check each second and no check, and whether each sees
+                       a change of another session in its next call (RFC 0058)
+        job-interval   the CPU share of a job at 10 seconds by cron.alter_job,
+                       against a fixed 1 second job that skips its runs
+                       (RFC 0058)
+        setting-retry  the conflict handler of the write retry with the pause
+                       as a constant against a lookup (RFC 0058)
+      STEP runs only the named steps; an unknown name fails and lists the
+      valid ones. Without STEP, all steps take about 6 hours. Estimates for
+      each step alone: validation about 1 minute, closed-check about 1,
+      group-indexes about 10, live-waiting about 3, pace-window about 10,
+      batch about 20, recovery-notify about 1, recovery about 45,
+      recovery-parts about 8, registration about 10, roots about 45,
+      aggregates about 15, idempotent with watcher about 21, idempotent-lookup
+      about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
+      about 2, watcher-loop about 105, watcher-setting about 2, setting-read
+      about 2, setting-cache about 1, job-interval about 8, and setting-retry
+      about 1.
+      MAX_CONNECTIONS sets the server setting, because the closed-connection
+      check reads every backend slot. SIZES sets the numbers of consumers of
+      watcher-loop (default 100,1000): integers from 1 to 1000, run in
+      ascending order. SIZES=0 runs only its crash delay.
+      When: to compare designs of one step. Run one step alone, when no other
+      load runs on the machine.
+      Why: whole-write benchmarks include insert, commit and transport, and
+      load from other sessions moves them more than a small step changes.
+  make bench-latency [OUTPUT=file] [BASELINE=file]
+      Compares whole writes in paired 3-second windows, in a disposable
+      server: the cached validator against find_function on every append,
+      then Ajv against Avro (event-latency.feature and
+      schema-validation-latency.feature). Each measurement runs on a new copy
+      of a template database. BASELINE is an earlier report, read only, as
+      the historical Ajv results. About 12 minutes.
+      When: to compare validation designs, when no other load runs on the
+      machine.
+      Why: the microbenchmark measures the step alone; this target measures
+      whole writes with 1, 2 and 4 writers and a held aggregate lock.
+  make bench-clean [ALL=1] [BENCH_VOLUMES=prefix]
+      Deletes the kept benchmark databases of other structures (the
+      eventlog-bench-* volumes, or the volumes whose names start with
+      BENCH_VOLUMES, which must not be empty). The volume of the current
+      structure stays, because the next run uses it. ALL=1 deletes that one too.
+      When: a comparison is done, or the disk is full. Each structure that
+      was measured has its own volume, and a 10,000,000-row seed takes about 6 GB.
+
+CLEANUP
+  make clean | mostlyclean
+      Removes build/ and dist/. Safe at any time; the next target rebuilds it.
+  make distclean | cleandir | realclean
+      Also removes node_modules/. Use when dependencies seem broken.
+
+USE CASES
+  First day on a new machine
+      You have a fresh checkout and Docker. Run make depend to get the exact
+      dependencies, then make images, since every check runs inside them and
+      the first build takes a while. Finish with make check: when it passes,
+      your machine produces the same results as CI.
+
+  Changing a stored procedure
+      You edit a file in sql/. Run make format so the layout rules are
+      satisfied, then make lint for a fast verdict on style and static rules.
+      When that is clean, make check-integration proves the behavior in a
+      fresh database. Before committing, run make check, the full gate. Your
+      own database is untouched throughout.
+
+  Trying the change by hand
+      You want to call the new procedure yourself. Your running database still
+      has the old SQL, because initialization only runs on an empty volume, so
+      run make reset (this deletes local data), then make psql. If reset fails,
+      make logs shows why. make down stops it again and keeps the data.
+
+  Measuring performance
+      Start with make bench for a smoke run that proves the workload works.
+      Before a merge, run make bench PROFILE=quick OUTPUT=<file>, then
+      make bench-compare REFERENCE=<last full run of main> REPORT=<file>.
+      Rerun the flagged workloads once with the line it prints, and compare
+      again with both reports. A cell still flagged gets an A/B with
+      PROFILE=capacity ONLY=<workloads>. For real numbers, run
+      make bench PROFILE=capacity OUTPUT=.agents/benchmarks/capacity/<name>.json
+      and compare reports.
+      To compare only the plans of the list reads, add PLANS_ONLY=1: it applies
+      no load, so it is quick.
+
+  Changing how a consumer gets its work back
+      You change the closure, a recovery mode, the connection watcher or the
+      consumer part of src/sdk. Run make check-sdk for the calls, then
+      make chaos: it kills real consumer processes and shows, for each mode,
+      which work is finalized, which is a dead letter, and which task ran two
+      times. Before a merge, run it larger, for example
+      make chaos EVENTS=400 KILLS=40. A failure prints the events with a
+      wrong outcome, and both seeds. Repeat it with the same SEED, EVENTS and
+      KILLS. The same SEED, EVENTS and KILLS give the same plan of kills
+      (progress and method) and the same seeds for the consumers that start
+      first. The timing of the processes can still change the victims, the
+      seeds of new consumers and the run.
+
+  Adding or removing a dependency
+      Follow SOP 0012 first: fewer dependencies is better, unless a package is
+      clearly the best tool. Edit package.json, then run make depend-update to
+      rewrite the lock file, make depend to install from it, and make check to
+      prove the build and QA still work. After a removal, run make distclean
+      before make depend: a stale node_modules can hide a missing package.
+
+  Something behaves strangely after pulling changes
+      Run make distclean to remove build output and dependencies, then
+      make depend and make check. If images changed, run make images first.
+endef
+export HELP
+
+help:
+	@printf '%s\n' "$$HELP"

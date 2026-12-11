@@ -1,0 +1,280 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
+  <title id="title">Roles and access: entry points are the only way in</title>
+  <desc id="desc">Level 2, component 08. The system is a vault. Logins hold permission roles like keys. A key opens only a door: an entry point, which runs as the log owner. No door goes directly to a table. A matrix shows what each of the twelve permission roles can do.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
+
+    /* Surfaces: dark green page, blue panels, black outlines */
+    .page { fill: #1A2E24; }
+    .panel { fill: #23384F; stroke: #000000; stroke-width: 3; }
+    .vault { fill: #23384F; stroke: #000000; stroke-width: 4; }
+    .wall { fill: #5CC8E0; stroke: #000000; stroke-width: 3; }
+    .outline { fill: none; stroke: #000000; stroke-width: 4; }
+    .door { fill: #254155; stroke: #000000; stroke-width: 3; }
+    .abstract-cell { fill: none; stroke: #B0B8C0; stroke-width: 3; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chip { fill: #254155; stroke: #5CC8E0; stroke-width: 2.5; }
+    .flow { fill: none; stroke: #C8CDD2; stroke-width: 3; }
+    .no-flow { fill: none; stroke: #F05A50; stroke-width: 3; stroke-dasharray: 10 7; }
+    .cross { fill: none; stroke: #F05A50; stroke-width: 6; stroke-linecap: round; }
+    .person { fill: none; stroke: #C8CDD2; stroke-width: 3.5; }
+    .key { fill: none; stroke: #5CC8E0; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+    .icon { fill: none; stroke: #68CFBA; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    .chain-link { fill: none; stroke: #C8CDD2; stroke-width: 6; stroke-dasharray: 0 9; stroke-linecap: round; }
+    .chain-head { fill: #C8CDD2; }
+    .row-line { stroke: #000000; stroke-width: 2; }
+    .yes { fill: #5CC8E0; stroke: #000000; stroke-width: 2; }
+
+    /* Text */
+    .crumb { font-size: 18px; letter-spacing: 3px; fill: #B0B8C0; }
+    .title { font-size: 56px; font-weight: 700; fill: #E8EBEE; }
+    .lead { font-size: 26px; }
+    .h { font-size: 26px; font-weight: 700; fill: #E8EBEE; }
+    .tb { font-size: 21px; font-weight: 700; fill: #E8EBEE; }
+    .s { font-size: 18px; fill: #B0B8C0; }
+    .col { font-size: 16px; font-weight: 700; fill: #E8EBEE; text-anchor: middle; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 19px; fill: #B0C2D3; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .ink { fill: #0F1B15; font-weight: 700; }
+    .tag { font-size: 22px; font-weight: 700; fill: #0F1B15; }
+    .pill-text { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .page-no { font-size: 17px; fill: #B0B8C0; }
+    .error { fill: #F05A50; }
+
+    /* Component colors */
+    .a01 { fill: #C8CDD2; } .k01 { stroke: #C8CDD2; }
+    .a02 { fill: #7FB2E5; } .k02 { stroke: #7FB2E5; }
+    .a03 { fill: #B8A4E6; } .k03 { stroke: #B8A4E6; }
+    .a04 { fill: #E2B866; } .k04 { stroke: #E2B866; }
+    .a05 { fill: #68CFBA; } .k05 { stroke: #68CFBA; }
+    .a06 { fill: #F09A7A; } .k06 { stroke: #F09A7A; }
+    .a07 { fill: #B8D66E; } .k07 { stroke: #B8D66E; }
+    .a08 { fill: #5CC8E0; } .k08 { stroke: #5CC8E0; }
+    .pill-off { fill: #1A2E24; stroke-width: 2.5; }
+    .arrowhead { fill: #C8CDD2; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+    <!-- A person: one login -->
+    <symbol id="person" viewBox="0 0 60 70" width="60" height="70">
+      <circle class="person" cx="30" cy="18" r="14"/>
+      <path class="person" d="M4 68 C4 44 56 44 56 68"/>
+    </symbol>
+    <!-- The link from an event to the next event: dots and an arrowhead, from older to newer -->
+    <symbol id="chain-link" viewBox="0 0 48 20" width="48" height="20">
+      <path class="chain-link" d="M7 10 H25.5"/>
+      <path class="chain-head" d="M31 2 L47 10 L31 18 Z"/>
+    </symbol>
+    <!-- A table: one projection -->
+    <symbol id="table" viewBox="0 0 60 46" width="60" height="46">
+      <g class="icon">
+        <rect x="3" y="3" width="54" height="40" rx="4"/>
+        <path d="M3 16 H57 M3 29 H57 M23 3 V43"/>
+      </g>
+    </symbol>
+    <!-- The shape of the vault, to keep the wall inside its corners -->
+    <clipPath id="vault-clip">
+      <rect x="700" y="230" width="1140" height="340" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- Page -->
+  <rect class="page" width="1920" height="1080"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="80" y="64" class="crumb">EVENTLOG · LEVEL 2</text>
+    <text x="80" y="132" class="title">Roles and access: entry points are the only way in</text>
+    <text x="80" y="182" class="lead">Roles open only entry points, never tables. Entry points run as the log owner.</text>
+    <rect class="a08" x="1540" y="34" width="300" height="40" rx="20"/>
+    <text x="1690" y="62" class="tag mid">08 · Roles and access</text>
+  </g>
+
+  <!-- Logins: one for each application or person -->
+  <g id="logins">
+    <use href="#person" x="84" y="268"/>
+    <use href="#person" x="154" y="268"/>
+    <use href="#person" x="224" y="268"/>
+    <text x="88" y="380" class="tb">Logins</text>
+  </g>
+  <path class="flow" d="M296 306 H376" marker-end="url(#arrow)"/>
+  <text x="331" y="292" class="s mid">granted</text>
+
+  <!-- The keys: eleven permission roles -->
+  <g id="keys">
+    <g class="key" transform="translate(380 266)">
+      <circle cx="30" cy="40" r="26"/>
+      <circle cx="30" cy="40" r="9"/>
+      <path d="M56 40 H170 M140 40 V64 M160 40 V58"/>
+    </g>
+    <text x="380" y="380" class="tb">12 permission roles</text>
+  </g>
+  <path class="flow" d="M560 306 H690" marker-end="url(#arrow)"/>
+  <text x="625" y="292" class="s mid">EXECUTE</text>
+
+  <!-- The vault: the wall, its doors and the objects inside -->
+  <g id="vault">
+    <rect class="vault" x="700" y="230" width="1140" height="340" rx="14"/>
+    <rect class="wall" x="700" y="230" width="44" height="340" clip-path="url(#vault-clip)"/>
+    <rect class="outline" x="700" y="230" width="1140" height="340" rx="14"/>
+    <!-- Doors: the entry points -->
+    <rect class="door" x="696" y="272" width="52" height="70" rx="6"/>
+    <circle cx="738" cy="308" r="4" class="a08"/>
+    <rect class="door" x="696" y="372" width="52" height="70" rx="6"/>
+    <circle cx="738" cy="408" r="4" class="a08"/>
+
+    <!-- Entry points -->
+    <g transform="translate(776 250)">
+      <text x="0" y="32" class="h a08">Entry points</text>
+      <rect class="chip" x="0" y="49" width="250" height="36" rx="18"/>
+      <text x="125" y="74" class="s mid">rights of the log owner</text>
+      <rect class="chip" x="0" y="95" width="250" height="36" rx="18"/>
+      <text x="125" y="120" class="code mid">fixed search_path</text>
+      <rect class="chip" x="0" y="141" width="250" height="36" rx="18"/>
+      <text x="125" y="166" class="code mid">jit = off</text>
+    </g>
+    <path class="flow" d="M1028 363 H1114" marker-end="url(#arrow)"/>
+
+    <!-- The objects of the log owner -->
+    <g transform="translate(1124 250)">
+      <text x="0" y="32" class="h">Owned by <tspan class="code">owner_log</tspan></text>
+      <text x="0" y="74" class="tb a02">Log</text>
+      <!-- The events of the log: abstract cells -->
+      <rect class="abstract-cell" x="0" y="86" width="130" height="54" rx="8"/>
+      <use href="#chain-link" x="130" y="103"/>
+      <rect class="abstract-cell" x="178" y="86" width="130" height="54" rx="8"/>
+      <use href="#chain-link" x="308" y="103"/>
+      <rect class="abstract-cell" x="356" y="86" width="130" height="54" rx="8"/>
+      <text x="506" y="119" class="s">all events</text>
+      <text x="0" y="184" class="tb a05">Projections</text>
+      <use href="#table" x="0" y="196"/>
+      <use href="#table" x="70" y="196"/>
+      <use href="#table" x="140" y="196"/>
+    </g>
+    <text x="1808" y="516" class="s end">Only the pg_cron jobs start a session as <tspan class="code">owner_log</tspan>.</text>
+    <text x="1808" y="542" class="s end">No client logs in as it.</text>
+  </g>
+
+  <!-- No direct way to a table -->
+  <g id="no-direct-access">
+    <path class="no-flow" d="M470 400 V496 H639"/>
+    <path class="cross" d="M652 480 L684 512 M684 480 L652 512"/>
+    <text x="684" y="548" class="tb error end">✕ No login reads or writes a table.</text>
+  </g>
+
+  <!-- Matrix: what each permission role can do -->
+  <g id="roles" transform="translate(80 596)">
+    <rect class="panel" width="1760" height="394" rx="14"/>
+    <text x="28" y="42" class="h">What each permission role can do</text>
+    <text x="1732" y="42" class="s end">Pace also needs <tspan class="code">writer_log</tspan>, <tspan class="code">publisher_log</tspan> or <tspan class="code">deriver_log</tspan>. Schedules also need <tspan class="code">publisher_log</tspan>.</text>
+
+    <!-- Column heads -->
+    <text x="372" y="100" class="col">Append</text>
+    <text x="475" y="100" class="col">Publish</text>
+    <text x="579" y="78" class="col">Structure</text>
+    <text x="579" y="100" class="col">events</text>
+    <text x="682" y="78" class="col">Contracts,</text>
+    <text x="682" y="100" class="col">subscriptions</text>
+    <text x="786" y="78" class="col">Consumer</text>
+    <text x="786" y="100" class="col">entry points</text>
+    <text x="889" y="78" class="col">Read</text>
+    <text x="889" y="100" class="col">one event</text>
+    <text x="992" y="78" class="col">Read the</text>
+    <text x="992" y="100" class="col">queues</text>
+    <text x="1096" y="78" class="col">Index</text>
+    <text x="1096" y="100" class="col">build</text>
+    <text x="1199" y="100" class="col">Pace</text>
+    <text x="1302" y="100" class="col">Schedules</text>
+    <text x="1406" y="78" class="col">List the</text>
+    <text x="1406" y="100" class="col">structure</text>
+    <text x="1509" y="78" class="col">Roots,</text>
+    <text x="1509" y="100" class="col">timelines</text>
+    <text x="1613" y="100" class="col">Statistics</text>
+    <text x="1716" y="78" class="col">Own</text>
+    <text x="1716" y="100" class="col">profile</text>
+
+    <!-- Rows -->
+    <g id="rows">
+      <line class="row-line" x1="28" y1="108" x2="1732" y2="108"/>
+      <text x="28" y="126" class="code">writer_log</text>
+      <circle class="yes" cx="372" cy="120" r="8"/>
+      <circle class="yes" cx="682" cy="120" r="8"/>
+      <circle class="yes" cx="786" cy="120" r="8"/>
+      <line class="row-line" x1="28" y1="131" x2="1732" y2="131"/>
+      <text x="28" y="149" class="code">publisher_log</text>
+      <circle class="yes" cx="475" cy="143" r="8"/>
+      <circle class="yes" cx="682" cy="143" r="8"/>
+      <circle class="yes" cx="786" cy="143" r="8"/>
+      <line class="row-line" x1="28" y1="154" x2="1732" y2="154"/>
+      <text x="28" y="172" class="code">reader_log</text>
+      <circle class="yes" cx="889" cy="166" r="8"/>
+      <line class="row-line" x1="28" y1="177" x2="1732" y2="177"/>
+      <text x="28" y="195" class="code">reader_consumer_queue</text>
+      <circle class="yes" cx="992" cy="189" r="8"/>
+      <line class="row-line" x1="28" y1="200" x2="1732" y2="200"/>
+      <text x="28" y="218" class="code">reader_structure</text>
+      <circle class="yes" cx="1406" cy="212" r="8"/>
+      <line class="row-line" x1="28" y1="223" x2="1732" y2="223"/>
+      <text x="28" y="241" class="code">reader_aggregate</text>
+      <circle class="yes" cx="1509" cy="235" r="8"/>
+      <line class="row-line" x1="28" y1="246" x2="1732" y2="246"/>
+      <text x="28" y="264" class="code">reader_statistics</text>
+      <circle class="yes" cx="1613" cy="258" r="8"/>
+      <line class="row-line" x1="28" y1="269" x2="1732" y2="269"/>
+      <text x="28" y="287" class="code">deriver_log</text>
+      <circle class="yes" cx="579" cy="281" r="8"/>
+      <circle class="yes" cx="682" cy="281" r="8"/>
+      <line class="row-line" x1="28" y1="292" x2="1732" y2="292"/>
+      <text x="28" y="310" class="code">indexer_log</text>
+      <circle class="yes" cx="1096" cy="304" r="8"/>
+      <line class="row-line" x1="28" y1="315" x2="1732" y2="315"/>
+      <text x="28" y="333" class="code">pacer_consumer_group</text>
+      <circle class="yes" cx="1199" cy="327" r="8"/>
+      <line class="row-line" x1="28" y1="338" x2="1732" y2="338"/>
+      <text x="28" y="356" class="code">scheduler_log</text>
+      <circle class="yes" cx="1302" cy="350" r="8"/>
+      <line class="row-line" x1="28" y1="361" x2="1732" y2="361"/>
+      <text x="28" y="379" class="code">writer_profile</text>
+      <circle class="yes" cx="1716" cy="373" r="8"/>
+    </g>
+  </g>
+
+  <!-- Footer: the slide map -->
+  <g id="footer">
+    <g transform="translate(80 1014)">
+      <rect class="pill-off k01" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a01">01</text>
+    </g>
+    <g transform="translate(148 1014)">
+      <rect class="pill-off k02" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a02">02</text>
+    </g>
+    <g transform="translate(216 1014)">
+      <rect class="pill-off k03" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a03">03</text>
+    </g>
+    <g transform="translate(284 1014)">
+      <rect class="pill-off k04" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a04">04</text>
+    </g>
+    <g transform="translate(352 1014)">
+      <rect class="pill-off k05" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a05">05</text>
+    </g>
+    <g transform="translate(420 1014)">
+      <rect class="pill-off k06" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a06">06</text>
+    </g>
+    <g transform="translate(488 1014)">
+      <rect class="pill-off k07" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text a07">07</text>
+    </g>
+    <g transform="translate(556 1014)">
+      <rect class="a08" width="56" height="30" rx="15"/>
+      <text x="28" y="21" class="pill-text ink">08</text>
+    </g>
+    <text x="1840" y="1035" class="page-no end">08 / 08</text>
+  </g>
+</svg>
