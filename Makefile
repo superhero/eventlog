@@ -508,6 +508,10 @@ PERFORMANCE
                        trigger cost of each append, alone and in a batch of
                        100, and the reads at 1 and 10 million events
                        (RFC 0055)
+        dead-letter-sort
+                       the read of the dead letters by each sort column,
+                       for the open and the handled list, at 1 and 10
+                       million events (RFC 0053)
         idempotent     idempotent events: a plain append with the check in
                        the validation trigger, in log_insert and before the
                        change; an idempotent hit and miss; and the lookup of
@@ -565,11 +569,13 @@ PERFORMANCE
       about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
       about 2, watcher-loop about 105, watcher-setting about 2, setting-read
       about 2, setting-cache about 1, job-interval about 8, setting-retry
-      about 1, and attempt-checkpoint about 15 (not measured yet).
+      about 1, attempt-checkpoint about 15 (not measured yet), and dead-letter-sort about 90.
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
-      ascending order. SIZES=0 runs only its crash delay.
+      ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
+      SIZES sets the log sizes in millions of events (default 1,10): integers
+      from 1 to 10.
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).

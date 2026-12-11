@@ -103,7 +103,10 @@ test('database CPU time for each committed event, or null without counters or ev
 test('read the scan, buffers, removed rows and duration of an auto_explain notice', () =>
 {
   const notice = 'duration: 3.512 ms  plan:\nQuery Text: SELECT ...\nLimit  (cost=0.29..56.40 rows=100 width=76) (actual time=3.4..3.5 rows=5.00 loops=1)\n  Buffers: shared hit=3066 read=2\n  ->  Index Scan using consumer_queues_ongoing on consumer_queues q  (cost=0.29..28127.56 rows=47247 width=76) (actual time=3.4..3.5 rows=5.00 loops=1)\n        Filter: (aggregate = \'capacity-0\'::text)\n        Rows Removed by Filter: 49995\n        Buffers: shared hit=3066 read=2';
-  assert.deepEqual(planNumbers(notice), { index: 'consumer_queues_ongoing', sorted: false, actual_rows: 5, buffers: 3068, rows_removed: 49995, execution_ms: 3.512 });
+  assert.deepEqual(planNumbers(notice), { index: 'consumer_queues_ongoing', sorted: false, actual_rows: 5, buffers: 3068, rows_removed: 49995, shared_hit: 3066, shared_read: 2, temp_blocks: 0, sort_method: null, execution_ms: 3.512 });
+  const spilled = planNumbers('duration: 90.000 ms  plan:\nLimit  (actual time=89.0..90.0 rows=1001.00 loops=1)\n  Buffers: shared hit=40 read=7, temp read=120 written=130\n  ->  Sort  (cost=1.00..2.00 rows=100000 width=76)\n        Sort Key: e.root, q.event_id\n        Sort Method: external merge  Disk: 1040kB\n        ->  Index Scan using consumer_queues_dead_letters_handled on consumer_queues q');
+  assert.deepEqual([spilled.shared_hit, spilled.shared_read, spilled.temp_blocks, spilled.sort_method, spilled.buffers], [40, 7, 250, 'external merge', 47]);
+  assert.equal(planNumbers('duration: 1.000 ms  plan:\nLimit\n  ->  Sort\n        Sort Method: top-N heapsort  Memory: 25kB').sort_method, 'top-N heapsort');
   const sorted = planNumbers('duration: 1.000 ms  plan:\nLimit\n  ->  Sort  (cost=1.00..2.00 rows=10 width=76)\n        Sort Key: q.consumer_assigned_queued_event\n        ->  Index Scan using consumer_queues_ongoing_consumer on consumer_queues q  (cost=0.28..1.00 rows=10 width=76) (actual rows=10.00 loops=1)');
   assert.equal(sorted.sorted, true);
   assert.equal(planNumbers('duration: 1.000 ms  plan:\nLimit\n  Sort Key: x\n  ->  Index Scan using i on consumer_queues q').sorted, false);

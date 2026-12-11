@@ -179,6 +179,12 @@ export function planNumbers(notice)
     actual_rows: scan ? number(/actual (?:time=[\d.]+\.\.[\d.]+ )?rows=([\d.]+)/, scan) : null,
     buffers: number(/Buffers: shared hit=(\d+)/) + number(/Buffers: shared (?:hit=\d+ )?read=(\d+)/),
     rows_removed: number(/Rows Removed by Filter: (\d+)/),
+    // The parts of the buffers, the temporary blocks of a sort that did not fit in work_mem,
+    // and the method of the first sort (RFC 0053).
+    shared_hit: number(/Buffers: shared hit=(\d+)/),
+    shared_read: number(/Buffers: shared (?:hit=\d+ )?read=(\d+)/),
+    temp_blocks: number(/temp read=(\d+)/) + number(/temp (?:read=\d+ )?written=(\d+)/),
+    sort_method: notice.match(/Sort Method: ([\w-]+(?: [\w-]+)*)/)?.[1] ?? null,
     execution_ms: /duration: [\d.]+ ms/.test(notice) ? number(/duration: ([\d.]+) ms/) : null,
   };
 }
