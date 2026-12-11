@@ -7,11 +7,10 @@ step. With one free consumer, the batch gains nothing. No benchmark measured a d
 - **Source:**
   - [RFC 0035](../../canon/rfc/0035-pacing-and-scheduled-work.md)
   - [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
-- **Next step:** Set the backlog sizes, the consumer counts and the limits in RFC 0035
-  (SOP 0006).
+- **Next step:** Run the smoke of `make bench-micro STEP=due-drain` on sds-01, then parts A
+  and B (RFC 0035, "Drain of a due backlog").
 - **Done when:** RFC 0035 has the drain time for each size, with one and with many free
   consumers, and the developer decides if the design must change.
-- **Estimate:** 1.5 days.
-  - 4 hours: write a `make bench-micro` step that seeds a due backlog and drains it.
-  - 4 hours: run the step for each size.
+- **Estimate:** 1 day.
+  - 6 hours: run the smoke and parts A and B, and rerun the cells that are not valid.
   - 2 hours: record the results in RFC 0035 and RFC 0036 (OL4).

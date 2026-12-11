@@ -520,6 +520,80 @@ Result (2026-11-29):
 The microbenchmark seed has one group and no unassigned rows, so it measures only the cost
 of the new predicate on the live path. The plan check covers the skewed groups.
 
+### Drain of a due backlog (limits set 2026-12-11, before the run)
+
+The question: how long does a due backlog take to drain after downtime, with one free
+consumer and with many? And does the cost follow D²/(2k) ("Limits that remain" above)? No
+run measured a drain before, so there is no earlier result to compare. The steps run on
+sds-01 (Intel i7-11700KF) through the QA adapter, with the database at 0.5 CPU and 1 GiB.
+Times are for this host only. Ratios and read counts do not depend on it.
+
+- `make bench-micro STEP=due-drain` (part A, isolated): the pacer job is paused, and the
+  step calls `consumer_queues_step` in a loop, one transaction for each step. After each
+  step, stand-in consumers confirm and finish each assignment with `consumers_confirm` and
+  "event finalized". Autovacuum is off on `log` and `consumer_queues` in this part.
+- `make bench-micro STEP=due-drain-pacer` (part B, overall, ADR A09): the real pacer job
+  drains the backlog, and a second session confirms and finishes each assignment, with a
+  pause of 10 ms when it finds none.
+- **Seed of each repeat:** a new group, with 100,000 finalized history rows, 10,000 rows
+  that are not due yet, and D due rows whose time has passed. The due order differs from
+  the event order. One row that is not due comes from `log_insert_and_queue_due`, and a
+  seeded row must have NULL in the same columns, or the run fails. k stand-in consumers are
+  online. The seed writes with the triggers off, then runs `VACUUM (ANALYZE)`.
+- **Records of part A, for each repeat:** the drain time, the time in the steps and in the
+  consumers, the steps, the longest and the p95 step, the reads of `consumer_queues_due`
+  (`idx_tup_read`), the reads over D²/(2k), samples of the rows left and the step time, and
+  the host load at the start and the end. For each size, the plan of the batch read, custom
+  and generic. The step's copy of the read must be in `consumer_queues_assign_waiting`, or
+  the run fails.
+- **Records of part B, for each repeat:** the time from the due time (or the seed's commit,
+  if later) to the last assignment, the events each second, the pacer runs and the minutes
+  without a run, and the pacer warnings in the server log.
+
+| Part | D (due rows) | k (free consumers) | Repeats       | Cap     |
+| ---- | ------------ | ------------------ | ------------- | ------- |
+| A    | 1,000        | 1, 10, 100         | 5             | 30 min  |
+| A    | 10,000       | 1, 10, 100, 200    | 3             | 30 min  |
+| A    | 100,000      | 10, 100, 200       | 3             | 30 min  |
+| A    | 100,000      | 1                  | 1             | 120 min |
+| A    | 1,000,000    | 1, 100             | 10 steps only | none    |
+| B    | 1,000        | 1                  | 3             | 60 min  |
+| B    | 10,000       | 10, 100            | 3             | 60 min  |
+| B    | 10,000       | 1                  | 1             | 60 min  |
+| B    | 100,000      | 10, 100            | 1             | 60 min  |
+
+Validity (provisional, SOP 0006):
+
+| Check         | Valid when                                                                                                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host          | The 1-minute load of sds-01 is below 8 at the start (16 threads; the adapter checks it). The load at the start and the end of each repeat is recorded.                                              |
+| Noise control | Part A starts with the cell 1000x10, 5 times as `reference` and 5 times as `control`, in the order ABBA. The median of control over reference is from 0.98 to 1.02. If not, part A is not evidence. |
+| Drift         | The cell 1000x10 runs 3 times more after the cells. The end median over the start median is from 0.90 to 1.10. If not, the large cells get a flag.                                                  |
+| Repeats       | In a cell with 3 or more repeats, (max − min) / median of the drain time is at most 10 %. If not, the cell is not valid.                                                                            |
+| Plan          | The batch read uses `consumer_queues_due` with 0 rows removed, custom and generic. Margin 0.                                                                                                        |
+| Complete      | Each due row is assigned once and finished, in the event order. No row expired, and no passed due row is left. In part A, a drain takes ceil(D/k) steps. If not, the run fails.                     |
+| Cap           | A repeat at its cap is "not drained", with the rows left. It is never a drain time. In part B, the part then stops, because the rows left would change the next cell.                               |
+| Part B        | No log line `the pacer step of group <group> failed`, and a pacer run starts in each whole minute of the drain.                                                                                     |
+
+- **Comparison, no target time:** the RFC gives the drain time of each cell, and compares
+  the cells of one k by D, and the cells of one D by k. Two cells differ only outside their
+  repeat spread. The reads over D²/(2k) and the drain time over D times the time for each
+  event of the cell 1000×k (the quadratic share) are recorded, not judged. The model
+  expects reads near 1.0. A reading of lineage 0057 expects about 2.0 at k = 100 and 1.5 at
+  k = 200: with 100 free consumers, a step reads the batch again before it finds that no
+  consumer is free. The run confirms or rejects this.
+- **Upper limit (one):** a step holds the group lock, and each writer of the group waits for
+  it. The writers of the benchmarks stop at a `lock_timeout` of 750 ms (SOP 0006). So a
+  step longer than 750 ms is too slow. The RFC gives, for each k, the largest D whose
+  longest step is within the limit.
+- **Not measured:** a paced group; deadlines (the step expires all passed rows in one
+  transaction under the group lock); missed schedule runs; many groups; more than 0.5 CPU;
+  RDS; a full drain of 1,000,000 rows.
+- **Runs:** first a smoke, not a result:
+  `make bench-micro STEP=due-drain CELLS=1000x1,1000x10 OUTPUT=.agents/benchmarks/micro/due-drain-smoke.json`.
+  Then part A and part B, each once, in a new server. A cell that is not valid runs again
+  once, alone, with `CELLS=<cell>` and the suffix `b`. Never change a limit.
+
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
 The audit asks if the pace row is cheaper than a count of the assigned events over a queue
