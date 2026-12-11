@@ -15,8 +15,6 @@ limit, batch limit, write retry) wait for the result of `setting-read` and `sett
   - 1.5 hours: run the five steps, one at a time. One step takes 5 to 15 minutes.
   - 1 hour: run again each step that is not valid (SOP 0006).
   - 1.5 hours: compare the designs with the limits, and record the results in RFC 0058.
-- **Blocked by:**
-  - segfault-in-validation-bench
 
 The control of each step must stay from 0.98 to 1.02. The overall run
 (`make bench PROFILE=capacity`) of the chosen design comes after the five steps.

@@ -1,9 +1,7 @@
 # RFC 0059: Tests of the make targets and the config commands
 
-2026-12-09 · Developer and Claude Code · Outcome: built; after review round 9, layer 1
-passes and layer 2 passes 3 of 4 scenarios. The benchmark scenario fails because a server
-process crashes in the validation step of the microbenchmark, also on main (a separate
-issue). The config tests are on the branch of RFC 0058
+2026-12-09 · Developer and Claude Code · Outcome: built; layer 1 passes, and since
+2026-12-11 layer 2 passes 4 of 4 scenarios (see "Server crash in the validation step")
 
 ## Proposal
 
@@ -252,3 +250,33 @@ After the merge, `make format`, `make lint` and `make check` pass: layer 1 passe
 passes, the SDK passes 44 and the config tests pass 39. `make check-make-deep` passes 3 of 4
 scenarios. The benchmark scenario fails on the known server crash in the `validation` step. A
 fable review of the merge at high effort found no defects.
+
+## Server crash in the validation step (2026-12-11)
+
+- **Hosts:** m3 (Intel i5-4670, 4 CPUs) and sds-01 (Intel i7-11700KF, 16 threads), both
+  x86_64. The image is PostgreSQL 18.6 with plv8 3.2.4, built on the pinned 18.6 headers.
+- **Before the fix:** `STEP=validation` crashed in each run: 3 of 3 on sds-01, and each run
+  on m3. The signal was 11 (segmentation fault) or 7 (bus error). The server log:
+  `client backend (PID 617) was terminated by signal 7: Bus error`, `Failed process was
+  running: SELECT qa_micro_measure () AS rounds;`. Thus the crash is not specific to arm64.
+- **Cause:** in one plv8 call, `plv8.prepare` after the first call of `connections_identify`
+  stops the server process. The crash is at the same place in each run. It does not depend
+  on the number of prepared statements, the statement, or a garbage collection.
+  `connections_identify` is a plv8 procedure with `SECURITY DEFINER`. The other plv8 calls
+  before it, also `contract_validate` (plv8, not `SECURITY DEFINER`), do not cause it. A
+  change of the plv8 user context is the probable cause. It is not proven.
+- **Fix (benchmark only):** `qa_micro_measure ()` prepares all its statements before the
+  first call of `connections_identify`. No code of `sql/` or `lineage/` calls `plv8.prepare`,
+  so the system does not have this pattern. This change did not check whether a client
+  login can create a plv8 routine with this pattern.
+- **Also:** a failed micro run prints the crash lines of the server log
+  (`qa/server-log.js`). Before, the client saw only "Connection terminated unexpectedly".
+- **`make up` on Linux (found in the same check):** `build.js` wrote `1-settings.sql` and
+  `9-lineage.sql` with the umask of the user. With umask 077 the server in the container
+  could not read them, and two scenarios of layer 2 failed. `build.js` now makes each init
+  file readable (0644). The files hold no secret.
+- **After the fix:** 3 of 3 runs of `STEP=validation` on sds-01 end with a report, with 40
+  rounds for each design (`.agents/benchmarks/micro/segfault-010-sds01-fixed-run{1,2,3}.json`).
+  `make check-make-deep` passes 4 of 4 scenarios on m3.
+- **Rule:** in a plv8 routine, do not call `plv8.prepare` after a call of a plv8 routine
+  with `SECURITY DEFINER`.

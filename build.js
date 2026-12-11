@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { readFile, readdir, rm, cp, copyFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, cp, copyFile, writeFile, chmod } from "node:fs/promises";
 import { eventKinds, eventName, loadSettings, settingBody, settingContract, settingKeys } from "./src/config/settings.js";
 
 const outfile = "build/ajv.sql";
@@ -133,3 +133,7 @@ await writeFile("build/postgresql.conf", `${serverSettings.join("\n")}\n`);
 
 // The owner appends the lineage, so each structure event runs with its rights (RFC 0049).
 await writeFile("build/init/9-lineage.sql", `BEGIN;\nSET LOCAL ROLE owner_log;\n${events.join("\n")}\nCOMMIT;\n`);
+
+// The server in the container reads the init files as another user. A umask such as 077 makes
+// the new files readable only by their owner, so make up fails. The files hold no secret.
+for (const file of await readdir("build/init")) await chmod(`build/init/${file}`, 0o644);
