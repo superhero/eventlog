@@ -2,7 +2,7 @@ import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { loadavg } from 'node:os';
+import { loadavg, hostname, cpus } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
@@ -229,15 +229,20 @@ return (microseconds() - start) / count;
 // transaction, as in production, so the pace row's dead versions can be pruned. The clock is
 // synthetic: one assignment every `seconds / events`, so the window always holds `events`
 // times, as in a group that assigns at its pace, and every design returns the same allowance.
-const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL)
+// The CPU quota pauses of the container (cgroup v2 cpu.stat) are read before and after the
+// timed span, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11).
+const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL, INOUT throttled_periods BIGINT DEFAULT NULL, INOUT throttled_us BIGINT DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
   clock TIMESTAMPTZ;
-  started TIMESTAMPTZ := pg_catalog.clock_timestamp();
+  started TIMESTAMPTZ;
   window_events INTEGER;
   window_seconds INTEGER;
+  stat_before TEXT := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
+  stat_after TEXT;
 BEGIN
+  started := pg_catalog.clock_timestamp();
   FOR step IN first_step .. first_step + operations - 1 LOOP
     clock := base + INTERVAL '1 microsecond' * (spacing_us * step);
     IF design IN ('row', 'control') THEN
@@ -288,6 +293,9 @@ BEGIN
     COMMIT;
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
+  stat_after := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
+  throttled_periods := (pg_catalog.regexp_match(stat_after, 'nr_throttled (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'nr_throttled (\\d+)'))[1]::BIGINT;
+  throttled_us := (pg_catalog.regexp_match(stat_after, 'throttled_usec (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'throttled_usec (\\d+)'))[1]::BIGINT;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_pace FROM PUBLIC;`;
@@ -2726,6 +2734,7 @@ ${measure}$micro$;`);
     // so the recorded plan is the timed one.
     await client.query("SET plan_cache_mode = force_custom_plan;");
     for (const size of paceSizes) rounds[`pace_window_${size}`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
+    for (const size of paceSizes) rounds[`pace_window_${size}_throttled_us`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     const allowances = Object.fromEntries(paceSizes.map(size => [size, {}]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
@@ -2737,10 +2746,11 @@ ${measure}$micro$;`);
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
         for (const size of paceSizes)
         {
-          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
-          const { microseconds, allowance } = (await client.query(call)).rows[0];
+          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL, NULL, NULL);`;
+          const { microseconds, allowance, throttled_us: throttled } = (await client.query(call)).rows[0];
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
+          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled === null ? null : Number(throttled));
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -2760,7 +2770,9 @@ ${measure}$micro$;`);
       await client.query(paceIndex.create);
       const indexed = (await client.query(paceCount, [paceGroup(size, 'count_index'), lastClock, paceSeconds])).rows[0]['QUERY PLAN'][0];
       await client.query(`DROP INDEX ${paceIndex.name};`);
-      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
+      // The measured rounds of each design with a quota pause in the timed span (null: no cgroup v2).
+      const throttledRounds = Object.fromEntries(paceDesigns.map(design => [design, rounds[`pace_window_${size}_throttled_us`][design].some(value => value === null) ? null : rounds[`pace_window_${size}_throttled_us`][design].filter(value => value > 0).length]));
+      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
     }
     await client.query("RESET plan_cache_mode;");
     await client.query("RESET synchronous_commit;");
@@ -4290,6 +4302,7 @@ FROM
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
     commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
     database_limits: databaseLimits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
+    host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
