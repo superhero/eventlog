@@ -1,7 +1,7 @@
 # RFC 0058: Central configuration
 
-2026-12-09 · Developer and Claude Code · Outcome: first version built (2026-12-09), not
-checked yet; the benchmarks are next
+2026-12-09 · Developer and Claude Code · Outcome: first version built (2026-12-09);
+benchmarks measured (2026-12-11); the hot-path settings are next
 
 ## Proposal
 
@@ -278,8 +278,8 @@ steps above.
 | `SCHEDULE` | Index builder interval                        |
 | `SERVER`   | `cron.max_running_jobs`                       |
 
-The hot-path values (body limit, batch limit, write retry) wait for the `setting-read`
-benchmark.
+The hot-path values (body limit, batch limit, write retry) waited for the `setting-read`
+benchmark. It chose a table lookup ("Benchmark results (2026-12-11)").
 
 ### More candidates from a new scan (2026-12-09)
 
@@ -322,7 +322,8 @@ control is from 0.98 to 1.02.
 | Interval change                                | `job-interval`: CPU of the database container (as run d of RFC 0057) | `cron.alter_job`; a fixed 1 s job that skips runs                                                | Recorded; a skipped run still starts a pg_cron process |
 | Retry pause                                    | `setting-retry`: one conflicting append                              | Constant; table lookup                                                                           | Recorded; only the retry path pays                     |
 
-Then the overall run (`make bench PROFILE=capacity`) of the chosen design against now.
+Then the overall run (`make bench PROFILE=capacity`) of the chosen design against now,
+when the hot-path settings are built (backlog `2-important/010-hot-path-settings.md`).
 Judge on the isolated steps first (ADR A09).
 
 ### Benchmark runs: limits, set before the run (2026-12-11)
@@ -371,6 +372,7 @@ path:
 Each step ran once on sds-01 through the swarm adapter, at commit `ca7d393` (`job-interval`
 at `12ef28e`). Each run is valid, so each is the result. The reports are
 `micro/rfc0058-<step>-a.json`. "Spread" is the p25 to p75 of the control over the reference.
+The times in µs are wall times at 0.5 CPU on sds-01, with the quota pauses.
 
 | Step                       | Control / reference, median (spread)      | Design: median over the reference (p25–p75), added time                             | Upper limit                   | Result                                      |
 | -------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------- |
@@ -384,26 +386,43 @@ at `12ef28e`). Each run is valid, so each is the result. The reports are
 - **Hot path (`setting-read`):** the lookup and the cache are equally fit with the constant,
   in both parts: the difference of their medians (at most 0.062) is less than the spread of
   the control (0.141 and 0.071). So the simpler design is chosen: **the table lookup in each
-  call.** The cache with a version check is not needed.
+  call.** The cache with a version check is not needed. The run cannot show a difference
+  below the control spread (14 % for one append, 7 % for the batch). The read alone costs
+  about 16.6 µs (`setting-retry`), so the expected cost is about 2 % of one append on this
+  host, and this run cannot measure it. The lookup does not pass the former limit of 1.02 on
+  the append (1.062); the developer replaced that limit before the run.
 - **`setting-cache`:** the check by time and no check do not see a change in the next call,
-  so they are removed. This is the reason only; the lookup above makes a cache unnecessary.
+  so they are removed. The lookup above makes a cache unnecessary. A note only, because the
+  times come from different runs: the version check (16.2 µs) and the lookup (16.6 µs in
+  `setting-retry`) both read one table row, so a cache with a version row cannot be cheaper
+  than the lookup.
 - **Job run (`watcher-setting`):** the lookup adds 28.6 µs to an idle watcher round. It is
   dearer than the constant (the difference, 0.242, is more than the spread, 0.128), and below
-  its upper limit. At one watcher run each second this is about 0.003 % of one core.
+  its upper limit. `connections_watch` reads the setting one time at the start of a run
+  (`lineage/0180`), and the job starts one run each minute (`lineage/0181`), so the cost is
+  28.6 µs each minute, about 0.00005 % of one core. The step reads it in each round only
+  because its runs have no duration.
 - **Retry pause (`setting-retry`):** the lookup adds 16.6 µs to a conflict, against a pause
   of 10 ms or more. Only the retry path pays.
 - **Interval change (`job-interval`):** a fixed job at 1 second that skips its runs costs
-  about 9 times the CPU of a job at 10 seconds that `cron.alter_job` sets (0.838 % against
-  0.091 % of one core). The difference is more than the control spread. Each window had the
-  expected runs (alter_job 2, fixed_skip 20, paused and control 0). So **`cron.alter_job`**
-  is chosen. A skipped run still starts a pg_cron process, as the plan expected.
-- The paused database container used about 12.3 % of one core with no job running. This is the
-  base of each row and is subtracted. Its cause is not measured.
+  0.75 % of one core more than a job at 10 seconds that `cron.alter_job` sets: about 8 ms of
+  CPU for each of the 18 more pg_cron starts in 20 s (RFC 0057 gave about 10 ms on the M5).
+  The `alter_job` share (+0.091 %) is inside the control spread (0.110 %), so the factor
+  between the two is not exact. Each window had the expected runs (alter_job 2, fixed_skip
+  20, paused and control 0). So **`cron.alter_job`** is chosen. `fixed_skip` is fit, near its
+  limit: 2 of 8 windows were above 1 % (1.03 and 1.28 %).
+- The paused database container used 12.23 to 12.35 % of one core in all 8 rows, with no job
+  running. It is the base of each row and is subtracted. RFC 0057, run e, recorded 11.7 to
+  12.2 % on the M5, so it is a steady cost of the container, not of sds-01 (backlog
+  `2-important/180-idle-database-cpu.md`).
 - Host load (1 minute) was below 1 at the start of each run, except `setting-cache` (7.0). Its
   control is valid. The load at the end of `setting-retry` was 8.2.
 - The first run of `job-interval` measured all windows and then failed on its cleanup: the
   driver sent the job ID as text, so `cron.unschedule (TEXT)` looked for a job named `4`. It
-  wrote no report, so it does not count (a technical error). Fixed in `12ef28e`.
+  wrote no report (a technical error, fixed in `12ef28e`). Its windows (log in
+  `.agents/logs/runs/s58-job-interval-run1-worker.log`): control -0.061 % (-0.109 to
+  +0.050 %), alter_job +0.106 %, fixed_skip +0.946 % (p75 1.004 %) of one core, runs 0, 2
+  and 20. It agrees with the rerun.
 
 ## Open questions for the developer
 
@@ -695,4 +714,4 @@ portal 46. The review read the code only, and it found no defects. The loop of r
 ## Decision
 
 The developer answered all questions (2026-12-09). The first version is built. It is
-checked when `make check` runs, and the benchmarks follow.
+checked when `make check` runs. The benchmarks ran on 2026-12-11.

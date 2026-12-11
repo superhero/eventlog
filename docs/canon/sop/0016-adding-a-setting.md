@@ -37,7 +37,7 @@ in the wizard, its contract and its first event from the build, with no hand-wri
    routine that reads a key that the database does not hold.
 6. **Measure a key on a write path.** For a `CALL` key on the append or the publication, run
    the step `setting-read` of the benchmark plan of RFC 0058 (SOP 0006) before you keep the
-   read. The first such key adds that step.
+   read. RFC 0058 measured it on 2026-12-11: a table lookup costs about 2 % of one append.
 7. **Update the tests.** A test that checks the constant now checks the setting. Add a
    scenario to `tests/system-settings.feature` if the key applies in a new way.
 8. **Prepare the change** (SOP 0005).

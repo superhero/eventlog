@@ -592,9 +592,9 @@ PERFORMANCE
       recovery-parts about 8, registration about 10, roots about 45,
       aggregates about 15, idempotent with watcher about 21, idempotent-lookup
       about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
-      about 2, watcher-loop about 105, watcher-setting about 2, setting-read
-      about 2, setting-cache about 1, job-interval about 8, setting-retry
-      about 1, attempt-checkpoint about 15 (not measured yet), dead-letter-sort about 90,
+      about 2, watcher-loop about 105, watcher-setting about 9, setting-read
+      about 22, setting-cache about 15, job-interval about 14, setting-retry
+      about 6, attempt-checkpoint about 15 (not measured yet), dead-letter-sort about 90,
       due-drain about 120 to 210, due-drain-pacer about 90,
       event-id about 45, and event-id-reads about 120 (estimates).
       MAX_CONNECTIONS sets the server setting, because the closed-connection

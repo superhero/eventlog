@@ -94,27 +94,27 @@ fails the validity checks is not evidence.
    - Keep each full run of main as `.agents/benchmarks/capacity/main-<date>.json`; the
      newest is the reference until the next full run.
 
-   - `make bench-micro` runs the designs in one session, alternating in short rounds
-     after warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a
-     name in its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take
-     about 9 hours. Estimates for each step alone: `validation` about 1 minute,
-     `closed-check` about 1, `group-indexes` about 10, `live-waiting` about 3,
-     `pace-window` about 10, `batch` about 20, `recovery-notify` about 1, `recovery`
-     about 45, `recovery-parts` about 8, `registration` about 10, `roots` about 45,
-     `aggregates` about 15, `idempotent` with `watcher` about 21, `idempotent-lookup`
-     about 30, `watcher-idle` about 20, `schedule-skip` about 4, `watcher-lock` about 2,
-     `watcher-xact` about 2, `watcher-loop` about 105, `attempt-checkpoint` about 15 (not
-     measured yet), `dead-letter-sort` about 90, `event-id` about 45 and `event-id-reads`
-     about 120 (estimates). `SIZES=<n>[,<n>]` sets the numbers of consumers of
-     `watcher-loop` (default `100,1000`). Each is an integer from 1 to 1000, and they run in
-     ascending order. `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES`
-     sets the log sizes in millions of events (default `1,10`), each an integer from 1 to
-     10. `CPU=<n>` sets the CPU quota of the database (default 0.5). With a quota other than
-     0.5, `pace-window` runs its designs in a balanced order (RFC 0035, B1; not used in a
-     run yet). Run a step alone for a decision, with no other load. It is enough only when
-     its seed holds what the step reads. For example, a step that searches the queue
-     history needs that history in the seed (RFC 0029). It cannot show contention between
-     writers (RFC 0031).
+   - `make bench-micro` runs the designs in one session, alternating in short rounds after
+     warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in
+     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 9
+     hours. Estimates for each step alone: `validation` about 1 minute, `closed-check` about
+     1, `group-indexes` about 10, `live-waiting` about 3, `pace-window` about 10, `batch`
+     about 20, `recovery-notify` about 1, `recovery` about 45, `recovery-parts` about 8,
+     `registration` about 10, `roots` about 45, `aggregates` about 15, `idempotent` with
+     `watcher` about 21, `idempotent-lookup` about 30, `watcher-idle` about 20,
+     `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
+     about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
+     15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
+     `dead-letter-sort` about 90, `event-id` about 45 and `event-id-reads` about 120
+     (estimates). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default
+     `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
+     `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
+     in millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets
+     the CPU quota of the database (default 0.5). With a quota other than 0.5, `pace-window`
+     runs its designs in a balanced order (RFC 0035, B1; not used in a run yet). Run a step
+     alone for a decision, with no other load. It is enough only when its seed holds what
+     the step reads. For example, a step that searches the queue history needs that history
+     in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
    - `due-drain` and `due-drain-pacer` run only when `STEP` names them: about 120 to 210
      and about 90 minutes. They measure the drain of a due backlog (RFC 0035, "Drain of a
      due backlog"). `CELLS=<D>x<k>[,...]` runs only those cells, each once, for a smoke
@@ -124,24 +124,26 @@ fails the validity checks is not evidence.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).
-   - Give every new microbenchmark comparison a control design: the same setup, such as
-     the same DDL before each round, with no change. The run is valid only when the
-     control's median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read
-     the control's ratio in the report yourself. Run the designs of a new step in a
-     balanced order (`balanced` in `qa/microbench.js`). In a cycle, the control always runs
-     after the same design, and its time includes the cleanup of that design (RFC 0057, run d). Only
-     the `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`,
-     `recovery`, `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`,
-     `watcher-idle`, `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `registration`,
+   - Give every new microbenchmark comparison a control design: the same setup, such as the
+     same DDL before each round, with no change. The run is valid only when the control's
+     median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read the control's
+     ratio in the report yourself. Run the designs of a new step in a balanced order
+     (`balanced` in `qa/microbench.js`). In a cycle, the control always runs after the same
+     design, and its time includes the cleanup of that design (RFC 0057, run d). Only the
+     `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`, `recovery`,
+     `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
+     `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
+     `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
      `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and
-     `event-id-reads` steps have a control. The
-     `registration` control's range is 0.95 to 1.05, because of catalog churn and few
-     operations per round (RFC 0038, "Registration cost"). Two steps measure a CPU share
-     of one core, not a ratio. In `watcher-loop`, the run is valid when the control's median
-     share is from -0.10 % to +0.10 % of one core (RFC 0057, run e). In `watcher-idle`, the
-     interval part has no control: a share is valid when its p25 is above zero. Its scan
-     part uses the ratio range above (RFC 0057, run d). The older steps (`validation`,
-     `closed-check`) have none: give one a control before you use it to decide.
+     `event-id-reads` steps have a control. The `registration` control's range is 0.95 to
+     1.05, because of catalog churn and few operations per round (RFC 0038, "Registration
+     cost"). Three steps measure a CPU share of one core, not a ratio. In `watcher-loop`,
+     the run is valid when the control's median share is from -0.10 % to +0.10 % of one core
+     (RFC 0057, run e). `job-interval` uses the same rule, with the share less the paused
+     share of its row (RFC 0058). In `watcher-idle`, the interval part has no control: a
+     share is valid when its p25 is above zero. Its scan part uses the ratio range above
+     (RFC 0057, run d). The older steps (`validation`, `closed-check`) have none: give one a
+     control before you use it to decide.
    - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
      change the tables that a later step reads.
    - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with
