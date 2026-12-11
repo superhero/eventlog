@@ -67,6 +67,7 @@ const STEPS = {
   'registration': 'one contract and one subscription registered at 100, 10,000 and 100,000 (RFC 0038, audit B3)',
   'roots': 'the variants of the roots projection: the write cost of each append, the reads at 1 and 10 million events, and the wait that a new partition causes (RFC 0055)',
   'aggregates': 'variant E of the roots projection as built: the trigger cost of each append, alone and in a batch, and the reads at 1 and 10 million events (RFC 0055)',
+  'attempt-checkpoint': 'the attempt checkpoint of option E2: a queue item with an appended checkpoint event and with a projected one, against no checkpoint and against one confirmation, and the cost of the projection trigger for items with no checkpoint (RFC 0057, question 5)',
 };
 const requested = option('--step') === null ? Object.keys(STEPS) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
@@ -942,6 +943,83 @@ BEGIN
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_recovery_close FROM PUBLIC;`;
+// The attempt checkpoint of option E2 (RFC 0057, question 5). E2 is not built, so two stand-in
+// shapes measure its cost. Each operation is one item of the queue lifecycle: a publication,
+// the confirmation, the checkpoint of the design, and the finalization. `none` makes no
+// checkpoint. `append` appends one client event. `project` appends one event that a QA
+// trigger projects into a column of the queue row, with the checks of on_event_progressed.
+// The round is one transaction, with no ROLLBACK, as in the parts of the recovery modes. The
+// timers around the confirmation and the checkpoint give the checkpoint against a
+// confirmation of the same items.
+const attemptCheckpointProcedure = `CREATE PROCEDURE qa_micro_attempt_checkpoint (design TEXT, group_name TEXT, consumer UUID, operations INTEGER, INOUT item_us DOUBLE PRECISION DEFAULT NULL, INOUT confirm_us DOUBLE PRECISION DEFAULT NULL, INOUT checkpoint_us DOUBLE PRECISION DEFAULT NULL)
+LANGUAGE plpgsql
+AS $micro$
+DECLARE
+  started TIMESTAMPTZ := pg_catalog.clock_timestamp();
+  moment TIMESTAMPTZ;
+  published UUID;
+  appended UUID;
+  confirming INTERVAL := INTERVAL '0';
+  checkpointing INTERVAL := INTERVAL '0';
+BEGIN
+  FOR operation IN 1 .. operations LOOP
+    published := NULL;
+    CALL log_insert_and_queue (group_name, '1', 'created', '1.0', '{}'::JSONB, published);
+    moment := pg_catalog.clock_timestamp();
+    appended := NULL;
+    CALL consumers_confirm (group_name, consumer, published, appended);
+    confirming := confirming + (pg_catalog.clock_timestamp() - moment);
+    IF design IN ('append', 'project') THEN
+      moment := pg_catalog.clock_timestamp();
+      appended := NULL;
+      CALL log_insert ('qa-micro-attempt', published::TEXT, CASE design WHEN 'append' THEN 'attempt recorded' ELSE 'attempt started' END, '1.0', pg_catalog.jsonb_build_object('event_id', published, 'consumer_group_name', group_name, 'consumer_id', consumer, 'attempt', 1), appended, consumer);
+      checkpointing := checkpointing + (pg_catalog.clock_timestamp() - moment);
+    END IF;
+    appended := NULL;
+    CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', consumer, 'event_id', published), appended, consumer);
+  END LOOP;
+  item_us := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
+  confirm_us := EXTRACT(EPOCH FROM confirming) * 1000000 / operations;
+  checkpoint_us := EXTRACT(EPOCH FROM checkpointing) * 1000000 / operations;
+END;
+$micro$;
+REVOKE ALL ON PROCEDURE qa_micro_attempt_checkpoint FROM PUBLIC;`;
+// The projection of the project shape: the checks of on_event_progressed (the row lock, the
+// consumer, the connection, confirmed and not finalized), then an update of a column with no
+// index. A built E2 can add an index or an entry point, so this is not an upper bound.
+const attemptCheckpointTrigger = `CREATE FUNCTION qa_micro_on_attempt ()
+  RETURNS TRIGGER
+  LANGUAGE plpgsql
+  AS $micro$
+DECLARE
+  target_group TEXT := normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name');
+  target_event UUID := (NEW.event_body ->> 'event_id')::UUID;
+  target_consumer UUID := (NEW.event_body ->> 'consumer_id')::UUID;
+  queued consumer_queues;
+BEGIN
+  SELECT
+    * INTO queued
+  FROM
+    consumer_queues AS q
+  WHERE
+    q.consumer_group_name = target_group
+    AND q.event_id = target_event
+  FOR UPDATE;
+  IF NOT FOUND OR queued.consumer_id IS DISTINCT FROM target_consumer OR target_consumer IS DISTINCT FROM NEW.connection_id OR queued.consumer_confirmed_queued_event IS NULL OR queued.consumer_finalized_queued_event IS NOT NULL THEN
+    RAISE EXCEPTION 'attempt of event % is not valid in group %', target_event, target_group
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  UPDATE
+    consumer_queues AS q
+  SET
+    qa_attempt_started = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+  WHERE
+    q.consumer_group_name = target_group
+    AND q.event_id = target_event;
+  RETURN NULL;
+END;
+$micro$;`;
+const attemptCheckpointTriggerCreate = "CREATE TRIGGER qa_micro_on_attempt\n  AFTER INSERT ON log\n  FOR EACH ROW\n  WHEN (NEW.aggregate = 'qa-micro-attempt' AND NEW.event = 'attempt started')\n  EXECUTE FUNCTION qa_micro_on_attempt ();";
 
 // Idempotent events (RFC 0057, question 4). The reference is the code of commit 45c8ffe: its
 // validation procedure, under another name, with the trigger function that called it, and its
@@ -2558,7 +2636,7 @@ try
   // qa.release names, or none. The lifecycle of the group indexes runs with none, so this
   // setup also runs for it, and it measures the same alone as in a full run.
   const consumers = Array.from({ length: 8 }, (_, index) => `00000000-0000-0000-0000-00000000000${index + 1}`);
-  const releases = selected.has('closed-check') || selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts');
+  const releases = selected.has('closed-check') || selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts') || selected.has('attempt-checkpoint');
   if (releases) await standInConnections(client, consumers);
   for (const size of releases ? [1, 4, 8] : [])
   {
@@ -2607,7 +2685,7 @@ ${measure}$micro$;`);
   // capacity seed. Triggers are skipped, so the seed does not depend on the projections. The
   // seed writes the rows of the projection aggregates itself (RFC 0055).
   const lifecycleGroup = 'qa-micro-lifecycle';
-  if (selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts'))
+  if (selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts') || selected.has('attempt-checkpoint'))
   {
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [lifecycleGroup]);
     await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [lifecycleGroup]);
@@ -4277,6 +4355,80 @@ FROM
     }
     await client.query("RESET statement_timeout;");
   }
+  // The attempt checkpoint of option E2 (RFC 0057, question 5), with the limits of RFC 0057,
+  // "The attempt checkpoint", set before the run. Part a: each shape against no checkpoint, in
+  // a balanced order. The column and the trigger of the project shape exist in each design.
+  // Part b: the items with no checkpoint, without the trigger, with it, and a control. A pause
+  // before each round lets the CPU quota recover. The number of items in a round follows the
+  // size rule of the RFC; the smoke run on the benchmark host sets it.
+  const attemptCheckpoint = {};
+  if (selected.has('attempt-checkpoint'))
+  {
+    const operations = 600;
+    // A full run replaced the closed-connection check with a choice of designs, so the lineage
+    // check comes back.
+    await client.query(lineage);
+    for (const event of ['attempt recorded', 'attempt started']) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-micro-attempt'::TEXT, 'event', $1::TEXT, 'schema', '{\"type\":\"object\",\"required\":[\"event_id\",\"consumer_group_name\",\"consumer_id\",\"attempt\"],\"properties\":{\"event_id\":{\"type\":\"string\"},\"consumer_group_name\":{\"type\":\"string\"},\"consumer_id\":{\"type\":\"string\"},\"attempt\":{\"type\":\"integer\"}}}'::JSONB));", [event]);
+    await client.query("ALTER TABLE consumer_queues\n  ADD COLUMN qa_attempt_started TIMESTAMPTZ;");
+    await client.query(attemptCheckpointTrigger);
+    await client.query(attemptCheckpointTriggerCreate);
+    await client.query(attemptCheckpointProcedure);
+    const run = async design =>
+    {
+      await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
+      return (await client.query("CALL qa_micro_attempt_checkpoint ($1, $2, $3, $4, NULL, NULL, NULL);", [design, lifecycleGroup, consumers[0], operations])).rows[0];
+    };
+    const shapes = ['none', 'control', 'append', 'project'];
+    for (const key of ['attempt_checkpoint_item', 'attempt_checkpoint_confirm']) rounds[key] = Object.fromEntries(shapes.map(name => [name, []]));
+    rounds.attempt_checkpoint_over_confirm = { append: [], project: [] };
+    const noneSeconds = [];
+    for (let round = 0; round < 5 + ROUNDS; round++)
+    {
+      for (const name of balanced(shapes, round))
+      {
+        const times = await run(name === 'control' ? 'none' : name);
+        if (round < 5) continue;
+        rounds.attempt_checkpoint_item[name].push(times.item_us);
+        rounds.attempt_checkpoint_confirm[name].push(times.confirm_us);
+        if (name in rounds.attempt_checkpoint_over_confirm) rounds.attempt_checkpoint_over_confirm[name].push(times.checkpoint_us / times.confirm_us);
+        if (name === 'none') noneSeconds.push(times.item_us * operations / 1e6);
+      }
+    }
+    // The stand-ins did their work: one checkpoint event, and for project one projected row,
+    // for each item of their rounds.
+    const items = (5 + ROUNDS) * operations;
+    const counts = (await client.query("SELECT\n(\n    SELECT\n      COUNT(*)\n    FROM\n      log\n    WHERE\n      aggregate = 'qa-micro-attempt'\n      AND event = 'attempt recorded'\n)::INTEGER AS append_events,\n(\n    SELECT\n      COUNT(*)\n    FROM\n      log\n    WHERE\n      aggregate = 'qa-micro-attempt'\n      AND event = 'attempt started'\n)::INTEGER AS project_events,\n(\n    SELECT\n      COUNT(*)\n    FROM\n      consumer_queues\n    WHERE\n      qa_attempt_started IS NOT NULL\n)::INTEGER AS project_rows;")).rows[0];
+    if (counts.append_events !== items || counts.project_events !== items || counts.project_rows !== items) throw new Error(`attempt-checkpoint: the stand-ins did not run once for each item: ${JSON.stringify(counts)}, expected ${items}`);
+    const sizes = (await client.query("SELECT\n  pg_catalog.avg(pg_catalog.pg_column_size(l.*)) FILTER (WHERE l.event = 'attempt recorded')::DOUBLE PRECISION AS checkpoint_row_bytes,\n  pg_catalog.avg(pg_catalog.pg_column_size(l.*)) FILTER (WHERE l.event = 'event confirmed')::DOUBLE PRECISION AS confirmation_row_bytes\nFROM\n  log AS l\nWHERE\n  l.event IN ('attempt recorded', 'event confirmed');")).rows[0];
+    // Part b: the cost of the trigger for items with no checkpoint. Each design drops and
+    // creates the trigger before its round, and without and control drop it again.
+    const taxes = ['without', 'control', 'with_trigger'];
+    rounds.attempt_checkpoint_tax = Object.fromEntries(taxes.map(name => [name, []]));
+    for (let round = 0; round < 5 + ROUNDS; round++)
+    {
+      for (const name of balanced(taxes, round))
+      {
+        await client.query("DROP TRIGGER IF EXISTS qa_micro_on_attempt ON log;");
+        await client.query(attemptCheckpointTriggerCreate);
+        if (name !== 'with_trigger') await client.query("DROP TRIGGER qa_micro_on_attempt ON log;");
+        const times = await run('none');
+        if (round >= 5) rounds.attempt_checkpoint_tax[name].push(times.item_us);
+      }
+    }
+    const overConfirm = Object.fromEntries(Object.entries(rounds.attempt_checkpoint_over_confirm).map(([name, values]) => [name, { median: at(values, 0.5), p25: at(values, 0.25), p75: at(values, 0.75) }]));
+    Object.assign(attemptCheckpoint, {
+      attempt_checkpoint_item: summaries(rounds.attempt_checkpoint_item),
+      attempt_checkpoint_confirm: summaries(rounds.attempt_checkpoint_confirm),
+      attempt_checkpoint_over_confirm: overConfirm,
+      attempt_checkpoint_tax: summaries(rounds.attempt_checkpoint_tax),
+      attempt_checkpoint_facts: { operations, items_for_each_design: items, ...counts, ...sizes, log_rows_for_each_item: { none: 3, append: 4, project: 4 },
+        none_round_seconds: { median: at(noneSeconds, 0.5), minimum: Math.min(...noneSeconds) } },
+    });
+    await client.query("DROP TRIGGER IF EXISTS qa_micro_on_attempt ON log;");
+    await client.query("DROP FUNCTION qa_micro_on_attempt ();");
+    await client.query("DROP PROCEDURE qa_micro_attempt_checkpoint;");
+    await client.query("ALTER TABLE consumer_queues\n  DROP COLUMN qa_attempt_started;");
+  }
   // Registration (RFC 0038, audit B3), last, in a server of its own.
   let registration = {};
   if (selected.has('registration'))
@@ -4297,7 +4449,7 @@ FROM
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];

@@ -551,6 +551,10 @@ PERFORMANCE
                        (RFC 0058)
         setting-retry  the conflict handler of the write retry with the pause
                        as a constant against a lookup (RFC 0058)
+        attempt-checkpoint
+                       the checkpoint of option E2: a queue item with an
+                       appended and with a projected checkpoint, against no
+                       checkpoint and one confirmation (RFC 0057, question 5)
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 6 hours. Estimates for
       each step alone: validation about 1 minute, closed-check about 1,
@@ -560,8 +564,8 @@ PERFORMANCE
       aggregates about 15, idempotent with watcher about 21, idempotent-lookup
       about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
       about 2, watcher-loop about 105, watcher-setting about 2, setting-read
-      about 2, setting-cache about 1, job-interval about 8, and setting-retry
-      about 1.
+      about 2, setting-cache about 1, job-interval about 8, setting-retry
+      about 1, and attempt-checkpoint about 15 (not measured yet).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
