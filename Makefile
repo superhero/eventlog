@@ -512,6 +512,14 @@ PERFORMANCE
                        the read of the dead letters by each sort column,
                        for the open and the handled list, at 1 and 10
                        million events (RFC 0053)
+        event-id       the sequential event ID: uuidv7 against nextval in 1
+                       and 8 sessions, and one append into copies of the
+                       log, the projection and the queues with a UUID and a
+                       BIGINT key, alone and in a batch of 100 (RFC 0056)
+        event-id-reads the reads and the sizes of the sequential event ID:
+                       a UUID key against a BIGINT key with a BRIN index on
+                       the time or a search on the number, at 1 and 10
+                       million events (RFC 0056)
         idempotent     idempotent events: a plain append with the check in
                        the validation trigger, in log_insert and before the
                        change; an idempotent hit and miss; and the lookup of
@@ -566,7 +574,7 @@ PERFORMANCE
                        the same drain by the pacer job, with a consumer
                        session (RFC 0035); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
-      valid ones. Without STEP, all steps take about 6 hours. Estimates for
+      valid ones. Without STEP, all steps take about 9 hours. Estimates for
       each step alone: validation about 1 minute, closed-check about 1,
       group-indexes about 10, live-waiting about 3, pace-window about 10,
       batch about 20, recovery-notify about 1, recovery about 45,
@@ -576,7 +584,8 @@ PERFORMANCE
       about 2, watcher-loop about 105, watcher-setting about 2, setting-read
       about 2, setting-cache about 1, job-interval about 8, setting-retry
       about 1, attempt-checkpoint about 15 (not measured yet), dead-letter-sort about 90,
-      due-drain about 120 to 210, and due-drain-pacer about 90.
+      due-drain about 120 to 210, due-drain-pacer about 90,
+      event-id about 45, and event-id-reads about 120 (estimates).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
