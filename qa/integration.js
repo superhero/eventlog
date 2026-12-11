@@ -5,6 +5,7 @@ import pg from 'pg';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sqlFiles } from './format.js';
+import { serverLog } from './server-log.js';
 import { validateWriteApi } from './write-api.js';
 import { validateQueueAssignment } from './queue-assignment.js';
 import { validateQueueNotifications } from './queue-notifications.js';
@@ -208,7 +209,7 @@ WHERE
   {
     // The server log has what the probes cannot read: the job runs that pg_cron started, and
     // the warnings and errors of its background workers.
-    if (container) await serverLog(container).then(log => console.error(`Server log (pg_cron, warnings and errors):\n${log}`), () =>
+    if (container) await serverLog(container, /cron|WARNING|ERROR|FATAL|LOG:  (?:background|worker)/).then(log => console.error(`Server log (pg_cron, warnings and errors):\n${log}`), () =>
     {});
     throw error;
   }
@@ -229,16 +230,3 @@ WHERE
   }
 }
 
-async function serverLog(container)
-{
-  const stream = await container.logs();
-  const chunks = [];
-  stream.on('data', chunk => chunks.push(chunk.toString()));
-  await new Promise(done =>
-  {
-    stream.on('end', done);
-    setTimeout(done, 2000);
-  });
-  stream.destroy?.();
-  return chunks.join('').split('\n').filter(line => /cron|WARNING|ERROR|FATAL|LOG:  (?:background|worker)/.test(line)).slice(-200).join('\n');
-}

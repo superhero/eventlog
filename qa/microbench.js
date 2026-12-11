@@ -6,6 +6,7 @@ import { loadavg } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
+import { crashLines, serverLog } from './server-log.js';
 import { standInConnections } from './stand-in.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions } from './aggregate-partitions.js';
@@ -112,6 +113,10 @@ const fromCatalog = () => plv8.find_function(functionName);
 // before this call, so the identification caches it.
 const identify = plv8.prepare('CALL connections_identify (NULL)', []);
 const append = plv8.prepare("CALL log_insert ('qa-micro', '1', 'created', '1.0', $1)", ['jsonb']);
+// The body limit check of the entry points (RFC 0034) against the same append without it.
+// Each prepare comes before the first call of connections_identify: a plv8.prepare after it
+// stops the server process with signal 11 or 7 (RFC 0059, 2026-12-11).
+const check = plv8.prepare("CALL event_body_check ('qa-micro', $1)", ['jsonb']);
 identify.execute([]);
 const identifyCached = () => identify.execute([]);
 const identifyLookedUp = () =>
@@ -125,8 +130,6 @@ const appendLookedUp = () =>
   delete globalThis.cachedConnectionId;
   append.execute([body]);
 };
-// The body limit check of the entry points (RFC 0034) against the same append without it.
-const check = plv8.prepare("CALL event_body_check ('qa-micro', $1)", ['jsonb']);
 const appendChecked = () =>
 {
   check.execute([body]);
@@ -2546,6 +2549,9 @@ try
     }
   }
   client = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
+  // A lost connection also rejects the query, so the catch below reports it with the server log.
+  client.on('error', () =>
+  {});
   await client.connect();
   // Design a of the closed-connection check reads the activity directly, as the owner did before
   // RFC 0049. Only this benchmark gives the owner the statistics role again, so that design a
@@ -4307,10 +4313,13 @@ FROM
 catch (error)
 {
   console.error(`MICROBENCHMARK FAIL: ${error.stack || error.message}`);
+  if (container) await serverLog(container, crashLines).then(log => console.error(`Server log (crashes and errors):\n${log}`), () =>
+  {});
   process.exitCode = 1;
 }
 finally
 {
-  if (client) await client.end();
+  if (client) await client.end().catch(() =>
+  {});
   if (container) await container.stop();
 }
