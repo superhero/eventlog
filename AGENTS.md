@@ -1,7 +1,7 @@
 # eventlog
 
-Prototype of an event-sourced log on PostgreSQL with plv8. In development; no
-git remote, no deployed database.
+Prototype of an event-sourced log on PostgreSQL with plv8. In development; the git
+remote is github.com/superhero/eventlog (public). No deployed database.
 
 ## Documents
 
