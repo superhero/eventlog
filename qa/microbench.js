@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { loadavg } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
-import { databaseLimits } from './capacity-core.js';
+import { databaseLimits, planNumbers } from './capacity-core.js';
 import { standInConnections } from './stand-in.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions } from './aggregate-partitions.js';
@@ -67,6 +67,7 @@ const STEPS = {
   'registration': 'one contract and one subscription registered at 100, 10,000 and 100,000 (RFC 0038, audit B3)',
   'roots': 'the variants of the roots projection: the write cost of each append, the reads at 1 and 10 million events, and the wait that a new partition causes (RFC 0055)',
   'aggregates': 'variant E of the roots projection as built: the trigger cost of each append, alone and in a batch, and the reads at 1 and 10 million events (RFC 0055)',
+  'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
 };
 const requested = option('--step') === null ? Object.keys(STEPS) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
@@ -76,6 +77,19 @@ if (unknown.length || !requested.length)
   process.exit(1);
 }
 const selected = new Set(requested);
+// The log sizes of the dead-letter-sort step, in millions of events (SIZES=...): integers from
+// 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
+const deadLetterSizes = value =>
+{
+  if (value === null) return [1, 10];
+  const parts = value.split(',').map(part => part.trim());
+  for (const part of parts)
+  {
+    if (!/^\d+$/.test(part) || Number(part) < 1 || Number(part) > 10) throw new Error(`--sizes: "${part}" is not a size of the dead-letter-sort step; give integers from 1 to 10 (millions of events), separated by commas`);
+  }
+  return [...new Set(parts.map(Number))].sort((a, b) => a - b);
+};
+const DEAD_LETTER_SIZES = selected.has('dead-letter-sort') ? deadLetterSizes(option('--sizes')) : [];
 
 // The validator cache against find_function on every call, through the real validation
 // procedure, and the lookup alone: Map.get against find_function.
@@ -2525,6 +2539,212 @@ ORDER BY
     measured_rounds: measuredRounds, sizes_mb: Object.fromEntries(Object.entries(sizes).map(([key, value]) => [key, Number(value)])), rows_checked: checked, reads: report, plans, raw: times };
 }
 
+// The sorted dead-letter list (RFC 0053). The seed writes to the real log and queue: one queue
+// row for each event, so the event ID makes each order total. 0.5 % of the rows are open dead
+// letters, 1 % are handled, and the rest are finalized. One group has half of the rows, and
+// nine share the rest. One aggregate has 40 % of the rows. Five event names give many ties,
+// and the roots are almost unique. The dead-lettered time is not in the event order.
+const deadLetterGroups = Array.from({ length: 10 }, (_, index) => `qa-dl-g${index}`);
+const deadLetterAggregates = Array.from({ length: 20 }, (_, index) => `qa-dl-a${index}`);
+const deadLetterEvents = ['created', 'updated', 'paid', 'shipped', 'closed'];
+const deadLetterChunk = 1000000;
+const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGroups[0]], small_group: [null, deadLetterGroups[9]], large_aggregate: [deadLetterAggregates[0], null] };
+// The reference, its control, and each other sort. The other columns run ascending only: a sort
+// costs the same in both directions.
+const deadLetterDesigns = { dead_lettered: ['dead lettered', false], control: ['dead lettered', false], dead_lettered_desc: ['dead lettered', true],
+  aggregate: ['aggregate', false], root: ['root', false], event: ['event', false], consumer_group: ['consumer group', false] };
+const deadLetterKeys = { 'dead lettered': 'q.consumer_dead_lettered_queued_event', aggregate: 'q.aggregate', root: 'e.root', event: 'e.event', 'consumer group': 'q.consumer_group_name' };
+const deadLetterLimit = 1001;
+const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll("'", "''")}'`;
+
+// The events n of (from, to], in parts of one million rows. The triggers are off, so the seed
+// writes no projection and checks no contract.
+async function deadLetterSeed(client, from, to)
+{
+  for (let low = from + 1; low <= to; low += deadLetterChunk)
+  {
+    const high = Math.min(low + deadLetterChunk - 1, to);
+    await client.query("BEGIN;");
+    await client.query("SET LOCAL session_replication_role = REPLICA;");
+    await client.query(`WITH s AS
+(
+  SELECT
+    n,
+    n * 48271 % 2147483647 AS h
+  FROM
+    pg_catalog.generate_series($1::BIGINT, $2::BIGINT) AS n
+),
+e AS
+(
+  INSERT INTO log (event_id, aggregate, root, event, version, event_body)
+  SELECT
+    pg_catalog.uuidv7 (INTERVAL '1 millisecond' * 3 * (s.n - 10000001)),
+    ($3::TEXT[])[ CASE WHEN s.h / 18 % 5 < 2 THEN
+      1
+    ELSE
+      2 + s.h / 90 % 19
+    END],
+    'r' || s.n,
+    ($5::TEXT[])[s.h / 1710 % 5 + 1],
+    '1.0',
+    pg_catalog.jsonb_build_object('n', s.n)
+  FROM
+    s
+  ORDER BY
+    s.n
+  RETURNING
+    event_id,
+    aggregate,
+    root
+),
+r AS
+(
+  SELECT
+    e.event_id,
+    e.aggregate,
+    pg_catalog.substr(e.root, 2)::BIGINT AS n,
+    pg_catalog.substr(e.root, 2)::BIGINT * 48271 % 2147483647 AS h,
+    pg_catalog.uuid_extract_timestamp (e.event_id) AS t
+  FROM
+    e
+)
+  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event, consumer_dead_lettered_queued_event, consumer_handled_queued_event)
+  SELECT
+    ($4::TEXT[])[ CASE WHEN r.h % 2 = 0 THEN
+      1
+    ELSE
+      2 + r.h / 2 % 9
+    END],
+    r.event_id,
+    r.aggregate,
+    CASE WHEN r.n % 2 = 0 THEN
+      '00000000-0000-0000-0000-0000000000d1'::UUID
+    ELSE
+      '00000000-0000-0000-0000-0000000000d2'::UUID
+    END,
+    r.t,
+    r.t,
+    CASE WHEN r.n % 200 = 7
+      OR r.n % 100 = 3 THEN
+      NULL
+    ELSE
+      r.t
+    END,
+    CASE WHEN r.n % 200 = 7
+      OR r.n % 100 = 3 THEN
+      r.t + INTERVAL '1 second' * (r.h % 3600)
+    END,
+    CASE WHEN r.n % 100 = 3 THEN
+      r.t + INTERVAL '1 second' * (r.h % 3600) + INTERVAL '1 hour'
+    END
+  FROM
+    r
+  ORDER BY
+    r.event_id;`, [low, high, deadLetterAggregates, deadLetterGroups, deadLetterEvents]);
+    await client.query("COMMIT;");
+  }
+  await client.query("VACUUM (FREEZE, ANALYZE) log,\nconsumer_queues;");
+}
+
+// The read of each design in each cell of one size: the rows, the plan, and the time. A round
+// of a design is the median of its calls, and the calls of a round of the reference take about
+// 500 ms.
+async function deadLetterReads(client, size, rounds)
+{
+  const read = (handled, [aggregate, group], [column, descending]) => `SELECT
+  *
+FROM
+  consumer_queue_read_dead_letters (aggregate_filter => ${literal(aggregate)}, group_filter => ${literal(group)}, row_limit => ${deadLetterLimit}, handled_filter => ${handled}, sort_column => ${literal(column)}, descending => ${descending})`;
+  const where = (handled, [aggregate, group]) => [handled ? 'q.consumer_handled_queued_event IS NOT NULL' : 'q.consumer_dead_lettered_queued_event IS NOT NULL\n  AND q.consumer_handled_queued_event IS NULL',
+    ...aggregate === null ? [] : [`q.aggregate = ${literal(aggregate)}`], ...group === null ? [] : [`q.consumer_group_name = ${literal(group)}`]].join('\n  AND ');
+  const names = Object.keys(deadLetterDesigns);
+  const cells = {};
+  for (const handled of [false, true])
+  {
+    for (const [filterName, filter] of Object.entries(deadLetterFilters))
+    {
+      const cell = `${size}m_${handled ? 'handled' : 'open'}_${filterName}`;
+      const { rows: [{ count }] } = await client.query(`SELECT
+  pg_catalog.count(*) AS count
+FROM
+  consumer_queues AS q
+WHERE
+  ${where(handled, filter)};`);
+      // Each design returns the rows of a plain query on the tables, in the same order.
+      const checked = {};
+      for (const [design, [column, descending]] of Object.entries(deadLetterDesigns))
+      {
+        const direction = descending ? ' DESC' : '';
+        const expected = (await client.query(`SELECT
+  q.event_id
+FROM
+  consumer_queues AS q
+  INNER JOIN log AS e ON e.event_id = q.event_id
+WHERE
+  ${where(handled, filter)}
+ORDER BY
+  ${deadLetterKeys[column]}${direction},
+  q.event_id${direction}
+LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
+        const actual = (await client.query(`${read(handled, filter, [column, descending])};`)).rows.map(row => row.event_id);
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`dead-letter-sort: ${cell} ${design} does not return the rows of the plain query`);
+        checked[design] = actual.length;
+      }
+      // The plan of each design, from auto_explain, before the timed rounds.
+      const plans = {};
+      const notices = [];
+      const listen = notice => notices.push(notice.message);
+      client.on('notice', listen);
+      try
+      {
+        for (const setting of ["LOAD 'auto_explain';", 'SET auto_explain.log_min_duration = 0;', 'SET auto_explain.log_nested_statements = ON;', 'SET auto_explain.log_analyze = ON;', 'SET auto_explain.log_buffers = ON;', "SET auto_explain.log_level = 'notice';", "SET client_min_messages = 'notice';"]) await client.query(setting);
+        for (const [design, sort] of Object.entries(deadLetterDesigns))
+        {
+          notices.length = 0;
+          await client.query(`${read(handled, filter, sort)};`);
+          const notice = notices.find(message => message.includes('consumer_queues') && message.includes('Limit'));
+          if (!notice) throw new Error(`dead-letter-sort: no plan was captured for ${cell} ${design}`);
+          const { execution_ms: _, ...numbers } = planNumbers(notice);
+          plans[design] = { ...numbers, lines: notice.split('\n').filter(line => /Scan|Sort|Filter|Index Cond|Rows Removed|Buffers|Join/.test(line)).map(line => line.trim()) };
+        }
+      }
+      finally
+      {
+        await client.query("RESET auto_explain.log_min_duration;");
+        await client.query("RESET client_min_messages;");
+        client.off('notice', listen);
+      }
+      // Two warm-up rounds give the time of the reference, and from it the calls of each round.
+      const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
+      let reference = 0;
+      for (let round = 0; round < 2; round++)
+      {
+        for (const design of balanced(names, round))
+        {
+          const milliseconds = await time(design, 1);
+          if (design === 'dead_lettered') reference = milliseconds;
+        }
+      }
+      const repetitions = Math.max(1, Math.min(200, Math.round(500 / Math.max(reference, 0.01))));
+      const measured = reference <= 500 ? rounds : rounds / 2;
+      const times = Object.fromEntries(names.map(name => [name, []]));
+      for (let round = 0; round < measured; round++)
+      {
+        for (const design of balanced(names, round)) times[design].push(await time(design, repetitions));
+      }
+      const designs = Object.fromEntries(names.map(name =>
+      {
+        const ratios = times[name].map((value, round) => value / times.dead_lettered[round]);
+        return [name, { median_ms: at(times[name], 0.5), p25_ms: at(times[name], 0.25), p75_ms: at(times[name], 0.75), min_ms: Math.min(...times[name]), max_ms: Math.max(...times[name]),
+          over_reference_median: at(ratios, 0.5), over_reference_p25: at(ratios, 0.25), over_reference_p75: at(ratios, 0.75), plan: plans[name] }];
+      }));
+      cells[cell] = { handled, filter: filterName, matching_rows: Number(count), rows_checked: checked, repetitions, rounds: measured,
+        control_valid: designs.control.over_reference_median >= 0.98 && designs.control.over_reference_median <= 1.02, designs, raw: times };
+    }
+  }
+  return cells;
+}
+
 let container, client;
 try
 {
@@ -4277,6 +4497,61 @@ FROM
     }
     await client.query("RESET statement_timeout;");
   }
+  // The sorted dead-letter list (RFC 0053): the read of each sort column with many open and
+  // many handled dead letters, at each size of SIZES.
+  const deadLetterSort = {};
+  if (selected.has('dead-letter-sort'))
+  {
+    await client.query(rootsReadFunction.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+    await client.query("SET statement_timeout = 0;");
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    const { rows: [settings] } = await client.query("SELECT\n  pg_catalog.current_setting('work_mem') AS work_mem,\n  pg_catalog.current_setting('shared_buffers') AS shared_buffers,\n  pg_catalog.current_setting('random_page_cost') AS random_page_cost,\n  pg_catalog.current_setting('jit') AS jit;");
+    const report = { sizes_millions: DEAD_LETTER_SIZES, settings, seed_seconds: {}, counts: {}, limits: {}, cells: {} };
+    let seeded = 0;
+    for (const size of DEAD_LETTER_SIZES)
+    {
+      const started = performance.now();
+      await deadLetterSeed(client, seeded, size * 1000000);
+      seeded = size * 1000000;
+      report.seed_seconds[size] = (performance.now() - started) / 1000;
+      // The seed holds exactly its share of each state, and each handled row is confirmed, dead
+      // lettered and not finalized.
+      const { rows: [counts] } = await client.query(`SELECT
+  pg_catalog.count(*) FILTER (WHERE q.consumer_dead_lettered_queued_event IS NOT NULL
+    AND q.consumer_handled_queued_event IS NULL) AS open,
+  pg_catalog.count(*) FILTER (WHERE q.consumer_handled_queued_event IS NOT NULL) AS handled,
+  pg_catalog.count(*) FILTER (WHERE q.consumer_handled_queued_event IS NOT NULL
+    AND (q.consumer_confirmed_queued_event IS NULL
+    OR q.consumer_dead_lettered_queued_event IS NULL
+    OR q.consumer_finalized_queued_event IS NOT NULL)) AS wrong_handled,
+pg_catalog.count(*) AS rows,
+pg_catalog.count(*) FILTER (WHERE q.consumer_group_name = $2) AS large_group,
+pg_catalog.count(*) FILTER (WHERE q.consumer_group_name = $3) AS small_group,
+pg_catalog.count(*) FILTER (WHERE q.aggregate = $4) AS large_aggregate
+FROM
+  consumer_queues AS q
+WHERE
+  q.consumer_group_name = ANY ($1::TEXT[]);`, [deadLetterGroups, deadLetterGroups[0], deadLetterGroups[9], deadLetterAggregates[0]]);
+      const number = Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, Number(value)]));
+      if (number.rows !== seeded || number.open !== seeded / 200 || number.handled !== seeded / 100 || number.wrong_handled !== 0) throw new Error(`dead-letter-sort: the seed of ${size} million has ${JSON.stringify(number)}`);
+      if (Math.abs(number.large_group / seeded - 0.5) > 0.01 || Math.abs(number.large_aggregate / seeded - 0.4) > 0.01 || Math.abs(number.small_group / seeded - 0.5 / 9) > 0.01) throw new Error(`dead-letter-sort: the shares of the seed of ${size} million are wrong: ${JSON.stringify(number)}`);
+      report.counts[size] = number;
+      const cells = await deadLetterReads(client, size, 28);
+      for (const [cell, { raw, ...result }] of Object.entries(cells))
+      {
+        rounds[`dead_letter_sort_${cell}`] = raw;
+        report.cells[cell] = result;
+      }
+      // The longest read that the built design accepts: the default column of the open list
+      // with each filter, and of the handled list with a group filter. A read that takes more
+      // than two times that is too slow (RFC 0053, "Benchmark plan").
+      const accepted = Math.max(...Object.values(cells).filter(cell => !cell.handled || cell.filter.endsWith('_group')).map(cell => cell.designs.dead_lettered.median_ms));
+      report.limits[size] = { longest_accepted_ms: accepted, upper_limit_ms: 2 * accepted };
+    }
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    await client.query("RESET statement_timeout;");
+    deadLetterSort.dead_letter_sort = report;
+  }
   // Registration (RFC 0038, audit B3), last, in a server of its own.
   let registration = {};
   if (selected.has('registration'))
@@ -4297,7 +4572,7 @@ FROM
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...deadLetterSort, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];

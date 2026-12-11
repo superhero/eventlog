@@ -1,7 +1,7 @@
 # RFC 0053: Sortable dead letter list
 
 2026-12-07 · Developer and Claude Code · Outcome: option A built for the admin portal
-(RFC 0051), benchmark open
+(RFC 0051), benchmark plan set (2026-12-11), not run
 
 ## Problem
 
@@ -57,3 +57,97 @@ letters than one page.
    other columns. The developer decides after item 2.
 2. **Benchmark.** Measure the in-memory sort with many open and many handled dead letters
    (ADR A09). Not done yet.
+
+## Benchmark plan (set 2026-12-11, before the run)
+
+The step `make bench-micro STEP=dead-letter-sort` measures the read of each sort column. It
+compares the columns and the options of open item 1 inside one run, on one host. It does not
+compare a time with a fixed target.
+
+### Seed
+
+The seed writes to the real log and queue, with one queue row for each event. The triggers are
+off during the seed.
+
+| Size | Log events = queue rows | Open dead letters (0.5 %) | Handled dead letters (1 %) |
+| ---- | ----------------------- | ------------------------- | -------------------------- |
+| 1    | 1,000,000               | 5,000                     | 10,000                     |
+| 10   | 10,000,000              | 50,000                    | 100,000                    |
+
+- 10 consumer groups: one has 50 % of the rows, and nine share the rest (about 5.6 % each).
+- 20 aggregates: one has 40 % of the rows.
+- 5 event names, so the event column has many ties. The roots are almost unique.
+- The dead-lettered time is not in the event order.
+- Size 10 adds 9,000,000 newer events to size 1.
+- The database has 0.5 CPU and 1 GiB, as each micro step.
+
+### Cells and designs
+
+- **Cells:** 2 sizes × 2 lists (open, handled) × 4 filters (none, the large group, a small
+  group, the large aggregate) = 16 cells.
+- **Designs in each cell:** `dead_lettered` (the reference), `control` (the same call
+  again), `dead_lettered_desc`, `aggregate`, `root`, `event` and `consumer_group`. The other
+  columns run ascending only, because a sort costs the same in both directions.
+- **Call:** the real routine, as the portal calls it, with `row_limit => 1001`.
+- **Rows:** each design returns the same rows, in the same order, as a plain query on the
+  tables. If not, the run fails.
+- **Plan:** one call of each design with `auto_explain`, before the timed rounds: the index,
+  the sort method, the rows, the shared hit and read blocks, and the temporary blocks.
+- **Rounds:** 2 warm-up rounds. Then 28 rounds in a balanced order, or 14 when one call of the
+  reference takes more than 500 ms. A round of a design is the median of its calls, and the
+  calls of a round of the reference take about 500 ms.
+
+### Validity
+
+- A cell is valid when the median ratio of its control to the reference is from 0.98 to
+  1.02.
+- A cell that is not valid is marked in the results and is not evidence.
+- If a cell of size 10 is not valid, run `SIZES=10` again. At most two runs of `SIZES=10`
+  after run a.
+- The host load (1 minute) at the start and at the end is in the report.
+- All runs use the same host.
+
+### Comparison
+
+- **Columns:** each design against the reference in the same cell, round by round. A column
+  is "equally fit" when the p25 to p75 of its ratio includes 1.00. Otherwise it is faster or
+  slower by its median ratio.
+- **Upper limit (provisional):** two times the longest read that the built design accepts. That
+  read is the median of the reference (the default column) in the open cells with each filter,
+  and in the handled cells with a group filter, at the same size. RFC 0029 accepts these reads:
+  the open list stays small, and the group's service reads its own history. The step reports
+  the limit for each size (`limits`). A read above it is too slow, and the option that needs
+  that read is not fit.
+
+### Options of open item 1
+
+Each option permits a set of reads on the handled list at size 10:
+
+| Option                         | Reads that it permits on the handled list                |
+| ------------------------------ | -------------------------------------------------------- |
+| Now: each column, each filter  | each design, in each handled cell                        |
+| Group filter for other columns | the default column in each cell; the others with a group |
+| Default column only            | the default column (both directions) in each cell        |
+
+- An option is fit when each read that it permits is below the upper limit.
+- The default column on the handled list with no group filter has no index that gives its
+  order: the handled index starts with the group (lineage 0147). The plan shows if the read
+  sorts all handled rows. If it does, the option "default column only" is not free, and the
+  results say so.
+- The results rank the fit options by the reads that they permit, with the times. The
+  developer decides open item 1.
+
+### Runs
+
+On the benchmark host, through the swarm adapter, one step alone:
+
+1. Proof, not evidence, with `--sizes 1` and the name `rfc0053-dead-letter-sort-smoke`:
+   `node .agents/qa/swarm.js micro dead-letter-sort <name> --sizes 1`.
+2. Run a: `node .agents/qa/swarm.js micro dead-letter-sort rfc0053-dead-letter-sort-a`.
+3. Run b, the repeat of the decision size: the same with `--sizes 10` and the name
+   `rfc0053-dead-letter-sort-b`.
+4. Run c, only when a cell of size 10 has a different verdict in runs a and b, or its control
+   is not valid.
+
+The reports go to `.agents/benchmarks/micro/`. With local Docker, the same runs are
+`make bench-micro STEP=dead-letter-sort [SIZES=...] OUTPUT=.agents/benchmarks/micro/<name>.json`.

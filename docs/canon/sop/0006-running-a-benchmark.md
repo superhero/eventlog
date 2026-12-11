@@ -103,9 +103,11 @@ fails the validity checks is not evidence.
      about 45, `recovery-parts` about 8, `registration` about 10, `roots` about 45,
      `aggregates` about 15, `idempotent` with `watcher` about 21, `idempotent-lookup`
      about 30, `watcher-idle` about 20, `schedule-skip` about 4, `watcher-lock` about 2,
-     `watcher-xact` about 2, and `watcher-loop` about 105. `SIZES=<n>[,<n>]` sets the numbers of
-     consumers of `watcher-loop` (default `100,1000`). Each is an integer from 1 to 1000, and they run
-     in ascending order. `SIZES=0` runs only its crash delay. Run a step alone for a
+     `watcher-xact` about 2, `watcher-loop` about 105, and `dead-letter-sort` about 90.
+     `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
+     Each is an integer from 1 to 1000, and they run in ascending order. `SIZES=0` runs only
+     its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes in millions of
+     events (default `1,10`), each an integer from 1 to 10. Run a step alone for a
      decision, with no other load.
      It is enough only when its seed holds what the step reads. For example, a step that
      searches the queue history needs that history in the seed (RFC 0029). It cannot
@@ -119,7 +121,7 @@ fails the validity checks is not evidence.
      the `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`,
      `recovery`, `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`,
      `watcher-idle`, `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `registration`,
-     `roots` and `aggregates` steps have a control. The
+     `roots`, `aggregates` and `dead-letter-sort` steps have a control. The
      `registration` control's range is 0.95 to 1.05, because of catalog churn and few
      operations per round (RFC 0038, "Registration cost"). Two steps measure a CPU share
      of one core, not a ratio. In `watcher-loop`, the run is valid when the control's median
