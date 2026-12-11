@@ -4850,7 +4850,7 @@ $seed$;`);
         }
       }
     }
-    await client.query("SELECT\n  cron.unschedule ($1);", [jobid]);
+    await client.query("SELECT\n  cron.unschedule ($1::BIGINT);", [jobid]);
     await client.query("DROP PROCEDURE qa_micro_interval_skip;\n\nDROP PROCEDURE qa_micro_interval_run;\n\nDROP TABLE qa_micro_interval_last;");
     for (const id of others) await setJob(id, { active: true });
     await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
