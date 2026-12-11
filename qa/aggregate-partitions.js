@@ -25,3 +25,10 @@ BEGIN
 END;
 $seed$;`;
 }
+
+// Step 4 of RFC 0055: the build without the projection, in one run database. The idempotent
+// append reads aggregates, so the caller checks first that no contract is idempotent.
+export function withoutAggregates()
+{
+  return 'DROP TRIGGER project_aggregates ON log;';
+}

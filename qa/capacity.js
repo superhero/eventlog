@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
-import { aggregatePartitions } from './aggregate-partitions.js';
+import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { capacityOptions, databaseLimits, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery } from './capacity-core.js';
 
 const options = capacityOptions(process.argv.slice(2));
@@ -590,6 +590,26 @@ async function startJobs(database)
 
 // Each measurement runs on a new copy of its template, so every window starts from the same
 // contents and statistics (SOP 0006).
+// The variant no-aggregates drops the trigger of the projection (RFC 0055, step 4). An
+// idempotent contract reads aggregates, so its result would change: the run fails then.
+async function applyVariant(variant)
+{
+  if (variant === 'none') await client.query(withoutClosedCheck());
+  if (variant !== 'no-aggregates') return;
+  const idempotent = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  contract\nWHERE\n  idempotent;")).rows[0].count;
+  assert.equal(idempotent, 0, 'no-aggregates needs contracts that are not idempotent');
+  await client.query(withoutAggregates());
+}
+
+// The proof of the variant: the log rows of the window, and their rows in aggregates. The
+// projection has a row for each log row, and no-aggregates has none.
+async function projectionRows(variant, windowStart, events)
+{
+  const rows = (await client.query({ query_timeout: 30000, text: "SELECT\n  COUNT(*)::INTEGER AS log_rows,\n  COUNT(a.event_id)::INTEGER AS aggregates_rows\nFROM\n  log AS l\n  LEFT JOIN aggregates AS a ON a.aggregate = l.aggregate\n    AND a.root = l.root\n    AND a.event_id = l.event_id\nWHERE\n  l.event_id >= event_id_lower_bound ($1);", values: [windowStart] })).rows[0];
+  assert.equal(rows.aggregates_rows, variant === 'no-aggregates' ? 0 : rows.log_rows, `aggregates rows of variant ${variant}`);
+  return { ...rows, log_rows_per_event: events ? rows.log_rows / events : null };
+}
+
 async function measure(test, count, repetition, variant)
 {
   const template = await seedTemplate(test);
@@ -603,7 +623,7 @@ async function measure(test, count, repetition, variant)
     if (options.jobs) await startJobs(database);
     client = connect(databaseUri(null, database));
     await client.connect();
-    if (variant === 'none') await client.query(withoutClosedCheck());
+    await applyVariant(variant);
     // Before the other connections open, so they get it too. The number is checked in
     // capacityOptions.
     if (options.randomPageCost !== null)
@@ -631,6 +651,7 @@ async function measure(test, count, repetition, variant)
       return;
     }
     const pacerRunning = test.paces ? await waitForPacer(options.seconds + 3) : null;
+    const projectionStart = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now;
     await client.query("SELECT\n  pg_stat_statements_reset ();");
     const resourcesBefore = await sampleResources();
     const resourceStart = performance.now();
@@ -661,6 +682,7 @@ async function measure(test, count, repetition, variant)
     const stored = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(DISTINCT event_body ->> 'token')::INTEGER AS tokens\nFROM\n  log\nWHERE\n  event_body ->> 'phase' = $1;", [context.id])).rows[0];
     const queues = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(consumer_id)::INTEGER AS assigned,\n  COUNT(consumer_finalized_queued_event)::INTEGER AS finalized\nFROM\n  consumer_queues\n  INNER JOIN log USING (event_id)\nWHERE\n  log.event_body ->> 'phase' = $1;", [context.id])).rows[0];
     assert.equal(stored.count, events.length, 'acknowledged writes match committed events');
+    const projection = await projectionRows(variant, projectionStart, stored.count);
     assert.equal(stored.tokens, events.length, 'no duplicate committed input tokens');
     assert.equal(queues.count, events.length * groupsPerEvent(test));
     // Paced work waits for its window, so not every row is assigned.
@@ -691,6 +713,7 @@ async function measure(test, count, repetition, variant)
       database_bytes: Number((await client.query("SELECT\n  pg_database_size(current_database()) AS bytes;")).rows[0].bytes),
       generator_cpu_cores: generatorCores, generator_event_loop_p99_ms: loopDelay.percentile(99) / 1e6,
       database_cpu_usec_per_event: cpuPerEvent(resourcesBefore, resourcesAfter, stored.count),
+      ...projection,
       database_resources: resourcesBefore && resourcesAfter ? { ...resourcesAfter,
         interval_seconds: resourceSeconds, cpu_quota_utilization_percent: (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu * 100,
         throttled_usec_delta: (resourcesAfter.throttled_usec ?? 0) - (resourcesBefore.throttled_usec ?? 0) } : null, statements, flags,
@@ -741,7 +764,7 @@ async function measureRecovery(test, repetition, variant)
     if (options.jobs) await startJobs(database);
     client = connect(databaseUri(null, database));
     await client.connect();
-    if (variant === 'none') await client.query(withoutClosedCheck());
+    await applyVariant(variant);
     writer = connect(databaseUri('capacity_writer', database), true);
     writers.add(writer);
     await writer.connect();

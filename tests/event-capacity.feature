@@ -26,6 +26,7 @@ Feature: Bounded event publication capacity curves
   call counts only when its event is finalized.
   VARIANT=check runs the closed-connection check (RFC 0026). VARIANT=none replaces it with a check that
   finds nothing. VARIANT=check,none runs both, in alternating order in each repetition.
+  VARIANT=no-aggregates drops the trigger of the aggregates projection in the run database (RFC 0055).
 
   Background:
     Given a disposable PostgreSQL instance is limited to 0.5 CPU and 1 GiB RAM with no swap
@@ -142,6 +143,14 @@ Feature: Bounded event publication capacity curves
     When a workload is measured
     Then each point is measured with and without the check, in alternating order
     And the report gives each variant its own curve
+
+  Scenario: Compare the cost of the aggregates projection
+    Given VARIANT=check,no-aggregates
+    And no contract is idempotent
+    When a workload is measured
+    Then each point is measured with and without the projection trigger, in alternating order
+    And each measurement gives its log rows and their aggregates rows from the window start
+    And the run fails when a check row has no aggregates row, or a no-aggregates row has one
 
   Scenario Outline: Measure the recovery after a consumer process ends with unconfirmed work
     Given the workload <workload> runs in a lifecycle loop for one window

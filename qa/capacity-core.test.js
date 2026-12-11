@@ -23,6 +23,7 @@ test('reject unbounded workloads and unknown CLI options before creating a datab
   assert.deepEqual(capacityOptions([]).variants, ['check']);
   assert.deepEqual(capacityOptions(['--variant', 'check,none,check']).variants, ['check', 'none']);
   assert.throws(() => capacityOptions(['--variant', 'lists-range']));
+  assert.deepEqual(capacityOptions(['--variant', 'check,no-aggregates']).variants, ['check', 'no-aggregates']);
   assert.equal(capacityOptions([]).printVolume, false);
   assert.equal(capacityOptions(['--print-volume']).printVolume, true);
   assert.deepEqual(workloads('history', ['ongoing-read-history-1000000']).map(test => test.name), ['ongoing-read-history-1000000']);

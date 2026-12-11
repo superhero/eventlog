@@ -56,10 +56,55 @@ from the event alone (ADR B02, SOP 0004).
 3. **Partition creation.** Appends of other aggregates while a contract of a new aggregate
    is registered. The longest wait of an append.
 4. **Overall** (`make bench PROFILE=capacity`). The capacity profile with the best variant
-   against now, for the final decision.
+   against now, for the final decision. Since 2026-12-11, "now" is the same structure with
+   the trigger dropped in the run database (`VARIANT=no-aggregates`), so both sides alternate
+   in one run on the same seeds (ADR A09).
 
 No other load runs on the machine during a measurement. The validity limits of SOP 0006 do
 not change after a run.
+
+## Step 4: rules, set before the run (2026-12-11)
+
+The trigger stays: the idempotent append reads `aggregates` (RFC 0057). Thus step 4 measures
+a cost, and the build without the trigger cannot ship.
+
+- **Sides:** A is the build (`check`). B drops `project_aggregates` in each run database
+  (`no-aggregates`). The run fails when a contract is idempotent.
+- **Proof in each measurement:** `log_rows` and `aggregates_rows` from the window start, and
+  `log_rows_per_event`. A has one `aggregates` row for each log row. B has none.
+- **Host:** sds-01 (i7-11700KF, 16 threads) through the adapter. The database has 0.5 CPU and
+  1 GiB. A run starts only when the 1-minute load is below 8. The other projects on sds-01
+  give a load of 5 to 10 with 66 % of the CPU idle (2026-12-11), so the pairs decide the
+  validity, not the load.
+- **Cells:** `append-distinct`, `append-shared`, `publish-no-subscriptions`,
+  `publish-history-1000`, `publish-history-1000000`, `publish-history-10000000`,
+  `lifecycle-history-1000`, `lifecycle-history-1000000`, `lifecycle-history-10000000`
+  and `publish-large-body`, at 1, 2 and 4 writers. The primary cells are the three appends
+  at 1 writer: one log row for each event, and a small spread. The cells that switch between
+  two costs (RFC 0036, OL3) are not in the list.
+- **Runs:** run 0 builds the seeds and does not count. Runs 1 and 2 count, with
+  `VARIANT=check,no-aggregates` and then `no-aggregates,check`. Each repetition alternates the
+  order too.
+- **Figures:** the database CPU for each committed event. For each cell: the median of the
+  paired ratios A / B, with their minimum and maximum as the margin, and the cost for each
+  log row, (A − B) / `log_rows_per_event`.
+- **Validity:** a sample does not count with `generator_limited`, missing counters, an error,
+  or a failed proof. A run does not count when its status is not `complete`. Both counted
+  runs have the same `cache.volume`. `cpu_quota_saturated` is expected; it makes only the
+  rate and the p95 void. A cell with a spread of the ratios above 20 % (SOP 0006, step 5) is
+  unstable and has no result. At most 2 runs replace a run that does not count.
+- **Result:** a cell shows a cost when all its paired ratios are above 1.00. Otherwise the
+  cost is inside the margin.
+- **Upper limit:** the trigger may add at most 50 % of the CPU for each event of the same
+  write without it (B, same run). Above that, the projection costs more than half of an
+  append, and the RFC records the cell and a next step.
+- **Context, not a limit:** the isolated cost of step 2 (33 µs for a single append on the
+  M5). The microseconds of two hosts are not compared.
+- **Reference:** one full `PROFILE=capacity` run of A only gives the reference of this host,
+  `main-<date>.json`, for the other items.
+- **Not shown:** each call appends to root `'1'`, so the trigger writes one hot index page;
+  the primary cells have empty partitions; the cost with many roots on a large partition
+  comes only from step 2.
 
 ## Results of steps 1 to 3 (2026-12-07)
 

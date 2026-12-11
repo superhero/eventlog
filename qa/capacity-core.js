@@ -29,9 +29,10 @@ export function capacityOptions(args)
   if (!Number.isInteger(repetitions)) throw new Error('repetitions must be an integer');
   const only = values.only ? values.only.split(',') : null;
   // check runs the closed-connection check (RFC 0026), none replaces it with one that finds
-  // nothing. Each repetition runs every named variant, in alternating order.
+  // nothing. no-aggregates drops the trigger of the aggregates projection in the run database
+  // (RFC 0055, step 4). Each repetition runs every named variant, in alternating order.
   const variants = [...new Set((values.variant ?? 'check').split(','))];
-  if (variants.some(variant => !['check', 'none'].includes(variant))) throw new Error('variant must be check or none');
+  if (variants.some(variant => !['check', 'none', 'no-aggregates'].includes(variant))) throw new Error('variant must be check, none or no-aggregates');
   // Names are checked here, so a typing error fails before a database is created.
   if (only) workloads(values.profile, only);
   // Without the pacer job, paced work waits for the next publication or confirmation, so the
