@@ -162,7 +162,8 @@ images-qa: qa-build
 bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
-		$(if $(filter 1,$(JOBS)),--jobs)
+		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
+		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -432,7 +433,8 @@ ADMIN PORTAL (RFC 0051)
 PERFORMANCE
   make bench | benchmark [PROFILE=smoke|quick|capacity|history] [OUTPUT=file]
                          [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
-                         [RANDOM_PAGE_COST=n] [JOBS=1]
+                         [RANDOM_PAGE_COST=n] [JOBS=1] [WRITERS=n[,n]]
+                         [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -454,6 +456,13 @@ PERFORMANCE
       random_page_cost in each run database, and the report records it.
       JOBS=1 runs the pg_cron jobs, such as the pacer, in each run database.
       Each measurement then restarts the server twice. Without it, no job runs.
+      WRITERS (1 to 4) and REPETITIONS (1 to 3) replace the counts of the
+      profile. Each measurement records the scans, the autovacuum analyses and
+      the size estimates of the queue tables across its window, the commits in
+      each second, and each queue statement. EXPLAIN=1 records the plan shapes
+      of 1 statement in 20; its rates do not count. PROBE forces one mode:
+      no-autovacuum, analyze-at-1s, force-generic-plan or force-custom-plan
+      (RFC 0036, OL3).
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]

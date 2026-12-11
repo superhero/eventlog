@@ -149,6 +149,13 @@ fails the validity checks is not evidence.
      to about a minute for each window. For each paced group it reports the largest number
      of assignments in any window of the pace, and the fraction of the pace delivered, and
      flags a window above the pace (RFC 0035).
+   - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
+     and the size estimates of the queue tables across the window, the commits in each
+     second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in
+     20, and its rates do not count. `PROBE=<name>` forces one mode, to prove a cause:
+     `no-autovacuum`, `analyze-at-1s`, `force-generic-plan` or `force-custom-plan`. A
+     cell that switches between two costs needs these, not more repetitions (RFC 0036,
+     OL3). `WRITERS` and `REPETITIONS` replace the counts of the profile.
    - Record an error margin with each comparison. Plans, buffers and rows removed repeat
      exactly, so their margin is 0. For times and CPU, use the spread of the repetitions
      in the run, and the known spread between runs on this machine: about 10 % for CPU per

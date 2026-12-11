@@ -44,6 +44,10 @@ Feature: The plan of each make target
       | bench             | PLANS_ONLY=1                            | --plans-only                                 |
       | bench             | RANDOM_PAGE_COST=1.1                    | --random-page-cost 1.1                       |
       | bench             | JOBS=1                                  | --jobs                                       |
+      | bench             | WRITERS=1                               | --writers 1                                  |
+      | bench             | REPETITIONS=3                           | --repetitions 3                              |
+      | bench             | EXPLAIN=1                               | --explain                                    |
+      | bench             | PROBE=no-autovacuum                     | --probe no-autovacuum                        |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
@@ -83,6 +87,11 @@ Feature: The plan of each make target
       | bench         |                                | --random-page-cost |
       | bench         |                                | --jobs             |
       | bench         | JOBS=0                         | --jobs             |
+      | bench         |                                | --writers          |
+      | bench         |                                | --repetitions      |
+      | bench         |                                | --explain          |
+      | bench         | EXPLAIN=0                      | --explain          |
+      | bench         |                                | --probe            |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-micro   |                                | --max-connections  |

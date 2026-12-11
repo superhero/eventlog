@@ -13,7 +13,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, databaseLimits, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery } from './capacity-core.js';
+import { capacityOptions, databaseLimits, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes } from './capacity-core.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -588,6 +588,39 @@ async function startJobs(database)
   }
 }
 
+// The statistics of the queue tables and indexes, read before and after a window: the scans,
+// the analyses of autovacuum and the size estimates of the planner (RFC 0036, OL3).
+async function queueStats()
+{
+  const keyed = rows => Object.fromEntries(rows.map(({ name, ...row }) => [name, Object.fromEntries(Object.entries(row)
+    .map(([key, value]) => [key, typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value]))]));
+  const tables = (await client.query("SELECT\n  s.relname AS name,\n  s.seq_scan,\n  s.seq_tup_read,\n  COALESCE(s.idx_scan, 0) AS idx_scan,\n  s.n_tup_ins,\n  s.autoanalyze_count,\n  s.autovacuum_count,\n  s.last_autoanalyze,\n  c.reltuples,\n  c.relpages\nFROM\n  pg_catalog.pg_stat_user_tables AS s\n  INNER JOIN pg_catalog.pg_class AS c ON c.oid = s.relid\nWHERE\n  s.relname IN ('consumer_queues', 'consumers', 'log');")).rows;
+  const indexes = (await client.query("SELECT\n  indexrelname AS name,\n  idx_scan,\n  idx_tup_read\nFROM\n  pg_catalog.pg_stat_user_indexes\nWHERE\n  relname = 'consumer_queues';")).rows;
+  return { tables: keyed(tables), indexes: keyed(indexes) };
+}
+
+// A forced mode of the run database, set before the connections open (RFC 0036, OL3).
+// analyze-at-1s runs in the window.
+async function applyProbe(database)
+{
+  if (options.probe === 'no-autovacuum')
+  {
+    const tables = (await client.query("SELECT\n  c.oid::REGCLASS::TEXT AS name\nFROM\n  pg_catalog.pg_class AS c\nWHERE\n  c.relkind = 'r'\n  AND c.relnamespace = 'public'::REGNAMESPACE;")).rows;
+    for (const { name } of tables) await client.query(`ALTER TABLE ${name} SET (autovacuum_enabled = FALSE);`);
+  }
+  if (options.probe === 'force-generic-plan') await client.query(`ALTER DATABASE ${database} SET plan_cache_mode = force_generic_plan;`);
+  if (options.probe === 'force-custom-plan') await client.query(`ALTER DATABASE ${database} SET plan_cache_mode = force_custom_plan;`);
+}
+
+// The explain pass: each new connection of the run database loads auto_explain, and sends the
+// plan of one statement in 20, nested statements too, as a notice. No ANALYZE, so the
+// statements keep their cost. The rates of this pass do not count (RFC 0036, OL3).
+async function startExplain(database)
+{
+  for (const setting of ["session_preload_libraries = 'auto_explain'", 'auto_explain.log_min_duration = 0', 'auto_explain.log_nested_statements = ON', 'auto_explain.sample_rate = 0.05', "auto_explain.log_level = 'notice'"])
+    await client.query(`ALTER DATABASE ${database} SET ${setting};`);
+}
+
 // Each measurement runs on a new copy of its template, so every window starts from the same
 // contents and statistics (SOP 0006).
 // The variant no-aggregates drops the trigger of the projection (RFC 0055, step 4). An
@@ -631,6 +664,8 @@ async function measure(test, count, repetition, variant)
       await client.query(`ALTER DATABASE ${database} SET random_page_cost = ${options.randomPageCost};`);
       await client.query(`SET random_page_cost = ${options.randomPageCost};`);
     }
+    if (options.probe) await applyProbe(database);
+    if (options.explain) await startExplain(database);
     if (!report.environment.plv8)
     {
       report.environment.plv8 = (await client.query("SELECT\n  extversion\nFROM\n  pg_extension\nWHERE\n  extname = 'plv8';")).rows[0].extversion;
@@ -652,7 +687,16 @@ async function measure(test, count, repetition, variant)
     }
     const pacerRunning = test.paces ? await waitForPacer(options.seconds + 3) : null;
     const projectionStart = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now;
+    const explainSamples = [];
+    let explainStart = 0;
+    const explained = notice =>
+    {
+      if (notice.message.includes('Query Text:')) explainSamples.push({ at: performance.now() - explainStart, ...planShape(notice.message) });
+    };
+    const explainConnections = options.explain ? [...connections, ...[...consumers.values()].map(consumer => consumer.connection)] : [];
+    for (const connection of explainConnections) connection.on('notice', explained);
     await client.query("SELECT\n  pg_stat_statements_reset ();");
+    const statsBefore = await queueStats();
     const resourcesBefore = await sampleResources();
     const resourceStart = performance.now();
     context = newContext(test);
@@ -660,14 +704,22 @@ async function measure(test, count, repetition, variant)
     const loopDelay = monitorEventLoopDelay({ resolution: 10 });
     loopDelay.enable();
     // The database clock bounds the paced delivery, because the assignment times come from it.
-    const windowStart = test.paces ? (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime() : null;
+    const windowStart = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime();
     const start = performance.now();
+    explainStart = start;
     const end = start + options.seconds * 1000;
+    const analyzed = options.probe === 'analyze-at-1s' ? delay(1000).then(async () =>
+    {
+      const at = performance.now();
+      await client.query("ANALYZE consumer_queues;");
+      return { started_ms: at - start, analyze_ms: performance.now() - at };
+    }) : null;
     await Promise.all(connections.map(async (connection, worker) =>
     {
       while (!stop && Date.now() < deadline && performance.now() < end) await call(connection, worker, test);
     }));
-    const windowEnd = test.paces ? (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime() : null;
+    const windowEnd = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now.getTime();
+    const probeAnalyze = analyzed ? await analyzed : null;
     if (test.paces) await drainPaced();
     else await drainNotifications();
     loopDelay.disable();
@@ -676,6 +728,14 @@ async function measure(test, count, repetition, variant)
     const resourcesAfter = await sampleResources();
     // Captured before the verification queries below, so only the workload's statements count.
     const statements = (await client.query("SELECT\n  LEFT (query, 200) AS query,\n  toplevel,\n  calls::INTEGER,\n  total_exec_time AS total_ms,\n  mean_exec_time AS mean_ms,\n  ROWS::INTEGER\nFROM\n  pg_stat_statements\nWHERE\n  query NOT LIKE '%pg_stat_statements%'\nORDER BY\n  total_exec_time DESC\nLIMIT 10;")).rows;
+    // Each statement of the queue, also those outside the top 10, so a slow mode shows in
+    // each sample (RFC 0036, OL3).
+    const queueStatements = (await client.query("SELECT\n  LEFT (query, 200) AS query,\n  toplevel,\n  calls::INTEGER,\n  total_exec_time AS total_ms,\n  mean_exec_time AS mean_ms,\n  ROWS::INTEGER\nFROM\n  pg_stat_statements\nWHERE\n  query LIKE '%consumer_queues%'\n  AND query NOT LIKE '%pg_stat_statements%'\nORDER BY\n  total_exec_time DESC;")).rows;
+    // A server process sends its statistics at most once a second, or later when it is idle.
+    // Each writer sends them now. A consumer can still be up to 10 s late.
+    const flushed = await Promise.allSettled(connections.map(connection => connection.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();")));
+    const statsAfter = await queueStats();
+    for (const connection of explainConnections) connection.off('notice', explained);
     const resourceSeconds = (performance.now() - resourceStart) / 1000;
     const events = [...context.events.values()];
     const totals = measuredTotals(test.read ? context.reads : events.filter(event => !event.incomplete), end);
@@ -693,6 +753,8 @@ async function measure(test, count, repetition, variant)
     const flags = [];
     if (generatorCores / (report.environment.generator_cpu_quota ?? 1) >= 0.9) flags.push('generator_limited');
     if (!resourcesBefore || !resourcesAfter) flags.push('database_resource_counters_unavailable');
+    // The plans of an explain pass cost time, so its rates do not count.
+    if (options.explain) flags.push('explain_pass');
     if (!totals.latency.p95_sufficient_samples) flags.push('insufficient_p95_samples');
     if (!totals.latency.p99_sufficient_samples) flags.push('insufficient_p99_samples');
     // Each paced group: the largest number of assignments in any window, and the fraction of
@@ -717,7 +779,13 @@ async function measure(test, count, repetition, variant)
       database_resources: resourcesBefore && resourcesAfter ? { ...resourcesAfter,
         interval_seconds: resourceSeconds, cpu_quota_utilization_percent: (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu * 100,
         throttled_usec_delta: (resourcesAfter.throttled_usec ?? 0) - (resourcesBefore.throttled_usec ?? 0) } : null, statements, flags,
-      ...paced ? { paced, pace_window_ms: windowEnd - windowStart } : {} };
+      ...paced ? { paced, pace_window_ms: windowEnd - windowStart } : {},
+      diagnostics: { window_start: new Date(windowStart).toISOString(), window_end: new Date(windowEnd).toISOString(),
+        stats_flushed_by_writers: flushed.every(result => result.status === 'fulfilled'),
+        tables: statsDelta(statsBefore.tables, statsAfter.tables, windowStart, windowEnd), indexes: statsDelta(statsBefore.indexes, statsAfter.indexes, windowStart, windowEnd),
+        commits_by_second: commitsBySecond(events, start, options.seconds), queue_statements: queueStatements,
+        ...options.probe ? { probe: options.probe, ...probeAnalyze ? { probe_analyze: probeAnalyze } : {} } : {},
+        ...options.explain ? { explain_pass: true, plan_shapes: planShapes(explainSamples) } : {} } };
     if (test.read)
     {
       measurement.filters = Object.fromEntries(readFilters(test).map(([label]) =>
