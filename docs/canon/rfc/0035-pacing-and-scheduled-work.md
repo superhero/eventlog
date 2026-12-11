@@ -687,3 +687,27 @@ The limits table and the decision rule above do not change. These items are new:
   the database has no quota pause in a round, and the designs in a balanced order. A run is
   valid only when the throttled time is 0 in each measured round, in addition to the limits
   above.
+
+#### Result of run 3 (2026-12-11)
+
+Run 3 (`micro/pace-window-b1-3.json`, sds-01, commit `ca7d393`) is valid at each size, so it
+decides. Runs 4 and 5 are not needed (stop rule).
+
+| Pace | Row, median | Control / row, median (p25–p75) | `count_index` / row, median (p25–p75) | `count_skip` / row, median (p25–p75) |
+| ---- | ----------- | ------------------------------- | ------------------------------------- | ------------------------------------ |
+| 10   | 698 µs      | 1.016 (0.876–1.180)             | 1.032 (0.910–1.267)                   | 3.48 (3.03–4.15)                     |
+| 100  | 1000 µs     | 1.007 (0.911–1.148)             | 0.869 (0.778–0.931)                   | 2.66 (2.43–2.90)                     |
+| 1000 | 2228 µs     | 1.007 (0.977–1.048)             | 0.559 (0.521–0.593)                   | 1.33 (1.27–1.43)                     |
+
+- Host load 0.94 at the start and 0.72 at the end (1 minute). The allowance was 0 in each
+  round. The database was throttled by its 0.5 CPU quota in each round of each design, the
+  same for all designs.
+- `count_index` read its index with 0 rows removed at each pace. The plan limit passes.
+- At pace 10, `count_index` is equally fit: its p25–p75 includes 1.00. It is cheaper at 100
+  and at 1000. `count_skip` is dearer at each pace.
+- **Decision (rule 2):** no count design is cheaper than `row` at both 10 and 100. Keep the
+  pace row. B1 is closed.
+- The control spread at pace 10 and 100 is wide (p25–p75 about 0.88 to 1.18), so a
+  difference of less than about 15 % at these paces is in the noise of this host.
+- The times are about 5 times the times of runs 1 and 2 (Apple M5). Times are not compared
+  between hosts.
