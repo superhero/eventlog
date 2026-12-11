@@ -481,7 +481,8 @@ Rules, set before the run (2026-12-11):
   developer decides on the `project` shape.
 - **Size rule:** `operations` is the smallest multiple of 300, at least 600, that makes a
   `none` round take 1.0 s or more on the benchmark host. The smoke run sets it, and the value
-  is recorded here before the first measured run. Provisional value in the step: 600.
+  is recorded here before the first measured run. Set 2026-12-11 by the smoke on sds-01:
+  600. A `none` round took 5.4 s (median), more than 1.0 s, so the minimum stays.
 - **Runs:** at most 3 measured runs. The first valid run decides. Each run gets a row,
   also when it is not valid.
 - **Not measured:** the commit and the round trip of each checkpoint, the `_with_retry`
