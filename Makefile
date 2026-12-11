@@ -431,7 +431,7 @@ ADMIN PORTAL (RFC 0051)
 
 PERFORMANCE
   make bench | benchmark [PROFILE=smoke|quick|capacity|history] [OUTPUT=file]
-                         [ONLY=a,b] [VARIANT=check|none] [PLANS_ONLY=1]
+                         [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
                          [RANDOM_PAGE_COST=n] [JOBS=1]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
@@ -443,8 +443,10 @@ PERFORMANCE
       rows. ONLY runs the named workloads of the profile, to compare designs
       quickly.
       VARIANT=none runs without the closed-connection check, and check,none
-      runs both, in alternating order in each repetition. Each
-      measurement in the report lists the statements that took its server time.
+      runs both, in alternating order in each repetition. VARIANT=no-aggregates
+      drops the trigger of the aggregates projection in the run database (RFC
+      0055). Each measurement in the report lists the statements that took its
+      server time.
       PLANS_ONLY=1 seeds each read workload of the profile and records the plan
       of each filter, after untimed reads, with no load. It skips the other
       workloads. Use it to compare plans, buffers and removed rows quickly:
