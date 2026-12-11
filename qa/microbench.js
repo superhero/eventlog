@@ -2825,23 +2825,22 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
         await client.query("RESET client_min_messages;");
         client.off('notice', listen);
       }
-      // Two warm-up rounds give the time of the reference, and from it the calls of each round.
+      // Two warm-up rounds give the time of each design, and from it the calls of each round of
+      // that design: about 500 ms. The control has the calls of the reference. A round of a design
+      // is the median of its calls, so the ratios do not depend on the number of calls.
       const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
-      let reference = 0;
+      const warm = {};
       for (let round = 0; round < 2; round++)
       {
-        for (const design of balanced(names, round))
-        {
-          const milliseconds = await time(design, 1);
-          if (design === 'dead_lettered') reference = milliseconds;
-        }
+        for (const design of balanced(names, round)) warm[design] = await time(design, 1);
       }
-      const repetitions = Math.max(1, Math.min(200, Math.round(500 / Math.max(reference, 0.01))));
-      const measured = reference <= 500 ? rounds : rounds / 2;
+      const calls = milliseconds => Math.max(1, Math.min(200, Math.round(500 / Math.max(milliseconds, 0.01))));
+      const repetitions = Object.fromEntries(names.map(name => [name, calls(warm[name === 'control' ? 'dead_lettered' : name])]));
+      const measured = Math.max(...Object.values(warm)) <= 500 ? rounds : rounds / 2;
       const times = Object.fromEntries(names.map(name => [name, []]));
       for (let round = 0; round < measured; round++)
       {
-        for (const design of balanced(names, round)) times[design].push(await time(design, repetitions));
+        for (const design of balanced(names, round)) times[design].push(await time(design, repetitions[design]));
       }
       const designs = Object.fromEntries(names.map(name =>
       {

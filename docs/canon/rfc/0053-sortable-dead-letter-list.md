@@ -93,9 +93,14 @@ off during the seed.
   tables. If not, the run fails.
 - **Plan:** one call of each design with `auto_explain`, before the timed rounds: the index,
   the sort method, the rows, the shared hit and read blocks, and the temporary blocks.
-- **Rounds:** 2 warm-up rounds. Then 28 rounds in a balanced order, or 14 when one call of the
-  reference takes more than 500 ms. A round of a design is the median of its calls, and the
-  calls of a round of the reference take about 500 ms.
+- **Rounds:** 2 warm-up rounds. Then 28 rounds in a balanced order, or 14 when one call of a
+  design takes more than 500 ms. A round of a design is the median of its calls, and the calls
+  of a round of each design take about 500 ms, from its warm-up time. The control has the
+  calls of the reference.
+- **Change after the smoke (2026-12-11, before run a):** the first smoke set the calls of each
+  design from the reference. A slow sort then took up to 200 slow calls in each round, and the
+  smoke of size 1 did not end in 125 minutes. Only the number of calls changed. The cells, the
+  designs, the validity and the limit did not change.
 
 ### Validity
 
