@@ -366,6 +366,45 @@ path:
 | `setting-retry`   | The lookup adds more than 5 ms to a conflict, 50 % of the pause of 10 ms that follows it                                                              |
 | `job-interval`    | Its share, less the paused share, is above 1 % of one core, the limit of the jobs of the connection watcher (RFC 0057, run e)                         |
 
+### Benchmark results (2026-12-11)
+
+Each step ran once on sds-01 through the swarm adapter, at commit `ca7d393` (`job-interval`
+at `12ef28e`). Each run is valid, so each is the result. The reports are
+`micro/rfc0058-<step>-a.json`. "Spread" is the p25 to p75 of the control over the reference.
+
+| Step                       | Control / reference, median (spread)      | Design: median over the reference (p25–p75), added time                             | Upper limit                   | Result                                      |
+| -------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------- |
+| `watcher-setting`          | 0.995 (0.917–1.045)                       | lookup 1.242 (1.145–1.306): +28.6 µs on an idle round of 116 µs                     | +50 %: the lookup adds 24.6 % | Lookup is dearer, and fit                   |
+| `setting-retry`            | 1.004 (0.858–1.107)                       | lookup 3.63 (3.27–3.84): +16.6 µs for each conflict                                 | +5 ms                         | Lookup fit                                  |
+| `setting-cache`            | 0.996 (0.974–1.019)                       | time 0.292, none 0.162; version check 16.2 µs for each read                         | Seen in the next call; 451 µs | Only the version check sees the change. Fit |
+| `setting-read`, one append | 1.017 (0.938–1.079)                       | lookup 1.062 (0.986–1.126), cache 1.047 (1.011–1.119), guc 0.991                    | 1.50                          | All equally fit                             |
+| `setting-read`, batch 100  | 0.995 (0.956–1.027)                       | lookup 0.995 (0.959–1.057), cache 1.021 (0.957–1.062), guc 0.999                    | 1.50                          | All equally fit                             |
+| `job-interval`             | -0.007 % (-0.089 to +0.021 %) of one core | alter_job +0.091 % (0.048–0.137 %), fixed_skip +0.838 % (0.523–0.972 %) of one core | 1 % of one core               | `cron.alter_job` is cheaper; both fit       |
+
+- **Hot path (`setting-read`):** the lookup and the cache are equally fit with the constant,
+  in both parts: the difference of their medians (at most 0.062) is less than the spread of
+  the control (0.141 and 0.071). So the simpler design is chosen: **the table lookup in each
+  call.** The cache with a version check is not needed.
+- **`setting-cache`:** the check by time and no check do not see a change in the next call,
+  so they are removed. This is the reason only; the lookup above makes a cache unnecessary.
+- **Job run (`watcher-setting`):** the lookup adds 28.6 µs to an idle watcher round. It is
+  dearer than the constant (the difference, 0.242, is more than the spread, 0.128), and below
+  its upper limit. At one watcher run each second this is about 0.003 % of one core.
+- **Retry pause (`setting-retry`):** the lookup adds 16.6 µs to a conflict, against a pause
+  of 10 ms or more. Only the retry path pays.
+- **Interval change (`job-interval`):** a fixed job at 1 second that skips its runs costs
+  about 9 times the CPU of a job at 10 seconds that `cron.alter_job` sets (0.838 % against
+  0.091 % of one core). The difference is more than the control spread. Each window had the
+  expected runs (alter_job 2, fixed_skip 20, paused and control 0). So **`cron.alter_job`**
+  is chosen. A skipped run still starts a pg_cron process, as the plan expected.
+- The paused database container used about 12.3 % of one core with no job running. This is the
+  base of each row and is subtracted. Its cause is not measured.
+- Host load (1 minute) was below 1 at the start of each run, except `setting-cache` (7.0). Its
+  control is valid. The load at the end of `setting-retry` was 8.2.
+- The first run of `job-interval` measured all windows and then failed on its cleanup: the
+  driver sent the job ID as text, so `cron.unschedule (TEXT)` looked for a job named `4`. It
+  wrote no report, so it does not count (a technical error). Fixed in `12ef28e`.
+
 ## Open questions for the developer
 
 1. Which candidates become settings? All, or only the job intervals, the pacer values and
@@ -503,8 +542,8 @@ not checked yet.
 | L2  | The wizard made a replaced file private only after it wrote the secret                                   | It makes an existing file private before the write                                                                                                                                                                                                                                  |
 | L3  | SOP 0017 was not followed for the kinds                                                                  | The glossary has the term "Setting kind" with each value. A lint test refuses `x-kind: call`. The pgTAP description uses the upper-case kinds.                                                                                                                                      |
 
-Open: the runs of the benchmark steps, and the hot-path values (body limit, batch limit,
-write retry), which wait for the result of `setting-read` and `setting-retry`.
+Open: the hot-path values (body limit, batch limit, write retry). The benchmark steps ran on
+2026-12-11 and chose a table lookup in each call ("Benchmark results (2026-12-11)").
 
 Notes on the benchmark steps, written before a run:
 
