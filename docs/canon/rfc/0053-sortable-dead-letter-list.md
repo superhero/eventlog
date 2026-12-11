@@ -102,6 +102,17 @@ off during the seed.
   smoke of size 1 did not end in 125 minutes. Only the number of calls changed. The cells, the
   designs, the validity and the limit did not change.
 
+- **Change after smoke 2 (2026-12-11, before run a):** in smoke 2, 5 of 8 controls were not
+  valid, and no round of the reference took 500 ms. A single warm-up call that hit a quota
+  pause set the calls of a fast read too low. These changes are made before run a. The rules,
+  the cells, the designs, the seed and the options table do not change.
+  - **Calls:** the time of a design is the minimum of 3 warm-up calls. A round of each design
+    takes about 1000 ms, with at least 3 and at most 2000 calls.
+  - **Record:** each round records its real time and the quota pause of the container
+    (`throttled_usec`). Each plan records the time of its call and the parallel workers.
+  - **Limit:** only valid cells give the limit of a size. If no accepted cell is valid, the
+    size has no limit.
+
 ### Validity
 
 - A cell is valid when the median ratio of its control to the reference is from 0.98 to
@@ -153,6 +164,22 @@ On the benchmark host, through the swarm adapter, one step alone:
    `rfc0053-dead-letter-sort-b`.
 4. Run c, only when a cell of size 10 has a different verdict in runs a and b, or its control
    is not valid.
+
+**Smoke 3 (set 2026-12-11, before it runs).** Smoke 2 showed two causes of noise: the quota of
+0.5 CPU pauses each call in steps of 100 ms, and parallel plans use the quota faster. Smoke 3
+runs at `CPU=4`, with the changes above:
+`node .agents/qa/swarm.js micro dead-letter-sort rfc0053-dead-letter-sort-smoke3 --sizes 1 --cpu 4`.
+It is proof, not evidence. Run a starts with this method only when each of these is true, and
+the developer approves `CPU=4` for runs a to c:
+
+1. The throttled time is 0 in each measured round.
+2. A round of the reference takes at least 800 ms in each cell.
+3. The control median is from 0.98 to 1.02 in all 8 cells.
+4. The index and the sort method of each design are the same as in smoke 2.
+
+If the gate fails with no throttled time, the method gets no more changes. The developer then
+decides between a control range for this step, set before run a with its cause, and a
+decision on the plans alone.
 
 The reports go to `.agents/benchmarks/micro/`. With local Docker, the same runs are
 `make bench-micro STEP=dead-letter-sort [SIZES=...] OUTPUT=.agents/benchmarks/micro/<name>.json`.

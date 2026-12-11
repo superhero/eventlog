@@ -2816,7 +2816,8 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
           const notice = notices.find(message => message.includes('consumer_queues') && message.includes('Limit'));
           if (!notice) throw new Error(`dead-letter-sort: no plan was captured for ${cell} ${design}`);
           const { execution_ms: _, ...numbers } = planNumbers(notice);
-          plans[design] = { ...numbers, lines: notice.split('\n').filter(line => /Scan|Sort|Filter|Index Cond|Rows Removed|Buffers|Join/.test(line)).map(line => line.trim()) };
+          const duration = /duration: ([\d.]+) ms/u.exec(notice);
+          plans[design] = { ...numbers, plan_call_ms: duration ? Number(duration[1]) : null, lines: notice.split('\n').filter(line => /Scan|Sort|Filter|Index Cond|Rows Removed|Buffers|Join|Gather|Workers|Limit|Hash/.test(line)).map(line => line.trim()) };
         }
       }
       finally
@@ -2825,31 +2826,52 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
         await client.query("RESET client_min_messages;");
         client.off('notice', listen);
       }
-      // Two warm-up rounds give the time of each design, and from it the calls of each round of
-      // that design: about 500 ms. The control has the calls of the reference. A round of a design
-      // is the median of its calls, so the ratios do not depend on the number of calls.
+      // Three warm-up rounds of one call give the time of each design: the minimum of its calls.
+      // From it come the calls of each round of that design: about 1000 ms, at least 3 and at
+      // most 2000. The control has the calls of the reference. A round of a design is the median
+      // of its calls, so the ratios do not depend on the number of calls. Each round records its
+      // real time and the quota pause of the container (cgroup v2 cpu.stat), read outside the
+      // timed calls (RFC 0053, "Change after smoke 2").
       const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
-      const warm = {};
-      for (let round = 0; round < 2; round++)
+      const throttled = async () =>
       {
-        for (const design of balanced(names, round)) warm[design] = await time(design, 1);
+        const { rows: [{ stat }] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS stat;");
+        const match = /throttled_usec (\d+)/u.exec(stat ?? '');
+        return match ? Number(match[1]) : null;
+      };
+      const warm = Object.fromEntries(names.map(name => [name, Infinity]));
+      for (let round = 0; round < 3; round++)
+      {
+        for (const design of balanced(names, round)) warm[design] = Math.min(warm[design], await time(design, 1));
       }
-      const calls = milliseconds => Math.max(1, Math.min(200, Math.round(500 / Math.max(milliseconds, 0.01))));
+      const calls = milliseconds => Math.max(3, Math.min(2000, Math.round(1000 / Math.max(milliseconds, 0.01))));
       const repetitions = Object.fromEntries(names.map(name => [name, calls(warm[name === 'control' ? 'dead_lettered' : name])]));
       const measured = Math.max(...Object.values(warm)) <= 500 ? rounds : rounds / 2;
       const times = Object.fromEntries(names.map(name => [name, []]));
+      const roundMs = Object.fromEntries(names.map(name => [name, []]));
+      const throttledUs = Object.fromEntries(names.map(name => [name, []]));
       for (let round = 0; round < measured; round++)
       {
-        for (const design of balanced(names, round)) times[design].push(await time(design, repetitions[design]));
+        for (const design of balanced(names, round))
+        {
+          const before = await throttled();
+          const started = performance.now();
+          times[design].push(await time(design, repetitions[design]));
+          roundMs[design].push(performance.now() - started);
+          const after = await throttled();
+          throttledUs[design].push(before === null || after === null ? null : after - before);
+        }
       }
       const designs = Object.fromEntries(names.map(name =>
       {
         const ratios = times[name].map((value, round) => value / times.dead_lettered[round]);
         return [name, { median_ms: at(times[name], 0.5), p25_ms: at(times[name], 0.25), p75_ms: at(times[name], 0.75), min_ms: Math.min(...times[name]), max_ms: Math.max(...times[name]),
-          over_reference_median: at(ratios, 0.5), over_reference_p25: at(ratios, 0.25), over_reference_p75: at(ratios, 0.75), plan: plans[name] }];
+          over_reference_median: at(ratios, 0.5), over_reference_p25: at(ratios, 0.25), over_reference_p75: at(ratios, 0.75), warm_up_min_ms: warm[name], calls: repetitions[name],
+          round_ms_min: Math.min(...roundMs[name]), round_ms_median: at(roundMs[name], 0.5), throttled_rounds: throttledUs[name].some(value => value === null) ? null : throttledUs[name].filter(value => value > 0).length,
+          throttled_us_max: throttledUs[name].some(value => value === null) ? null : Math.max(...throttledUs[name]), plan: plans[name] }];
       }));
       cells[cell] = { handled, filter: filterName, matching_rows: Number(count), rows_checked: checked, repetitions, rounds: measured,
-        control_valid: designs.control.over_reference_median >= 0.98 && designs.control.over_reference_median <= 1.02, designs, raw: times };
+        control_valid: designs.control.over_reference_median >= 0.98 && designs.control.over_reference_median <= 1.02, designs, raw: { times, round_ms: roundMs, throttled_us: throttledUs } };
     }
   }
   return cells;
@@ -5435,8 +5457,11 @@ WHERE
       // The longest read that the built design accepts: the default column of the open list
       // with each filter, and of the handled list with a group filter. A read that takes more
       // than two times that is too slow (RFC 0053, "Benchmark plan").
-      const accepted = Math.max(...Object.values(cells).filter(cell => !cell.handled || cell.filter.endsWith('_group')).map(cell => cell.designs.dead_lettered.median_ms));
-      report.limits[size] = { longest_accepted_ms: accepted, upper_limit_ms: 2 * accepted };
+      // Only valid cells give the limit (RFC 0053, "Change after smoke 2").
+      const acceptedCells = Object.entries(cells).filter(([, cell]) => !cell.handled || cell.filter.endsWith('_group'));
+      const validAccepted = acceptedCells.filter(([, cell]) => cell.control_valid);
+      const accepted = validAccepted.length ? Math.max(...validAccepted.map(([, cell]) => cell.designs.dead_lettered.median_ms)) : null;
+      report.limits[size] = { longest_accepted_ms: accepted, upper_limit_ms: accepted === null ? null : 2 * accepted, accepted_cells: acceptedCells.map(([name]) => name), invalid_accepted_cells: acceptedCells.filter(([, cell]) => !cell.control_valid).map(([name]) => name) };
     }
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
     await client.query("RESET statement_timeout;");
