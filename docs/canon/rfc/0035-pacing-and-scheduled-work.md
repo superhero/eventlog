@@ -700,14 +700,24 @@ decides. Runs 4 and 5 are not needed (stop rule).
 | 1000 | 2228 µs     | 1.007 (0.977–1.048)             | 0.559 (0.521–0.593)                   | 1.33 (1.27–1.43)                     |
 
 - Host load 0.94 at the start and 0.72 at the end (1 minute). The allowance was 0 in each
-  round. The database was throttled by its 0.5 CPU quota in each round of each design, the
-  same for all designs.
+  round. The database was throttled by its 0.5 CPU quota in each round of each design.
 - `count_index` read its index with 0 rows removed at each pace. The plan limit passes.
 - At pace 10, `count_index` is equally fit: its p25–p75 includes 1.00. It is cheaper at 100
   and at 1000. `count_skip` is dearer at each pace.
 - **Decision (rule 2):** no count design is cheaper than `row` at both 10 and 100. Keep the
-  pace row. B1 is closed.
-- The control spread at pace 10 and 100 is wide (p25–p75 about 0.88 to 1.18), so a
-  difference of less than about 15 % at these paces is in the noise of this host.
-- The times are about 5 times the times of runs 1 and 2 (Apple M5). Times are not compared
-  between hosts.
+  pace row. B1 is closed. The run cannot show a gain below about 15 % at pace 10. The higher
+  cost of the row at 100 and 1000 (count over row 0.87 and 0.56) is accepted, because a count
+  forgets a released assignment, and its index costs each queue write ("Not measured" above).
+- The control spread at pace 10 and 100 is wide (p25–p75 about 0.88 to 1.18). The cause is the
+  quota period: a call takes a whole number of periods of 100 ms, and one period is 14 % of a
+  call at pace 10, 10 % at 100 and 4.5 % at 1000.
+- The control is slower than `row` in 23, 23 and 27 of 40 rounds (pace 10, 100, 1000), about
+  1 to 2 %, in the same direction as in runs 1 and 2. The probable cause is the cycle order. It
+  is small against the decided differences.
+- The times are about 5 times the times of runs 1 and 2 (Apple M5). The cause is not known.
+  Times are not compared between hosts.
+- Note on the start gate (2026-12-11, after run 3): the 1-minute load of sds-01 was 0.4 to 1.3
+  at the start of 8 of the 10 runs of this day, and 2.6 and 7.0 in the other two. "A steady
+  load of 5 to 10" above does not agree with these records.
+- Note on the result of 2026-11-29: run 3 shows the quota period, not the host load, as the
+  main source of the control spread.

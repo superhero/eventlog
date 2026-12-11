@@ -110,10 +110,11 @@ fails the validity checks is not evidence.
      ascending order. `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES`
      sets the log sizes in millions of events (default `1,10`), each an integer from 1 to
      10. `CPU=<n>` sets the CPU quota of the database (default 0.5). With a quota other than
-     0.5, `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
-     alone for a decision, with no other load. It is enough only when its seed holds what
-     the step reads. For example, a step that searches the queue history needs that history
-     in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
+     0.5, `pace-window` runs its designs in a balanced order (RFC 0035, B1; not used in a
+     run yet). Run a step alone for a decision, with no other load. It is enough only when
+     its seed holds what the step reads. For example, a step that searches the queue
+     history needs that history in the seed (RFC 0029). It cannot show contention between
+     writers (RFC 0031).
    - `due-drain` and `due-drain-pacer` run only when `STEP` names them: about 120 to 210
      and about 90 minutes. They measure the drain of a due backlog (RFC 0035, "Drain of a
      due backlog"). `CELLS=<D>x<k>[,...]` runs only those cells, each once, for a smoke
