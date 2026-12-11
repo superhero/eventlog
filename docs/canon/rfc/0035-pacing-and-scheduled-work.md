@@ -573,7 +573,8 @@ Decision rule:
    design is dearer at 1000 (the "Dearer" limit), as a cost to weigh with its index cost on
    unpaced writes.
 
-Run it with `make bench-micro STEP=pace-window OUTPUT=.agents/benchmarks/micro/pace-window-b1.json`.
+Run it with `make bench-micro STEP=pace-window OUTPUT=.agents/benchmarks/micro/pace-window-b1-<n>.json`,
+with a new `<n>` for each run.
 
 Result (2026-11-29): no decision (rule 1). Both runs are not valid at pace 10. The pace row
 stays, and B1 stays open.
@@ -590,3 +591,24 @@ stays, and B1 stays open.
   about half at 1000. Its p75 at 100 is above 1.00, so it is not cheaper at 100 by the limits.
   `count_skip` costs more at every pace.
 - Next: run the step on a quiet host (load below 1) before B1 is decided.
+
+#### Runs 3 to 5 (set 2026-12-11, before run 3)
+
+The limits table and the decision rule above do not change. These items are new:
+
+- **Host:** sds-01 (Intel i7-11700KF, 16 threads), through the swarm adapter of the
+  workstation. The database keeps 0.5 CPU and 1 GiB.
+- **Start gate:** the 1-minute and the 5-minute load of sds-01 are below 1.0, and no other
+  benchmark runs. The load at the end is recorded only.
+- **Baseline:** ratios are compared only inside one run. Runs 1 and 2 (Apple M5) stay as
+  history. Times in µs are not compared between hosts.
+- **Record:** the report gives the host, and for each call the quota pause of the database
+  container (`throttled_usec` of its cgroup), read outside the timed span.
+- **Stop rule:** run 3 uses the method of 2026-11-29: the designs in a cycle, at 0.5 CPU. If
+  it is not valid, that method gets no more runs. Runs 4 and 5 use the method change below.
+  The first valid run decides. If run 5 is not valid, B1 stays open. Each run gets a row,
+  also a run that is not valid. A run that stops on a technical error does not count.
+- **Method change for runs 4 and 5 (approved by the developer, 2026-12-11):** `CPU=2`, so
+  the database has no quota pause in a round, and the designs in a balanced order. A run is
+  valid only when the throttled time is 0 in each measured round, in addition to the limits
+  above.

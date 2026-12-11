@@ -15,12 +15,22 @@ import { pauseWatcher } from './watcher.js';
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
   ?? `.agents/benchmarks/micro/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const ROUNDS = 40;
+// The CPU quota of the database container (make bench-micro CPU=...). The default is the
+// project limit. A larger quota removes the quota pauses from short rounds (RFC 0035, B1).
+const cpuQuota = value =>
+{
+  if (value === null) return databaseLimits.cpu;
+  if (!/^\d+(\.\d+)?$/.test(value.trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
+  return Number(value);
+};
+const CPU = cpuQuota(option('--cpu'));
+const limits = { ...databaseLimits, cpu: CPU };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
 // crash delay.
@@ -232,15 +242,20 @@ return (microseconds() - start) / count;
 // transaction, as in production, so the pace row's dead versions can be pruned. The clock is
 // synthetic: one assignment every `seconds / events`, so the window always holds `events`
 // times, as in a group that assigns at its pace, and every design returns the same allowance.
-const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL)
+// The CPU quota pauses of the container (cgroup v2 cpu.stat) are read before and after the
+// timed span, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11).
+const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL, INOUT throttled_periods BIGINT DEFAULT NULL, INOUT throttled_us BIGINT DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
   clock TIMESTAMPTZ;
-  started TIMESTAMPTZ := pg_catalog.clock_timestamp();
+  started TIMESTAMPTZ;
   window_events INTEGER;
   window_seconds INTEGER;
+  stat_before TEXT := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
+  stat_after TEXT;
 BEGIN
+  started := pg_catalog.clock_timestamp();
   FOR step IN first_step .. first_step + operations - 1 LOOP
     clock := base + INTERVAL '1 microsecond' * (spacing_us * step);
     IF design IN ('row', 'control') THEN
@@ -291,6 +306,9 @@ BEGIN
     COMMIT;
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
+  stat_after := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
+  throttled_periods := (pg_catalog.regexp_match(stat_after, 'nr_throttled (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'nr_throttled (\\d+)'))[1]::BIGINT;
+  throttled_us := (pg_catalog.regexp_match(stat_after, 'throttled_usec (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'throttled_usec (\\d+)'))[1]::BIGINT;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_pace FROM PUBLIC;`;
@@ -612,7 +630,7 @@ async function registrationStep()
   try
   {
     server = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-      .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+      .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
       .withDatabase('registration_base').withUsername('micro_admin').withPassword('qa-only')
       .withStartupTimeout(120000)
@@ -741,7 +759,7 @@ if (requested.every(name => name === 'registration'))
     const measured = await registrationStep();
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
       commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
-      database_limits: databaseLimits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
+      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
@@ -2535,7 +2553,7 @@ let container, client;
 try
 {
   container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
     .withDatabase('micro').withUsername('micro_admin').withPassword('qa-only')
     .withStartupTimeout(120000)
@@ -2735,21 +2753,25 @@ ${measure}$micro$;`);
     // so the recorded plan is the timed one.
     await client.query("SET plan_cache_mode = force_custom_plan;");
     for (const size of paceSizes) rounds[`pace_window_${size}`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
+    for (const size of paceSizes) rounds[`pace_window_${size}_throttled_us`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     const allowances = Object.fromEntries(paceSizes.map(size => [size, {}]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
       for (let index = 0; index < paceDesigns.length; index++)
       {
-        const design = paceDesigns[(index + round) % paceDesigns.length];
+        // A CPU quota other than the default is the method of runs 4 and 5 of B1: the designs in
+        // a balanced order. The default keeps the cycle of runs 1 to 3 (RFC 0035).
+        const design = CPU === databaseLimits.cpu ? paceDesigns[(index + round) % paceDesigns.length] : balanced(paceDesigns, round)[index];
         const ddl = design === 'count_index' ? paceIndex : control;
         await client.query(ddl.create);
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
         for (const size of paceSizes)
         {
-          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
-          const { microseconds, allowance } = (await client.query(call)).rows[0];
+          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL, NULL, NULL);`;
+          const { microseconds, allowance, throttled_us: throttled } = (await client.query(call)).rows[0];
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
+          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled === null ? null : Number(throttled));
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -2769,7 +2791,9 @@ ${measure}$micro$;`);
       await client.query(paceIndex.create);
       const indexed = (await client.query(paceCount, [paceGroup(size, 'count_index'), lastClock, paceSeconds])).rows[0]['QUERY PLAN'][0];
       await client.query(`DROP INDEX ${paceIndex.name};`);
-      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
+      // The measured rounds of each design with a quota pause in the timed span (null: no cgroup v2).
+      const throttledRounds = Object.fromEntries(paceDesigns.map(design => [design, rounds[`pace_window_${size}_throttled_us`][design].some(value => value === null) ? null : rounds[`pace_window_${size}_throttled_us`][design].filter(value => value > 0).length]));
+      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
     }
     await client.query("RESET plan_cache_mode;");
     await client.query("RESET synchronous_commit;");
@@ -4311,8 +4335,8 @@ FROM
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
     commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
-    host: { name: hostname(), cpu_model: cpus()[0]?.model, cpus: cpus().length },
-    database_limits: databaseLimits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
+    host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
+    database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
