@@ -448,6 +448,46 @@ Limits and rule, set before the run (2026-12-09):
 - **Decision:** the transaction lock is chosen for its correctness (review L2). A valid ratio
   above 1.02 is recorded as a cost, and the developer decides.
 
+### The attempt checkpoint (option E2, question 5)
+
+`make bench-micro STEP=attempt-checkpoint`. E2 is not built, so two stand-in shapes measure
+its cost in the queue lifecycle: a publication, the confirmation, the checkpoint, and the
+finalization. Each round is one transaction of `operations` items, with no ROLLBACK.
+
+- **Shapes, in a balanced order:**
+  - `none`: no checkpoint. The reference. `control`: `none` again.
+  - `append`: one client event `qa-micro-attempt` with the event ID, the group, the
+    consumer and the attempt. No projection.
+  - `project`: one event that a QA trigger projects into a column of the queue row, with the
+    checks of `on_event_progressed`. The column has no index, so a built E2 can cost more.
+- **Trigger cost (part b):** items with no checkpoint, without the trigger, with it, and a
+  control.
+
+Rules, set before the run (2026-12-11):
+
+- **Validity:** a comparison is valid when the median ratio of its control is from 0.98 to
+  1.02. Part a and the confirmation times use the control of part a. Part b uses its own.
+- **Comparison:** the shapes are compared by the time of a whole item over `none`, as the
+  median with p25–p75, inside one run. A shape is cheaper only when the p75 of its ratio is
+  below the p25 of the other. If the ranges overlap, the shapes are equally fit.
+- **Upper limit:** a shape is removed when its added time for each item (its median minus the
+  median of `none`) is above the median time of one confirmation in the same run. Source:
+  option E expects "about the cost of a confirmation", and a confirmation is the same kind
+  of append on the same path.
+- **Checkpoint against a confirmation:** the timer ratio of each round is recorded. It counts
+  only when it agrees with the item difference within 20 %. If not, only the item time
+  counts.
+- **Trigger cost:** recorded. A median ratio above 1.02 is a cost for all items, and the
+  developer decides on the `project` shape.
+- **Size rule:** `operations` is the smallest multiple of 300, at least 600, that makes a
+  `none` round take 1.0 s or more on the benchmark host. The smoke run sets it, and the value
+  is recorded here before the first measured run. Provisional value in the step: 600.
+- **Runs:** at most 3 measured runs. The first valid run decides. Each run gets a row,
+  also when it is not valid.
+- **Not measured:** the commit and the round trip of each checkpoint, the `_with_retry`
+  wrapper, the read of the record for an attempt above 1, and contention on the aggregate
+  lock (RFC 0031). No capacity run until E2 is built (ADR A09).
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
