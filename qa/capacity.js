@@ -829,7 +829,9 @@ try
     .withStartupTimeout(120000)
     .withBindMounts([{ source: cacheVolume, target: '/var/lib/postgresql' }])
     .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
-  await execute('docker', ['update', '--memory', String(1024 ** 3), '--memory-swap', String(1024 ** 3), '--pids-limit', '128', container.getId()], { timeout: 10000 });
+  // Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit must
+  // hold 100 connections on a host with many CPUs. 128 stopped plv8 on a 16-thread host.
+  await execute('docker', ['update', '--memory', String(1024 ** 3), '--memory-swap', String(1024 ** 3), '--pids-limit', '4096', container.getId()], { timeout: 10000 });
   const config = JSON.parse((await execute('docker', ['inspect', '--format', '{{json .HostConfig}}', container.getId()], { timeout: 10000 })).stdout);
   const actualCpu = config.NanoCpus ? config.NanoCpus / 1e9 : config.CpuQuota / config.CpuPeriod;
   assert.equal(actualCpu, databaseLimits.cpu);

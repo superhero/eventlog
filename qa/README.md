@@ -262,7 +262,8 @@ SQL is changed.
 
 CLI options: `--profile smoke|capacity`, `--seconds` (0.2–15), `--writers` (comma-separated
 integers 1–4), `--repetitions` (1–3), `--max-seconds` (30–900), and `--output`. Defaults
-are conservative; the database always verifies 0.5 CPU, 1 GiB RAM, no swap and 128 PIDs.
+are conservative; the database always verifies 0.5 CPU, 1 GiB RAM, no swap and 4096 PIDs
+(each plv8 backend has one V8 thread for each host CPU).
 There is no SLA or performance pass threshold. The smoke profile fails on any write
 error; sustained runs retain overload errors as observations. Setup, reconciliation,
 notification or deadline failures exit nonzero. Ordinary QA runs only the lightweight
