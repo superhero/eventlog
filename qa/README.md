@@ -261,7 +261,8 @@ history is inserted directly into the queue of the disposable database. No produ
 SQL is changed.
 
 CLI options: `--profile smoke|capacity`, `--seconds` (0.2–15), `--writers` (comma-separated
-integers 1–4), `--repetitions` (1–3), `--max-seconds` (30–900), and `--output`. Defaults
+integers 1–4), `--repetitions` (1–3), `--max-seconds` (30–900), `--explain`, `--probe <name>`
+(RFC 0036, OL3), and `--output`. Defaults
 are conservative; the database always verifies 0.5 CPU, 1 GiB RAM, no swap and 128 PIDs.
 There is no SLA or performance pass threshold. The smoke profile fails on any write
 error; sustained runs retain overload errors as observations. Setup, reconciliation,

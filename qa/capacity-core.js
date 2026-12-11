@@ -2,6 +2,9 @@ import { parseArgs } from 'node:util';
 
 export const databaseLimits = { cpu: 0.5, memoryGiB: 1 };
 
+// Forced modes of a run, to find what switches a cell between two costs (RFC 0036, OL3).
+export const probes = ['no-autovacuum', 'analyze-at-1s', 'force-generic-plan', 'force-custom-plan'];
+
 export function capacityOptions(args)
 {
   const { values } = parseArgs({ args, options: {
@@ -9,6 +12,7 @@ export function capacityOptions(args)
     seconds: { type: 'string' }, writers: { type: 'string' }, repetitions: { type: 'string' },
     output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
+    explain: { type: 'boolean' }, probe: { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -37,11 +41,12 @@ export function capacityOptions(args)
   // Without the pacer job, paced work waits for the next publication or confirmation, so the
   // window and the delivery would not measure the pace (RFC 0035).
   if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
+  if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
   // Null keeps the server setting.
   const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
   return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false };
+    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null };
 }
 
 // An opt-in workload runs only when ONLY names it, so the default runs keep their meaning.
@@ -163,6 +168,68 @@ export function measuredTotals(events, end)
   const inWindow = events.filter(event => event.finished <= end);
   return { in_window_commits: inWindow.length, drain_commits: events.length - inWindow.length,
     latency: percentiles(inWindow.map(event => event.finished - event.started)) };
+}
+
+// The change of the statistics of each table or index across a window (RFC 0036, OL3). A
+// number is a counter, so the change is after less before, except the size estimates, which
+// keep their two values. A table that autovacuum analyzed in the window is marked.
+export function statsDelta(before, after, start, end)
+{
+  const sizes = ['reltuples', 'relpages'];
+  return Object.fromEntries(Object.entries(after).map(([name, row]) =>
+  {
+    const old = before[name] ?? {};
+    const delta = {};
+    for (const [key, value] of Object.entries(row))
+    {
+      if (sizes.includes(key)) delta[key] = [old[key] ?? null, value];
+      else if (typeof value === 'number') delta[key] = value - (old[key] ?? 0);
+    }
+    const analyzed = row.last_autoanalyze ? new Date(row.last_autoanalyze).getTime() : null;
+    if ('last_autoanalyze' in row) delta.autoanalyzed_in_window = analyzed !== null && analyzed >= start && analyzed <= end;
+    return [name, delta];
+  }));
+}
+
+// The commits in each second of the window, so a switch of cost inside a window shows.
+export function commitsBySecond(events, start, seconds)
+{
+  const counts = new Array(Math.ceil(seconds)).fill(0);
+  for (const event of events)
+  {
+    const second = Math.floor((event.finished - start) / 1000);
+    if (second >= 0 && second < counts.length) counts[second] += 1;
+  }
+  return counts;
+}
+
+// The statement and the plan shape of one auto_explain notice without ANALYZE: the plan
+// nodes with their indexes, without costs, so two plans of one statement differ only when
+// the planner chose another path.
+export function planShape(notice)
+{
+  const statement = notice.match(/Query Text: ([^\n]*)/)?.[1]?.trim() ?? null;
+  const nodes = notice.split('\n').map(line => line.trim()).filter(line => line.includes('(cost='))
+    .map(line => line.replace(/^->\s*/, '').replace(/\s*\(cost=.*$/, ''));
+  return { statement, shape: nodes.join(' > ') };
+}
+
+// The different plan shapes of each queue statement in an explain pass, with the count and
+// the first and last time of each.
+export function planShapes(samples)
+{
+  const shapes = new Map();
+  for (const { at, statement, shape } of samples)
+  {
+    if (!shape || !`${statement} ${shape}`.includes('consumer_queues')) continue;
+    const key = `${statement}\u0000${shape}`;
+    const entry = shapes.get(key) ?? { statement, shape, count: 0, first_ms: at, last_ms: at };
+    entry.count += 1;
+    entry.first_ms = Math.min(entry.first_ms, at);
+    entry.last_ms = Math.max(entry.last_ms, at);
+    shapes.set(key, entry);
+  }
+  return [...shapes.values()].sort((x, y) => (x.statement ?? '').localeCompare(y.statement ?? '') || y.count - x.count);
 }
 
 // The numbers of one auto_explain notice with ANALYZE, BUFFERS and TIMING: the scan of the

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { capacityOptions, workloads, percentiles, resourceCounters, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, resourceCounters, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -45,6 +45,39 @@ test('read the jobs flag, off by default', () =>
   assert.equal(capacityOptions([]).jobs, false);
   assert.equal(capacityOptions(['--jobs', '--profile', 'capacity']).jobs, true);
   assert.throws(() => capacityOptions(['--jobs=1']));
+});
+
+test('read the explain flag and the probe, off by default (RFC 0036, OL3)', () =>
+{
+  assert.equal(capacityOptions([]).explain, false);
+  assert.equal(capacityOptions([]).probe, null);
+  assert.equal(capacityOptions(['--explain']).explain, true);
+  for (const probe of ['no-autovacuum', 'analyze-at-1s', 'force-generic-plan', 'force-custom-plan']) assert.equal(capacityOptions(['--probe', probe]).probe, probe);
+  assert.throws(() => capacityOptions(['--probe', 'other']), /probe must be/);
+  assert.throws(() => capacityOptions(['--explain=1']));
+});
+
+test('the change of the statistics across a window, and the commits in each second', () =>
+{
+  const before = { consumer_queues: { seq_scan: 3, idx_scan: 10, reltuples: 0, relpages: 0, last_autoanalyze: null } };
+  const after = { consumer_queues: { seq_scan: 5, idx_scan: 40, reltuples: 120, relpages: 2, last_autoanalyze: new Date(1500) } };
+  assert.deepEqual(statsDelta(before, after, 1000, 2000), { consumer_queues: { seq_scan: 2, idx_scan: 30, reltuples: [0, 120], relpages: [0, 2], autoanalyzed_in_window: true } });
+  assert.equal(statsDelta(after, after, 2000, 3000).consumer_queues.autoanalyzed_in_window, false);
+  assert.deepEqual(statsDelta({}, { consumer_queues_due: { idx_scan: 4 } }, 0, 1), { consumer_queues_due: { idx_scan: 4 } });
+  assert.deepEqual(commitsBySecond([{ finished: 100 }, { finished: 900 }, { finished: 1100 }, { finished: 3100 }, { finished: -1 }], 0, 3), [2, 1, 0]);
+});
+
+test('the plan shape of a notice without ANALYZE, and the shapes of the queue statements', () =>
+{
+  const notice = (scan) => `duration: 0.120 ms  plan:\nQuery Text: SELECT c FROM consumer_queues WHERE g = $1\nLimit  (cost=0.29..8.31 rows=1 width=16)\n  ->  ${scan}  (cost=0.29..8.31 rows=1 width=16)\n        Index Cond: (g = $1)`;
+  const index = notice('Index Scan using consumer_queues_due on consumer_queues');
+  assert.deepEqual(planShape(index), { statement: 'SELECT c FROM consumer_queues WHERE g = $1', shape: 'Limit > Index Scan using consumer_queues_due on consumer_queues' });
+  const seq = notice('Seq Scan on consumer_queues');
+  const samples = [{ at: 10, ...planShape(index) }, { at: 30, ...planShape(seq) }, { at: 50, ...planShape(index) }, { at: 5, statement: 'SELECT 1', shape: 'Result' }];
+  assert.deepEqual(planShapes(samples), [
+    { statement: 'SELECT c FROM consumer_queues WHERE g = $1', shape: 'Limit > Index Scan using consumer_queues_due on consumer_queues', count: 2, first_ms: 10, last_ms: 50 },
+    { statement: 'SELECT c FROM consumer_queues WHERE g = $1', shape: 'Limit > Seq Scan on consumer_queues', count: 1, first_ms: 30, last_ms: 30 },
+  ]);
 });
 
 test('run the paced workload only when named, and only with the jobs', () =>
