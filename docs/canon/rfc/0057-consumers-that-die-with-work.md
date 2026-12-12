@@ -544,6 +544,42 @@ Both on sds-01 at 0.5 CPU, `operations` 600, `max_connections` 100. The step blo
 - **Not measured, more:** at `CPU=4`, the background work of a checkpoint row (WAL,
   autovacuum) runs on other cores.
 
+#### Result of smoke 2 (2026-12-12)
+
+The gate failed: the control p25–p75 of part a was 0.96 to 1.04, against the limit 0.97 to
+1.03. By the rule of method 2, run c did not start, and the developer decides.
+
+#### Method 3 and run c (set 2026-12-12, before smoke 3)
+
+- **Decision:** the developer permitted method 3 on 2026-12-12 (RFC 0061, question M14).
+- **Change:** the reserved CPUs of sds-01 (RFC 0061): `CPUSET=4-6`,
+  `CGROUP_PARENT=bench.slice`, no CPU quota, no swap, and no health check after the start.
+  All other things are the same as in method 2.
+- **Start gate:** the load gate of the adapter at 8, as a check of headroom only, and no
+  problem in the `environment` block of the report (RFC 0061). The adapter refuses a run
+  while another benchmark container is on sds-01.
+- **Smoke 3, proof and not evidence.** It is also acceptance run 2 of RFC 0061:
+
+  ```sh
+  node .agents/qa/swarm.js micro attempt-checkpoint attempt-checkpoint-2026-12-12-smoke3 \
+    --cpuset 4-6 --cgroup-parent bench.slice --max-load 8
+  ```
+
+- **Gate of smoke 3:** the same numbers as method 2. No error and the counts are correct;
+  a `none` round of 1.0 s or more; the control median of part a and of part b from 0.98 to
+  1.02; and the control p25–p75 of part a inside 0.97 to 1.03.
+- **Run c**, only when smoke 3 passes its gate. If RFC 0061 sets the second state for the
+  night, run c uses that state:
+
+  ```sh
+  node .agents/qa/swarm.js micro attempt-checkpoint attempt-checkpoint-2026-12-12c \
+    --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 45 --deadline 55
+  ```
+
+- It is the last run. If the gate fails, the benchmark decides nothing in part a. The
+  developer can answer question 5 on part b, the facts and the costs that were not
+  measured.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and

@@ -1,0 +1,331 @@
+# RFC 0061: Isolated benchmark host
+
+2026-12-12 · Developer and Claude Code · Outcome: open. Levels 0 and 2 are built for
+`make bench-micro`, and used for one session from 2026-12-12.
+
+## Job
+
+The developer asked for a review of how the benchmarks run, how the procedure is documented,
+and what must change until a benchmark runs isolated from other work on its host.
+
+In this RFC, **reserved CPUs** are CPUs that only the benchmark can use. That is not the
+"isolated result" of ADR A09, which is the result of one step alone.
+
+## How a benchmark runs today
+
+- SOP 0006 gives the `make` targets. Since 2026-12-11 each measured run goes through the
+  swarm adapter of the workstation (machine-local, git-ignored) to sds-01 (Intel i7-11700KF,
+  8 cores, 16 threads). The adapter sends a clone of HEAD, checks the host load, and starts
+  a runner with the Docker socket of the host.
+- The runner starts the database as a second container, with a CPU quota of 0.5 and 1 GiB.
+  `CPU=<n>` changes the quota in `make bench-micro`.
+- The designs alternate in rounds in one session, and a control (a copy of the reference
+  design) is valid from 0.98 to 1.02. Each step has its own calibration.
+- A report records the host, the load at its start and its end, and for some steps the quota
+  pause of the database container.
+
+## Findings
+
+### The documents and the practice differ
+
+| #   | Document                                                                              | Practice                                                                                                         |
+| --- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| D1  | SOP 0006 has no rule for the host, other than "run a step alone, with no other load". | The host rules are in the method sections of RFC 0035, 0053, 0055, 0056, 0057 and 0058, and they differ.         |
+| D2  | Documents show only `make` commands (ADR A04, SOP 0007).                              | RFC 0053, 0056 and 0057 give commands of the adapter. The adapter runs the npm script, not the target.           |
+| D3  | The load gate is 1.0 in the adapter, and 8 in most RFCs.                              | Runs used 1, 8 and 16. RFC 0057 records one deviation.                                                           |
+| D4  | RFC 0035, 0055 and 0058: the other services give sds-01 "a steady load of 5 to 10".   | The load was below 1.4 at most starts (RFC 0035, note of 2026-12-11). Most of the load in a run is from the run. |
+| D5  | `make bench` gives the database no swap and a PID limit.                              | `make bench-micro` and `make bench-latency` do not. Their database can swap, and one did in a run.               |
+| D6  | SOP 0006: `CPU=<n>` is "not used in a run yet".                                       | `CPU=4` and `CPU=8` are the method of RFC 0053 and of run c of RFC 0057.                                         |
+| D7  | ADR A09: designs are compared "under the same conditions".                            | No record proves the conditions of a run. The load at the start and the end is the only record.                  |
+
+### Causes of invalid runs, ranked
+
+Controls in range, read from the reports of 2026-12-11 and 2026-12-12 on sds-01 for this
+review. The tables of each RFC stay the record of its runs.
+
+| Step                 | Quota | Round        | Load at start | Controls in range             |
+| -------------------- | ----- | ------------ | ------------- | ----------------------------- |
+| `dead-letter-sort`   | 0.5   | below 500 ms | 2.6           | 3 of 8                        |
+| `dead-letter-sort`   | 4, 8  | about 1 s    | 1.1 to 5.9    | 32 of 32, each 0.991 to 1.003 |
+| `event-id-reads`     | 0.5   | about 5 ms   | 0.8 to 1.1    | 9 of 32                       |
+| `event-id-reads`     | 0.5   | about 2 s    | 5.9           | 7 of 8                        |
+| `attempt-checkpoint` | 0.5   | about 5 s    | 1.3 to 1.8    | 2 of 6                        |
+| `attempt-checkpoint` | 4     | about 1 s    | 0.6           | 3 of 3, p25–p75 0.96 to 1.04  |
+
+1. **The CPU quota with short rounds.** The quota gives 50 ms of CPU in each period of
+   100 ms, so a call ends in a whole number of periods (RFC 0035, run 3). Without the quota
+   pause, each read control is in range, also at a load of 5.9 and with no reserved CPU.
+   Rounds of 2 s at 0.5 CPU also put the control median in range (7 of 8), but each round
+   has a quota pause, and the p25–p75 of a control stays as wide as 0.88 to 1.14. Without
+   the quota it is 0.98 to 1.01 or less. So the quota also limits what a valid run can show.
+   Smoke 2 and smoke 3 of RFC 0053 changed the calls and the quota together, so a bridge run
+   must divide the two (see "Later: which level gives the gain").
+2. **Harness defects.** A single warm-up call that set the number of calls, 3 to 5 rounds, a
+   smoke that did not end, a run with no report at its timeout (RFC 0035, 0053, 0056, 0058).
+3. **Load from the benchmark.** The database container has a health check each 250 ms for
+   its whole life, from the container library. Each check takes 40 ms and starts three
+   processes in the database container, 3.4 times each second. It is the probable cause of
+   the idle 12 % of one core (RFC 0058, backlog `2-important/180-idle-database-cpu.md`). Not
+   verified yet. Parallel workers, autovacuum and the pg_cron jobs also use the quota.
+4. **Memory and disk.** A database container of a micro run was at its 1 GiB, had swapped,
+   and waited for I/O for 17 % of its life. A log of 10 million events does not fit in
+   1 GiB, so those times are disk times of the host. The write step keeps a wide spread
+   without the quota.
+5. **The order of the designs.** Solved by the balanced order (RFC 0057, run d).
+6. **Other work on the host.** The two Docker daemons of sds-01 use about 0.75 of a core
+   each, also with no benchmark container (samples of 70 s in a run and 45 s between two
+   runs, 2026-12-12). The cause is not known. The 1-minute load was 0.4 one minute later, so
+   the load does not show this work, and the load gate cannot see it. No effect is found in
+   the ratio steps: controls were in range at a load of 7.0, and out of range at 0.8. The
+   capacity runs have absolute timeouts, and they had false timeouts under load (RFC 0033,
+   on the earlier host). A second sample of 40 s in a run gave the same 0.77 and 0.76 of a
+   core. There are no peaks each minute.
+7. **CPU frequency and temperature.** On 2026-12-12 the package of sds-01 was at 67 to
+   85 °C, and its thermal throttle count rose by 252 in 30 minutes, at a load of 1 to 4.
+   All 16 CPUs had one frequency in each sample. No run recorded these values, so their
+   effect on a run is not known. The two threads of a core and moves between CPUs: no
+   evidence.
+
+So reserved CPUs alone do not make a run valid. The method changes come first.
+
+## Proposal
+
+### Levels
+
+| Level       | Who                          | What                                                                                                                                                                             |
+| ----------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. Method   | The repo. No host change.    | No quota in a step comparison. Rounds of 1 s or more. The health check stops after the start. No swap. Each round records its environment.                                       |
+| 1. Pinned   | The repo and the adapter.    | `CPUSET` gives the database whole cores. The runner has another core. Other work can still use those CPUs, and the database cannot move away from it. The record shows how much. |
+| 2. Reserved | The developer, as root once. | A systemd slice for the benchmarks, and all other work on the other CPUs. For one session, with `--runtime`. A permanent setting is a later decision.                            |
+| 3. Tuned    | The developer, each session. | Governor, turbo, transparent huge pages, kernel work queues, IRQs and deep idle states. Only when the calibration at level 2 shows a cause that they stop.                       |
+
+On sds-01: cores 0 to 3 for all other work, cores 4 to 6 for the database (one thread of
+each, the second threads stay empty), core 7 for the runner.
+
+Why level 2 uses slices:
+
+- Each container is a unit of the system slice, not of the Docker service. A CPU list on the
+  Docker service moves only the daemon. A CPU list on the system slice moves each service,
+  each container and the daemons at once.
+- The benchmark containers must then be in another slice. Docker sets the slice only when it
+  creates a container, and a swarm service cannot set it. So the runner of a benchmark is a
+  plain container, and the harness sets the slice of the database container.
+
+Rejected:
+
+| Measure                                                  | Why not                                                                                                                                                        |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A CPU list on each other container before each run       | A container that starts again loses it, and a crash leaves it. Many changes to other projects.                                                                 |
+| Kernel parameters that isolate CPUs                      | A reboot. The kernel documentation marks `isolcpus` as deprecated in favor of cpusets, and `nohz_full` needs one task on each CPU.                             |
+| A cpuset partition (`CPUSetPartition=root`, systemd 261) | It changes only the benchmark slice. But the Docker daemon reads the CPUs of the host one time, and refuses the CPU list after its restart. Not tested. Later. |
+| The second threads off for the whole host                | Level 2 keeps the second threads of the database cores empty.                                                                                                  |
+| Database files in memory                                 | They count in the 1 GiB of the container, and a write step then measures no write.                                                                             |
+| Drop the page cache, explicit huge pages, an own disk    | Root, or hardware that the host does not have, with no evidence of a gain.                                                                                     |
+| Root for the adapter                                     | A run must not change the host. The Docker group is used only for the containers of this project.                                                              |
+
+### Session of 2026-12-12: rules set before the acceptance runs
+
+**State of the host.** `bench.slice` has the CPUs 4-7,12-15. `system.slice`, `user.slice` and
+`init.scope` have 0-3,8-11. The setting is for one session (`--runtime`). The commands and
+their restore are in "Host commands".
+
+**Target state of a run.** `CPUSET=4-6 CGROUP_PARENT=bench.slice`: one thread of each of
+three cores, no CPU quota, 1 GiB, no swap, no health check after the start.
+
+**Acceptance runs.** Not evidence for a design. In this order, through the adapter:
+
+| Run | Step                                            | Expected minutes |
+| --- | ----------------------------------------------- | ---------------- |
+| 1   | `job-interval`                                  | 14               |
+| 2   | `attempt-checkpoint` (also smoke 3 of RFC 0057) | 10 to 31         |
+| 3   | `dead-letter-sort`, `SIZES=1`                   | 57               |
+
+**Rules.**
+
+1. A run counts only when its record shows a correct configuration: the CPU list in effect
+   is the list asked at the start and the end, the swap limit is 0, there is no quota pause,
+   and `system.slice` has only the CPUs 0-3,8-11. If one is wrong, correct the cause and run
+   that step one more time.
+2. The target state is accepted when each control of the three steps is in the range that
+   SOP 0006 or the RFC of the step gives. No range changes.
+3. If a control is out of range with a correct configuration, that step runs one more time
+   in the second state: `CPUSET=4-7,12-15 CPU=8 CGROUP_PARENT=bench.slice`. This is the
+   nearest state to the runs that had valid controls (a quota of 4 or 8 on 16 CPUs).
+4. The runs of the night use the target state when rule 2 is met. If not, they use the
+   second state, and the control of each run decides if it is valid.
+5. Each acceptance run gets a row below, also a run that is not valid.
+
+**What a run of the night records.** The `environment` block of its report and the host
+snapshots of its receipt. A run whose database had a new memory limit event is marked: its
+times are disk times of this host.
+
+**Not in this session.** `make bench` and `make bench-latency` have no CPU list yet. No
+capacity or latency run uses reserved CPUs.
+
+| Run | Report | State | Controls | Configuration | Result |
+| --- | ------ | ----- | -------- | ------------- | ------ |
+
+### Method changes
+
+1. **Quota.** With `CPUSET`, a step comparison has no CPU quota. `CPU=<n>` stays for a
+   question about the quota. Without `CPUSET` the default stays 0.5.
+2. **Control.** No change. The environment checks below are more validity rows.
+3. **Calibration.** One helper for new steps: the lowest of 3 warm-up calls gives the calls
+   of a round, a round takes 1 s or more, 2 warm-up rounds, 28 rounds or more, balanced
+   order. An older step moves to it before it decides something.
+4. **Start gate.** The load gate of the adapter stays at 8, as a check of headroom only. The
+   adapter refuses a run with no slice while the host has reserved CPUs, and a run with a
+   slice while it has none. The busy share of the reserved CPUs is recorded, with no limit
+   yet.
+5. **Comparisons across the change.** Ratios compare only inside one run, as now.
+   Microseconds, CPU shares and capacity rates do not cross the change. A report records
+   its environment, and `make bench-compare` refuses a reference with another environment.
+   The capacity reference of main is measured again.
+6. **Open RFCs.** RFC 0053 and RFC 0056 finish with the methods that they set before their
+   runs.
+
+### Environment record and limits (provisional)
+
+Three checks have a limit now. The other records get a limit only after the calibration
+runs, and before the first measured run. A limit that fails with no other work on the host
+is not useful: on 3 CPUs a session waits for its own parallel workers.
+
+| Record                                                        | When                                     | Limit                                                                       |
+| ------------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| CPU list of the database, asked and in effect                 | Start, end                               | The same, or the step fails.                                                |
+| Swap limit of the database                                    | Start                                    | 0, or the step fails.                                                       |
+| Quota pause of the database                                   | Start, end (each repeat in `due-drain`)  | 0 when no quota is asked, or the run fails.                                 |
+| Time that the session waited for a CPU                        | Start, end (each repeat in `due-drain`)  | Recorded.                                                                   |
+| Other work on the database cores, both threads                | Start, end                               | Recorded.                                                                   |
+| CPU, I/O and memory pressure of the database                  | Start, end (each repeat in `due-drain`)  | Recorded.                                                                   |
+| CPU frequency of the database CPUs                            | Start, end (each repeat in `due-drain`)  | Recorded.                                                                   |
+| Governor, turbo, huge pages, kernel, host, load               | Start                                    | Recorded.                                                                   |
+| Memory limit events and refaults of the database              | Start, end                               | Recorded. A run with a new limit event is marked: its times are disk times. |
+| Thermal throttle counters and package temperature of the host | Before and after the run, by the adapter | Recorded.                                                                   |
+
+The throttle rule of RFC 0053 stays the only rule for each round.
+
+### The adapter stays local
+
+- The repo gets the parts that each Linux host with Docker can use: the `CPUSET` and
+  `CGROUP_PARENT` variables of `make bench-micro` (the other two targets later), one module
+  for the database container, and one module for the environment record.
+- From the repo alone, the load generator runs on the CPUs of all other work. Only the
+  adapter gives it a reserved core.
+- The adapter keeps the host, SSH, the transfer, the gate, the receipts and the cleanup. A
+  `HOST` variable in the Makefile would bring those into a public repository, for one host.
+- The adapter runs the `make` target, and an RFC gives the `make` command and names the
+  host. That closes difference D2.
+
+## Host commands
+
+Not tested. Each line is from the Ubuntu real-time guide and the systemd manual, changed for
+sds-01. Run them only when `docker ps --filter label=eventlog.qa.run` shows no container: a
+database container of a run in progress moves to other CPUs.
+
+```sh
+# 1. Reserve (one session; a reboot removes it).
+sudo systemctl set-property --runtime bench.slice  AllowedCPUs=4-7,12-15
+sudo systemctl set-property --runtime system.slice AllowedCPUs=0-3,8-11
+sudo systemctl set-property --runtime user.slice   AllowedCPUs=0-3,8-11
+sudo systemctl set-property --runtime init.scope   AllowedCPUs=0-3,8-11
+
+# 2. Read back (no sudo).
+cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective   # 0-3,8-11
+cat /sys/fs/cgroup/user.slice/cpuset.cpus.effective     # 0-3,8-11
+cat /sys/fs/cgroup/init.scope/cpuset.cpus.effective     # 0-3,8-11
+
+# 3. Prove the slice with three short containers (no sudo).
+#    a. In the slice, no CPU list: must show the CPUs of the slice.
+docker run --rm --cgroup-parent bench.slice --entrypoint grep \
+  eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 4-7,12-15
+#    b. In the slice, with the CPU list of the database.
+docker run --rm --cgroup-parent bench.slice --cpuset-cpus 4-6 --entrypoint grep \
+  eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 4-6
+#    c. Outside the slice: must show the other CPUs.
+docker run --rm --entrypoint grep \
+  eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 0-3,8-11
+
+# 4. No user process on the reserved CPUs (kernel threads are expected).
+ps -eLo psr,comm | awk '$1>=4 && $1<=7 || $1>=12' \
+  | grep -v -E 'kworker|ksoftirqd|migration|idle_inject|cpuhp|rcu'
+```
+
+- Line 3a is necessary. A container with `--cpuset-cpus 4-6` gets 4-6 also when the slice
+  has no CPU list, because the parent of the slice is the root. Only 3a proves the slice.
+- If 3a shows `0-15`: systemd did not apply the setting to the new slice. Then run
+  `sudo systemctl set-property --runtime bench.slice AllowedCPUs=4-7,12-15` again while a
+  container is in the slice, or leave it: 3b and 3c are the two that the runs need.
+- `Cpus_allowed_list` is used because the cpuset file can be absent in a container cgroup
+  with no CPU list.
+
+Restore, only when no benchmark container runs:
+
+```sh
+sudo systemctl set-property --runtime system.slice AllowedCPUs=0-15
+sudo systemctl set-property --runtime user.slice   AllowedCPUs=0-15
+sudo systemctl set-property --runtime init.scope   AllowedCPUs=0-15
+sudo systemctl set-property --runtime bench.slice  AllowedCPUs=0-15
+cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective   # 0-15
+```
+
+- If nobody restores in the morning: the setting stays until a reboot. The other services
+  keep 8 of 16 threads. The adapter refuses a benchmark with no slice until the restore.
+- Not set tonight (M7): `no_turbo`. If the developer wants it:
+  `echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo`, restore with `echo 0`.
+  All services then run up to 22 % slower.
+
+## Later: which level gives the gain
+
+Not necessary for a valid run, because each run has its own control. One read step
+(`dead-letter-sort`, `SIZES=1`), one write step (`attempt-checkpoint`) and one CPU share step
+(`job-interval`) run at level 0, at level 1 and at level 2, two times each. The read step
+also runs once at 0.5 CPU with the calibration of today: that run divides the effect of the
+quota from the effect of the calls. Each run gets a row here, with the spread of its
+controls and its environment record. The limits above are then set, before the first
+measured run.
+
+Before that, one test measures 60 s three times: the host with no benchmark container, an
+idle database container with the health check, and one without it. It gives the CPU of the
+container and of the Docker daemons.
+
+## Questions for the developer
+
+A question with no answer in 30 minutes takes its recommendation (rule of 2026-12-11).
+
+| #   | Question                                                                                                     | Answer                                                                                                                                        |
+| --- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Reserve cores 4 to 7 of sds-01 for one session?                                                              | Yes, with `--runtime` only. The developer runs the `sudo` lines by hand (2026-12-12).                                                         |
+| M2  | One acceptance set tonight, and the ladder of all levels later?                                              | Yes (2026-12-12).                                                                                                                             |
+| M3  | Let `eidr-c`, `r55-run1` and `r55-run2` end with the method of before, and take `main-ref` out of the queue? | Yes. `main-ref` leaves the queue (2026-12-12).                                                                                                |
+| M4  | Step comparisons with no CPU quota, on `CPUSET=4-6`?                                                         | Yes (2026-12-12).                                                                                                                             |
+| M5  | Stop the health check after the start?                                                                       | Yes (2026-12-12).                                                                                                                             |
+| M6  | Keep 1 GiB where the data is larger?                                                                         | Yes. A run at its memory limit is marked: its times are disk times (2026-12-12).                                                              |
+| M7  | Turbo off for the night?                                                                                     | No. Turbo stays on. The thermal counters and the frequency are recorded (2026-12-12).                                                         |
+| M8  | The database size in capacity and latency runs: 0.5 CPU, one core (`4,12`), or two cores?                    | Later. Recommendation: `4,12`, no quota.                                                                                                      |
+| M9  | The adapter runs `make`, and RFCs give `make` commands?                                                      | Later. Recommendation: yes.                                                                                                                   |
+| M10 | Root for the adapter?                                                                                        | Later. Recommendation: no.                                                                                                                    |
+| M11 | Change ADR A09 to require an environment record?                                                             | Later. Recommendation: yes, after the limits are set.                                                                                         |
+| M12 | Make the reservation permanent?                                                                              | Later. Recommendation: decide after the ladder.                                                                                               |
+| M13 | Find what the Docker daemons do with 1.5 cores?                                                              | Later. Recommendation: yes, apart from this work.                                                                                             |
+| M14 | RFC 0057: a method 3 for `attempt-checkpoint` on reserved CPUs, with smoke 3 and then run c?                 | Yes (2026-12-12). The acceptance run of this step is smoke 3, with the gate numbers of method 2.                                              |
+| M15 | RFC 0035: `due-drain` on `CPUSET=4-6` with no quota?                                                         | Yes (2026-12-12). The limit of 750 ms stays. "0.5 CPU" moves to "Not measured".                                                               |
+| M16 | RFC 0056: a fourth run of `event-id-reads` with the new method?                                              | No answer in 30 minutes, so the recommendation applies: decide after run c, and no fourth run tonight.                                        |
+| M17 | RFC 0053: is run c necessary?                                                                                | Open. The planner of backlog 2/080 answers. If yes: `CPU=8` on the reserved CPUs, with the deviation recorded in RFC 0053.                    |
+| M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                    |
+| M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12). |
+
+## Not measured
+
+- The level 2 and level 3 commands. No command changed the host in this review.
+- The cost of the health check alone.
+- What the Docker daemons of sds-01 do with 1.5 cores when no benchmark runs.
+- Why the times on sds-01 are about 5 times the times of the earlier host (RFC 0035).
+- The CPU credits of a burstable RDS class.
+- The effect of the temperature and the frequency on a run.
+- A CPU list without the reservation (level 1 alone).
+
+## Decision
+
+Open. One session on reserved CPUs runs on 2026-12-12 with the rules above. The ladder, the
+capacity and latency targets, SOP 0018 and the ADR A09 change come after it.
