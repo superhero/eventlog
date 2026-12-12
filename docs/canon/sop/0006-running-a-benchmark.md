@@ -116,12 +116,17 @@ fails the validity checks is not evidence.
      alone for a decision, with no other load. It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history
      in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
-   - `due-drain` and `due-drain-pacer` run only when `STEP` names them: about 120 to 210
+   - `due-drain` and `due-drain-pacer` run only when `STEP` names them: about 300 to 360
      and about 90 minutes. They measure the drain of a due backlog (RFC 0035, "Drain of a
-     due backlog"). `CELLS=<D>x<k>[,...]` runs only those cells, each once, for a smoke
-     or a rerun. `due-drain` has its own validity checks: a noise control of the cell
-     1000x10 as reference and control (median ratio from 0.98 to 1.02), a drift check of
-     the same cell after the cells, and the spread of the repeats of a cell.
+     due backlog"). The whole table of `due-drain` takes about 5 to 6 hours, so run it in
+     parts with `CELLS=<D>x<k>[,...]`. Such a cell keeps the repeats and the cap of its
+     table. A cell that is not in the table runs once, with a cap of 30 minutes.
+     `BUDGET=<minutes>` stops the cells when the time is used up. Then the step runs the
+     drift check and writes the report. After each repeat, the output file has the report
+     so far, with `status: "partial"`. `due-drain` has its own validity checks: a noise
+     control of the cell 1000x10 as reference and control (median ratio from 0.98 to
+     1.02), a drift check of the same cell after the cells, and the spread of the repeats
+     of a cell.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).

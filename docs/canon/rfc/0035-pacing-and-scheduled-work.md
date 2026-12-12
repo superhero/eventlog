@@ -594,6 +594,75 @@ Validity (provisional, SOP 0006):
   Then part A and part B, each once, in a new server. A cell that is not valid runs again
   once, alone, with `CELLS=<cell>` and the suffix `b`. Never change a limit.
 
+#### Method changes (2026-12-12, before the measured run)
+
+Run A of 2026-12-11 wrote no report. The cause is the time budget: the table needs about 4.6
+to 6 hours at the speed of the smoke, and the run stopped at its timeout of 240 minutes. The
+step wrote no progress and no partial report. Run B stopped at the self-check, with
+`unordered: 3` in one group. The cause is the seed, not a result: part B seeded its due
+times up to D microseconds before a base 60 seconds in the future. A pacer step in that
+window saw only some rows as due, and correctly did not assign the older rows that were not
+due yet. The order check stays strict. The server containers are gone, so these causes agree
+with the evidence, but no test proves them.
+
+The changes:
+
+1. **Seed of part B:** for each repeat, the pacer is paused, the due times pass one hour
+   before the seed, as in part A, and then the pacer starts again. The `seed_late` record is
+   removed. The new record `pacer_wait_seconds` is the time from the commit of the seed to
+   the first pacer run.
+2. **Self-check:** on a failure, the message gives up to 10 rows in the wrong order: the
+   root, the due time, the time of the assignment, and the assignment time of the row
+   before it.
+3. **Cells:** a cell of CELLS takes its repeats and cap from the table. A cell that is not in
+   the table runs once, with a cap of 30 minutes.
+4. **Progress:** one line after each call of the step or the consumer, and one JSON line
+   after each repeat. After each repeat, the output file has the report so far, with
+   `status: "partial"`. The report has the commit from before the step.
+5. **Budget:** `BUDGET=<minutes>` stops the cells when the time is used up. The report
+   records `skipped_cells` and `stopped: "budget"`. The step retires the group, runs the
+   drift check, and writes the report.
+6. **Retire:** each repeat retires its group, also after a passed self-check. Thus no later
+   plan reads the work of an earlier group that is not due yet.
+7. **Isolation:** the seed runs `VACUUM (ANALYZE)` on `consumer_queues`, `log` and
+   `aggregates`, then `CHECKPOINT`. In part A, autovacuum is also off on each partition of
+   `aggregates`.
+8. **Records of each repeat, in both parts:** the change of `idx_scan` and `idx_tup_read` of
+   each index of `consumer_queues` that changed, and `pg_database_size`. The plans of part A
+   (the first repeat of each cell) also record their node types. The noise and drift drains
+   also record the time in the steps and in the consumers. `due_index_reads` stays.
+9. **Session:** in part A, each call of the step has a new session, as each pacer run has. So
+   the plan cache of part A starts as the plan cache of the pacer.
+
+The record of part B is now the time from the start of the first pacer run after the seed to
+the last assignment.
+
+The measured runs are split, and run in this order. Each run has a new server, with its own
+noise control and drift check. The quadratic share comes from run A1.
+
+| Run | Part | CELLS                                  |
+| --- | ---- | -------------------------------------- |
+| A1  | A    | `1000x1,1000x10,1000x100`              |
+| A2  | A    | `10000x1,10000x10,10000x100,10000x200` |
+| B1  | B    | `1000x1,10000x10,10000x100,10000x1`    |
+| B2  | B    | `100000x10,100000x100`                 |
+| A3  | A    | `100000x100`                           |
+| A4  | A    | `100000x200`                           |
+| A5  | A    | `100000x10`                            |
+| A6  | A    | `100000x1`                             |
+| A7  | A    | `1000000x1,1000000x100`                |
+
+Open points from the smoke:
+
+- The time for each event rose 27 % over 10 groups.
+- The Plan row fails for the generic plan, which reads the work of every group that is not
+  assigned (99 ms, 110,000 rows removed in the smoke). This plan is the EXPLAIN of the
+  PREPARE of the harness, with the mode forced. The timed steps did not use it, so the
+  table shows no effect. The result says so. The steps do not force `plan_cache_mode`.
+- At k = 1, the reads of each step are equal to D.
+
+The Validity table and the limit of 750 ms stay as they are.
+
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
 The audit asks if the pace row is cheaper than a count of the assigned events over a queue

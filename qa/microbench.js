@@ -16,7 +16,7 @@ import { dueCells, dueDrain } from './due-drain.js';
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -51,6 +51,15 @@ const sizes = value =>
 const SIZES = sizes(option('--sizes'));
 // The cells of the due-drain steps (make bench-micro CELLS=...), or null for their default cells.
 const CELLS = dueCells(option('--cells'));
+// The time budget of the due-drain steps in minutes (make bench-micro BUDGET=...), or null for
+// no budget. When the budget is used up, the steps stop their cells and write their report.
+const budgetMinutes = value =>
+{
+  if (value === null) return null;
+  if (!/^\d+$/.test(value.trim()) || Number(value) < 1) throw new Error(`--budget: "${value}" is not a positive integer of minutes`);
+  return Number(value);
+};
+const BUDGET = budgetMinutes(option('--budget'));
 // The steps, in the order they run. `--step` (make bench-micro STEP=...) runs only the named
 // ones, so one comparison takes minutes, not the whole run. The pace window runs after the
 // older steps, so a full run gives them the same database as before it was added. The
@@ -3734,6 +3743,8 @@ ${measure}$micro$;`);
   }
   const loadStart = loadavg();
   const started = new Date().toISOString();
+  // The commit before the steps, so a partial report has it too.
+  const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
   const rounds = selected.has('validation') ? (await client.query("SELECT\n  qa_micro_measure () AS rounds;")).rows[0].rounds : {};
   // The designs rotate, so no design always runs first. The first rounds are dropped, as above.
   for (let round = 0; round < (selected.has('closed-check') ? 5 + ROUNDS : 0); round++)
@@ -5545,7 +5556,14 @@ WHERE
   }
   // The drain of a due backlog (RFC 0035): only when STEP names it.
   const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary }) : {};
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary, budget: BUDGET,
+      // The report so far, after each repeat, so a run that stops early still leaves its data.
+      checkpoint: partial =>
+      {
+        mkdirSync(dirname(output), { recursive: true });
+        writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, commit, steps: requested,
+          host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart, ...partial }, null, 2) + '\n');
+      } }) : {};
   // The sequential event ID (RFC 0056), step 1: the ID alone in 1 and 8 sessions, then the
   // append into the copies, alone and in a batch.
   const eventId = {};
@@ -5693,8 +5711,7 @@ FROM
     rounds.registration_subscription = measured.rounds.subscription;
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
-  const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
-    commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
+  const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
