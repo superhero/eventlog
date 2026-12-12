@@ -165,8 +165,17 @@ times are disk times of this host.
 **Not in this session.** `make bench` and `make bench-latency` have no CPU list yet. No
 capacity or latency run uses reserved CPUs.
 
-| Run | Report | State | Controls | Configuration | Result |
-| --- | ------ | ----- | -------- | ------------- | ------ |
+| Run | Report                                                       | State  | Controls                                                              | Configuration                 | Result |
+| --- | ------------------------------------------------------------ | ------ | --------------------------------------------------------------------- | ----------------------------- | ------ |
+| 1   | `micro/isolation-accept-job-interval.json`, `14acc38`        | target | control share -0.001 % of one core (p25–p75 -0.013 % to 0.005 %)      | correct                       | valid  |
+| 2   | `micro/attempt-checkpoint-2026-12-12-smoke3.json`, `14acc38` | target | part a 0.998 (p25–p75 0.981–1.014), part b 1.007, `none` round 1.30 s | correct; memory limit reached | valid  |
+| 3   | `micro/isolation-accept-dead-letter-sort.json`, `14acc38`    | target | 8 of 8, each 0.999 to 1.006; no throttled round                       | correct; memory limit reached | valid  |
+
+**Result (2026-12-12).** Each control is in range, so the target state is accepted (rule 2).
+In each receipt, `system.slice` has the CPUs 0-3,8-11 before and after the run, the CPU list
+in effect is 4-6 at the start and the end, the swap limit is 0, and there is no quota pause.
+The database of runs 2 and 3 reached its memory limit of 1 GiB, so their times are disk times
+of this host.
 
 ### Method changes
 
