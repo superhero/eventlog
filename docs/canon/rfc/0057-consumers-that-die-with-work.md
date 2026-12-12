@@ -489,6 +489,61 @@ Rules, set before the run (2026-12-11):
   wrapper, the read of the record for an attempt above 1, and contention on the aggregate
   lock (RFC 0031). No capacity run until E2 is built (ADR A09).
 
+#### Runs a and b (2026-12-11)
+
+Both on sds-01 at 0.5 CPU, `operations` 600, `max_connections` 100. The step block, `sql/`,
+`lineage/`, `src/` and the `Dockerfile` are the same from `5b78905` to `cacab1e`.
+
+| Run | Report, commit                                         | Start load (1 / 5 min) | `none` round | Part a: control (p25–p75) | Part b: control | Valid       |
+| --- | ------------------------------------------------------ | ---------------------- | ------------ | ------------------------- | --------------- | ----------- |
+| a   | `micro/attempt-checkpoint-2026-12-11a.json`, `ca7d393` | 1.63 / 3.59            | 5.10 s       | 1.0225 (0.976–1.063)      | 0.983           | part b only |
+| b   | `micro/attempt-checkpoint-2026-12-11b.json`, `cacab1e` | 2.70 / 3.87            | 5.12 s       | 0.976 (0.948–1.021)       | 0.986           | part b only |
+
+- **Part a is not valid in both runs.** These ratios are not evidence: `append` 1.128
+  (1.060–1.204) and 1.089 (1.059–1.159); `project` 1.127 (1.070–1.188) and 1.092
+  (1.050–1.160). The median of each shape is above the p75 of the control in both runs. A
+  shape passes the upper limit only above a ratio of about 1.33.
+- **Confirmation:** `none` 2695 µs and 2887 µs; control 1.037 and 0.912.
+- **Timer rule:** the report has no raw checkpoint time. It is the timer ratio times the
+  confirmation median of the shape. Against the item difference: run a, `append` 754 against
+  983 µs (23 % apart, not within 20 %), `project` 1046 against 981 µs (6 %); run b,
+  `append` 785 against 823 µs (5 %), `project` 1043 against 950 µs (9 %).
+- **Part b is valid in both runs:** with the trigger over without it 0.997 (a) and 0.995 (b),
+  p25–p75 about 0.94 to 1.04. No trigger cost is found.
+- **Facts:** 27,000 events and rows for each stand-in, one more log row for each item (3 to
+  4), 382 bytes for a checkpoint row and 348 for a confirmation.
+- **Spread:** the controls fall on both sides (1.0225 and 0.976). There is no effect of the
+  position in the round or of the design before. About 8 to 10 % of the rounds are more than
+  15 % slower than the median. Probable causes, not measured: the quota of 0.5 CPU, and
+  autovacuum and the pg_cron jobs, which the step does not stop.
+- **Deviation:** the start gate was the sds-01 gate of 2026-12-11 (1-minute load below 8),
+  not the adapter default of 1.0. Run b started 9 s after another benchmark ended.
+
+#### Method 2 and run c (set 2026-12-12, before the smoke)
+
+- **Change:** `CPU=4`, all other things the same. Source: the dead-letter step (RFC 0053) had
+  controls of 0.997 to 1.002 at `CPU=4`, and a wide spread at 0.5 CPU. That step only reads,
+  so the effect on this step is not proven. Times at `CPU=4` have no quota pauses; the ratios
+  are the result. The developer did not approve `CPU=4` for this step. It applies by the
+  developer's rule of 2026-12-11 (no answer in 30 minutes: the recommendation), and the
+  developer can change it.
+- **Start gate:** the 1-minute and 5-minute load of sds-01 below 1.0, and no other benchmark
+  on sds-01.
+- **Smoke, proof and not evidence:**
+  `node .agents/qa/swarm.js micro attempt-checkpoint attempt-checkpoint-2026-12-12-smoke2 --cpu 4`.
+  Run c starts only when: no error and the counts are correct; `operations` stays 600 by the
+  size rule (a `none` round of 1.0 s or more), else the next multiple of 300 is set here
+  first; the control median of part a and of part b is from 0.98 to 1.02; and the control
+  p25–p75 of part a is inside 0.97 to 1.03. If the gate fails, the method gets no more changes,
+  run c does not start, and the developer decides.
+- **Run c:**
+  `node .agents/qa/swarm.js micro attempt-checkpoint attempt-checkpoint-2026-12-12c --cpu 4`.
+  It is the last run. The band and the other rules do not change.
+- **If run c is not valid:** the benchmark decides nothing in part a. The developer can
+  answer question 5 on part b, the facts and the costs that were not measured.
+- **Not measured, more:** at `CPU=4`, the background work of a checkpoint row (WAL,
+  autovacuum) runs on other cores.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
