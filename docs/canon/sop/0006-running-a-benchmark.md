@@ -105,9 +105,9 @@ fails the validity checks is not evidence.
      `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
      about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
      15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
-     `dead-letter-sort` about 90, `event-id` about 53 and `event-id-reads` about 200
-     (estimate). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default
-     `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
+     `dead-letter-sort` about 180 (about 120 with `SIZES=10`), `event-id` about 53 and
+     `event-id-reads` about 200 (estimate). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop`
+     (default `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
      in millions of events (default `1,10`), each an integer from 1 to 10. For
      `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets
@@ -170,7 +170,8 @@ fails the validity checks is not evidence.
      cell that switches between two costs needs these, not more repetitions (RFC 0036,
      OL3). `WRITERS` and `REPETITIONS` replace the counts of the profile.
    - Record an error margin with each comparison. Plans, buffers and rows removed repeat
-     exactly, so their margin is 0. For times and CPU, use the spread of the repetitions
+     exactly on one seed, so their margin is 0. They do not repeat between two seeds that
+     were each analyzed. For times and CPU, use the spread of the repetitions
      in the run, and the known spread between runs on this machine: about 10 % for CPU per
      event in the capacity run, and the p25–p75 of the microbenchmark ratios.
    - A difference inside the margin means that both designs are equally fit, or equally

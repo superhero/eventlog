@@ -54,7 +54,7 @@
 | [0050](0050-overview-slides.md)                    | Overview slides                                   | 2026-12-03 to 2026-12-04       | Open, first version built                                                 |
 | [0051](0051-admin-portal.md)                       | Admin portal                                      | 2026-12-04                     | Open, no step approved                                                    |
 | [0052](0052-batch-writes.md)                       | Batch writes                                      | 2026-12-04                     | Accepted, built                                                           |
-| [0053](0053-sortable-dead-letter-list.md)          | Sortable dead letter list                         | 2026-12-07                     | Option A built, benchmark open                                            |
+| [0053](0053-sortable-dead-letter-list.md)          | Sortable dead letter list                         | 2026-12-07                     | Option A built, benchmark done                                            |
 | [0054](0054-admin-portal-design.md)                | Admin portal design                               | 2026-12-04 to 2026-12-07       | Accepted, base of the portal                                              |
 | [0055](0055-roots-projection.md)                   | Roots projection                                  | 2026-12-12                     | Variant E chosen and built; step 4 done                                   |
 | [0056](0056-sequential-event-id.md)                | Sequential event ID                               | 2026-12-07                     | Open, steps 1 and 2 done                                                  |

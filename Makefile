@@ -594,7 +594,7 @@ PERFORMANCE
       about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
       about 2, watcher-loop about 105, watcher-setting about 9, setting-read
       about 22, setting-cache about 15, job-interval about 14, setting-retry
-      about 6, attempt-checkpoint about 31, dead-letter-sort about 90,
+      about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
       due-drain about 300 to 360, due-drain-pacer about 90,
       event-id about 53, and event-id-reads about 200 (estimate).
       MAX_CONNECTIONS sets the server setting, because the closed-connection

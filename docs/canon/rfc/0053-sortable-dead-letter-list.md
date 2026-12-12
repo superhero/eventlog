@@ -1,7 +1,7 @@
 # RFC 0053: Sortable dead letter list
 
 2026-12-07 · Developer and Claude Code · Outcome: option A built for the admin portal
-(RFC 0051), benchmark plan set (2026-12-11), not run
+(RFC 0051), benchmark done (2026-12-12), open items 1, 3 and 4 wait for the developer
 
 ## Problem
 
@@ -51,12 +51,13 @@ letters than one page.
 
 ## Open items
 
-1. **Handled dead letters.** The handled list only grows. An in-memory sort of that list
-   can be slow. The read now allows each column for the handled list. Options: allow only
-   the default column for the handled list, or require the consumer group filter for the
-   other columns. The developer decides after item 2.
-2. **Benchmark.** Measure the in-memory sort with many open and many handled dead letters
-   (ADR A09). Not done yet.
+1. **Handled dead letters.** Measured (see "Results of runs a and b"). Proposal: option A. The
+   developer decides.
+2. **Benchmark.** Done (2026-12-12).
+3. **Parallel workers on the default column.** At 10 million events, the default read starts
+   workers and takes 29 ms; without them it takes 1.8 ms. The developer decides (proposal 2).
+4. **Other columns on the open list.** `root` and `event` are above the upper limit when many
+   dead letters are open. The developer decides (proposal 3).
 
 ## Benchmark plan (set 2026-12-11, before the run)
 
@@ -246,3 +247,179 @@ recommendations apply. The developer can change them before run a.
 
 The reports go to `.agents/benchmarks/micro/`. With local Docker, the same runs are
 `make bench-micro STEP=dead-letter-sort [SIZES=...] OUTPUT=.agents/benchmarks/micro/<name>.json`.
+
+## Results of runs a and b (2026-12-12)
+
+Run a (`micro/rfc0053-dead-letter-sort-a.json`, sizes 1 and 10) and run b
+(`micro/rfc0053-dead-letter-sort-b.json`, size 10) ran on sds-01 at commit `1206700`, with the
+method of smoke 4. The database had `CPU=8` and 1 GiB, not the 0.5 CPU of the seed section
+(see "Decisions applied"). Run a took 178 minutes, and run b took 116 minutes.
+
+### Validity of runs a and b
+
+- All 24 cells are valid: each control is from 0.991 to 1.003.
+- No round of a design has throttled time.
+- Each design returned the rows of the plain query. The seed has the planned numbers of open
+  and handled dead letters at each size.
+- The host load (1 minute) at the start and the end was 5.9 and 2.9 in run a, and 2.5 and 3.1
+  in run b.
+- At size 10, each of the 96 designs (8 cells × 12) is on the same side of the upper limit in
+  both runs, and no design has the limit inside its p25 to p75. So run c is not necessary.
+
+### Upper limit
+
+| Size | Run | Longest accepted read | Upper limit |
+| ---- | --- | --------------------- | ----------- |
+| 1    | a   | 1.715 ms              | 3.43 ms     |
+| 10   | a   | 28.9 ms               | 57.8 ms     |
+| 10   | b   | 28.9 ms               | 57.9 ms     |
+
+- At size 10, the accepted reads start parallel workers. `Gather Merge` gives its first row
+  after about 25 ms, and the index scan below it takes about 1 ms.
+- The same read without workers (`dead_lettered_serial`) takes 1.82 to 1.88 ms.
+- So the limit of size 10 includes the start of the workers. The limit was set before the
+  runs, and it does not change.
+
+### Handled list at size 10
+
+Median time in ms, run a / run b. A value in bold is above the upper limit of its run.
+
+| Design                  | No filter       | Large group     | Small group | Large aggregate |
+| ----------------------- | --------------- | --------------- | ----------- | --------------- |
+| Matching rows           | 100,000         | 49,827          | 5,573       | 39,995          |
+| `dead_lettered`         | **2171 / 2330** | 28.7 / 28.6     | 1.83 / 1.84 | **1464 / 2207** |
+| `dead_lettered_desc`    | **2302 / 2457** | 29.3 / 29.1     | 1.89 / 1.87 | **1506 / 2314** |
+| `aggregate`             | **2179 / 2310** | **88.0 / 1175** | 27.6 / 27.5 | **1407 / 2150** |
+| `root`                  | **3170 / 3827** | **2141 / 1922** | 31.6 / 32.1 | **2524 / 2480** |
+| `event`                 | **3194 / 3822** | **2142 / 1924** | 32.3 / 32.6 | **2513 / 2482** |
+| `consumer_group`        | 11.3 / 11.4     | 11.7 / 11.8     | 27.6 / 27.4 | 43.7 / 43.3     |
+| `dead_lettered_serial`  | **4224 / 3963** | 1.84 / 1.83     | 1.83 / 1.82 | **5459 / 5523** |
+| `aggregate_serial`      | **4155 / 3968** | **5518 / 2192** | 30.7 / 31.2 | **1321 / 2162** |
+| `root_serial`           | **4144 / 3964** | **5512 / 2191** | 30.7 / 31.3 | **5444 / 5507** |
+| `event_serial`          | **4068 / 3974** | **5529 / 2199** | 30.3 / 30.8 | **5438 / 5499** |
+| `consumer_group_serial` | 11.2 / 11.5     | 11.7 / 11.7     | 29.6 / 30.7 | 23.2 / 23.7     |
+
+### Fit of the options of open item 1
+
+| Option                         | Verdict, runs a and b | Slowest read that it permits (run a / run b)           |
+| ------------------------------ | --------------------- | ------------------------------------------------------ |
+| Now: each column, each filter  | Not fit               | `event` / `root`, no filter: 3194 / 3827 ms            |
+| Group filter for other columns | Not fit               | Default column descending, no filter: 2302 / 2457 ms   |
+| Default column only            | Not fit               | Default column descending, no filter: 2302 / 2457 ms   |
+| A: group filter always         | Fit                   | Default column descending, large group: 29.3 / 29.1 ms |
+| B: no parallel workers         | Not fit               | A `_serial` design: 5529 / 5523 ms                     |
+
+- Option A permits only the reads that give the limit, and their descending form. The runs
+  cannot make it not fit. The evidence is that each other option permits a read of 2.3 s or
+  more.
+- The default column with no group filter sorts all 100,000 handled rows, as the plan
+  expected. So "default column only" and "group filter for other columns" are not fit.
+- Option B is not fit. Where a read must sort, the routine without workers is slower in most
+  cells.
+- The times are for `CPU=8`. A read that is too slow at 8 CPUs is also too slow at 0.5 CPU. A
+  read that is fit at 8 CPUs is not proven fit at 0.5 CPU: with workers, the read of option A
+  uses 3 processes and gets quota pauses (smoke 2).
+
+### Open list at size 10
+
+Median time in ms, run a / run b. A value in bold is above the upper limit of its run.
+
+| Design                  | No filter       | Large group     | Small group     | Large aggregate |
+| ----------------------- | --------------- | --------------- | --------------- | --------------- |
+| Matching rows           | 50,000          | 24,913          | 2,789           | 19,973          |
+| `dead_lettered`         | 28.7 / 28.6     | 28.8 / 28.6     | 28.9 / 28.9     | 28.8 / 28.8     |
+| `dead_lettered_desc`    | 29.0 / 28.4     | 29.2 / 28.8     | 28.8 / 29.1     | 28.8 / 28.8     |
+| `aggregate`             | 45.5 / 46.2     | 45.0 / 45.1     | 2.23 / 2.21     | 43.1 / 43.0     |
+| `root`                  | **1972 / 2212** | **1171 / 1071** | 26.5 / 26.4     | **91.4 / 92.5** |
+| `event`                 | **1970 / 2215** | **1166 / 1067** | 26.5 / 26.4     | **91.0 / 92.4** |
+| `consumer_group`        | 18.9 / 19.3     | 19.6 / 19.7     | 27.4 / 27.4     | **88.5 / 280**  |
+| `dead_lettered_serial`  | 1.82 / 1.82     | 1.88 / 1.85     | 1.86 / 1.85     | 1.87 / 1.85     |
+| `aggregate_serial`      | **3792 / 227**  | **94.6 / 79.6** | 2.19 / 2.19     | **110 / 108**   |
+| `root_serial`           | **5039 / 5477** | **4672 / 2314** | 10.2 / 7.11     | **204 / 202**   |
+| `event_serial`          | **5208 / 5498** | **4680 / 2260** | 10.0 / 6.87     | **202 / 202**   |
+| `consumer_group_serial` | 18.8 / 19.2     | 19.6 / 19.8     | **1359 / 1144** | **88.4 / 271**  |
+
+- The default column takes about 29 ms with workers in each cell, and 1.8 to 1.9 ms without.
+- `root` and `event` are above the limit in each cell but the small group. The options table
+  has no row for the open list.
+
+### Size 1 (run a)
+
+Median time in ms. A value in bold is above the upper limit of 3.43 ms.
+
+Open list:
+
+| Design                 | No filter | Large group | Small group | Large aggregate |
+| ---------------------- | --------- | ----------- | ----------- | --------------- |
+| Matching rows          | 5,000     | 2,446       | 284         | 1,999           |
+| `dead_lettered`        | 1.65      | 1.71        | 0.63        | 1.72            |
+| `dead_lettered_desc`   | 1.69      | 1.76        | 0.66        | 1.75            |
+| `aggregate`            | **3.63**  | 1.97        | 0.80        | **27.1**        |
+| `root`                 | **41.0**  | **26.3**    | 0.80        | **26.1**        |
+| `event`                | **40.6**  | **26.2**    | 0.74        | **26.3**        |
+| `consumer_group`       | **18.6**  | **19.3**    | 0.67        | 2.00            |
+| `dead_lettered_serial` | 1.64      | 1.69        | 0.61        | 1.70            |
+
+Handled list:
+
+| Design                 | No filter | Large group | Small group | Large aggregate |
+| ---------------------- | --------- | ----------- | ----------- | --------------- |
+| Matching rows          | 10,000    | 4,895       | 567         | 3,976           |
+| `dead_lettered`        | **27.5**  | 1.68        | 1.02        | **27.6**        |
+| `dead_lettered_desc`   | **27.5**  | 1.72        | 1.04        | **27.7**        |
+| `aggregate`            | **27.4**  | **27.2**    | 1.38        | **27.5**        |
+| `root`                 | **46.9**  | **26.3**    | 1.39        | **35.9**        |
+| `event`                | **45.8**  | **26.3**    | 1.27        | **36.5**        |
+| `consumer_group`       | **28.8**  | **27.1**    | 1.12        | **28.9**        |
+| `dead_lettered_serial` | **64.0**  | 1.67        | 1.00        | **40.1**        |
+
+- Each read that starts workers takes 26 ms or more. A sort of a few hundred rows without
+  workers takes 0.7 to 1.4 ms.
+- The other `_serial` designs are in the report.
+
+### Plans at size 10
+
+- **Default column, open list, and handled list with a group:** the list index gives the
+  order, with no sort. The planner starts 2 workers (1 in the small group of the open list,
+  none in the small group of the handled list).
+- **Default column, handled list, no group filter:** no index gives the order. The read gets
+  all 100,000 handled rows with a bitmap that does not fit in `work_mem` (4 MB), so it tests
+  4.2 million rows again. It reads about 106,000 blocks, and sorts on disk (about 10 MB).
+- **`root` and `event`:** each matching row is joined to the log before the limit. The plan is
+  a hash join with a scan of the whole log (207,934 blocks), or one lookup in the log for each
+  row (up to 600,000 blocks). Without workers, the hash join writes 250 to 380 MB of temporary
+  files.
+- **`consumer_group`:** the read follows the primary key and removes the rows that are not
+  dead letters: 115,751 to 514,502 rows for 1,001 dead letters. Its time depends on where the
+  dead letters are in the key. The seed spreads them evenly.
+
+### Differences between runs a and b at size 10
+
+- **Different plan:** 9 of the 96 designs have a different join plan in run b. All 9 join each
+  matching row to the log, and all 9 are above the limit in both runs. Each run seeds and
+  analyzes its own database, and the statistics come from a random sample.
+- **Same plan, different time:** 10 more designs differ by more than 25 %, from 0.06 to 13
+  times, with the same plan and the same blocks. Examples: `aggregate_serial` on the open list
+  with no filter (3792 and 227 ms), and `aggregate` on the handled list with the large group
+  (88.0 and 1175 ms).
+- **Cause:** most of these designs read 20,000 blocks or more in each call. The log has
+  1.6 GB, and the database has 1 GiB, so the time depends on the blocks that are in memory. A
+  round of such a design is the median of 3 calls, and slow and fast calls occur in one round.
+- **Effect:** for these designs, the verdict and the blocks are evidence. The time is not a
+  steady value.
+
+### Proposal for the developer
+
+1. **Open item 1: option A.** The handled list always needs the group filter, and sorts by the
+   dead-lettered time only, in both directions. It is the only fit option in both runs.
+2. **New, outside the options table: no parallel workers for the default column.** At size
+   10, the default column takes 1.82 to 1.88 ms without workers and 28.6 to 28.9 ms with them
+   (ratio 0.064, in 5 cells and both runs). At size 1 the two are equal (0.97 to 0.99). Set it
+   only in the branch of the default column: for the other columns, the routine without
+   workers is slower in most cells. Only the ascending order was measured.
+3. **New open item: the other columns on the open list.** `root` and `event` are above the
+   limit with 2,446 open dead letters or more in the result, at both sizes. The developer
+   decides if the open list keeps these columns, or if it gets a rule as the handled list.
+
+With proposals 1 and 2, each read that the handled list permits takes about 1.8 ms at size 10,
+with one process.
