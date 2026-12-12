@@ -171,7 +171,7 @@ bench-compare: node_modules/.package-lock.json
 	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all)
 
 bench-micro: qa-build
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT))
 
 bench-latency: qa-build
 	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE))
@@ -481,7 +481,7 @@ PERFORMANCE
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -606,6 +606,10 @@ PERFORMANCE
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).
+      CPUSET gives the database those CPUs (for example 4-6) and no CPU
+      quota, unless CPU is also set. CGROUP_PARENT puts the database
+      container in that systemd slice (for example bench.slice). The run
+      fails when the CPU list in effect is different (RFC 0061).
       CELLS gives the cells of the due-drain steps as <D>x<k> (D due rows from 1 to
       1,000,000, k consumers from 1 to 200). A cell of the table of RFC 0035
       keeps its repeats and cap. Another cell runs once, with a cap of 30

@@ -197,7 +197,7 @@ const nodeTypes = plan =>
 const at = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))] : null;
 const spread = values => values.length ? (Math.max(...values) - Math.min(...values)) / at(values, 0.5) : null;
 
-export async function dueDrain({ client, container, partA, partB, cells, planSummary, checkpoint, budget })
+export async function dueDrain({ client, container, partA, partB, cells, planSummary, checkpoint, budget, environment })
 {
   // The budget (make bench-micro BUDGET=...) counts from the start of the due-drain steps. It
   // stops only the cells, not the noise control and not the drift check.
@@ -209,7 +209,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
   // The end of a repeat: one JSON line on the console, then the report so far in the output file.
   const saved = (part, cell, record) =>
   {
-    console.log(JSON.stringify({ part, cell, ...Object.fromEntries(Object.entries(record).filter(([key]) => !['samples', 'plans'].includes(key))) }));
+    console.log(JSON.stringify({ part, cell, ...Object.fromEntries(Object.entries(record).filter(([key]) => !['samples', 'plans', 'environment_start', 'environment_end'].includes(key))) }));
     if (checkpoint) checkpoint(snapshot());
   };
   await client.query("SET statement_timeout = 0;");
@@ -318,7 +318,8 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
   {
     const base = (await client.query("SELECT\n  pg_catalog.clock_timestamp() - INTERVAL '1 hour' AS base;")).rows[0].base;
     const { group } = await seed(prefix, cell.size, cell.consumers, base);
-    const result = { group, load_start: loadavg()[0] };
+    // The environment of the repeat (RFC 0061), with the load.
+    const result = { group, load_start: loadavg()[0], ...environment && { environment_start: await environment() } };
     if (withPlans) result.plans = await plans(group, new Date().toISOString());
     const indexesBefore = await indexStats();
     const steps = [], assigned = [];
@@ -374,7 +375,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
       consumer_seconds: consumerUs / 1e6, steps: steps.length, longest_step_ms: steps.length ? Math.max(...steps) / 1000 : null,
       p95_step_ms: steps.length ? at(steps, 0.95) / 1000 : null, median_step_ms: steps.length ? at(steps, 0.5) / 1000 : null, due_index_reads: reads,
       reads_over_model: reads / (cell.size * cell.size / (2 * cell.consumers)), index_changes: indexes, database_size: await databaseSize(), samples,
-      load_end: loadavg()[0], ...cut && { stopped_by_budget: true } };
+      load_end: loadavg()[0], ...environment && { environment_end: await environment() }, ...cut && { stopped_by_budget: true } };
   };
   if (partA)
   {
@@ -458,7 +459,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     autovacuumOff = false;
     await aggregatesAutovacuum('RESET (autovacuum_enabled)');
   }
-  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize });
+  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment });
   await client.query("RESET statement_timeout;");
   return snapshot();
 }
@@ -511,7 +512,7 @@ async function firstRun(client, committed)
 }
 
 // Part B: the real pacer job drains each backlog, while a second session consumes.
-async function pacerDrain({ client, container, cells, seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize })
+async function pacerDrain({ client, container, cells, seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment })
 {
   const time = value => new Date(value).getTime();
   const consumer = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
@@ -548,6 +549,7 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, fact
         reloaded = (await resumePacer(client)).reloaded || reloaded;
         const from = await firstRun(client, committed);
         const loadStart = loadavg()[0];
+        const environmentStart = environment ? await environment() : null;
         let consumed = 0;
         const until = time(from) + (cell.cap ?? 60) * 60000;
         while (consumed < cell.size && Date.now() < until)
@@ -576,7 +578,8 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, fact
           first_to_last_seconds: times.first ? (time(times.last) - time(times.first)) / 1000 : null,
           events_per_second: drained ? cell.size / ((lastAssigned - time(from)) / 1000) : null, pacer_runs: runs.runs, pacer_minutes: runs.minutes,
           pacer_minutes_missed: Math.max(0, wholeMinutes - runs.minutes), due_index_reads: indexes.consumer_queues_due?.idx_tup_read ?? 0, index_changes: indexes,
-          database_size: await databaseSize(), load_start: loadStart, load_end: loadavg()[0] });
+          database_size: await databaseSize(), load_start: loadStart, load_end: loadavg()[0],
+          ...environment && { environment_start: environmentStart, environment_end: await environment() } });
         saved('due-drain-pacer', name, repeats.at(-1));
         if (!drained) break;
       }

@@ -1,4 +1,3 @@
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -12,26 +11,33 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
+import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { atMemoryLimit, cpuList, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
   ?? `.agents/benchmarks/micro/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const ROUNDS = 40;
+// The CPU list and the systemd slice of the database container (make bench-micro CPUSET=...
+// CGROUP_PARENT=...), or null (RFC 0061).
+const CPUSET = cpuList(option('--cpuset'));
+const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
 // The CPU quota of the database container (make bench-micro CPU=...). The default is the
 // project limit. A larger quota removes the quota pauses from short rounds (RFC 0035, B1).
+// With a CPU list and no CPU, there is no quota (null).
 const cpuQuota = value =>
 {
-  if (value === null) return databaseLimits.cpu;
+  if (value === null) return CPUSET === null ? databaseLimits.cpu : null;
   if (!/^\d+(\.\d+)?$/.test(value.trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
   return Number(value);
 };
 const CPU = cpuQuota(option('--cpu'));
-const limits = { ...databaseLimits, cpu: CPU };
+const limits = { ...databaseLimits, cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
 // crash delay.
@@ -665,13 +671,12 @@ async function registrationStep()
   };
   try
   {
-    server = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-      .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
+    server = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'registration_base', username: 'micro_admin', password: 'qa-only' })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
-      .withDatabase('registration_base').withUsername('micro_admin').withPassword('qa-only')
       .withStartupTimeout(120000)
       .withCommand(['postgres', ...maxConnections ? ['-c', `max_connections=${maxConnections}`] : []])
       .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
+    await verifyDatabaseContainer(server.getId(), limits);
     await connectAdmin();
     await cronDatabase('registration_base');
     for (const [directory, target] of [['build/init', 'init'], ['migrations', 'migrations']])
@@ -3647,15 +3652,14 @@ FROM
 let container, client;
 try
 {
-  container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: CPU })
+  container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'micro', username: 'micro_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
-    .withDatabase('micro').withUsername('micro_admin').withPassword('qa-only')
     .withStartupTimeout(120000)
     // pg_cron runs only in the database that it is set to (ADR A12). The idle index builder
     // runs in it, as in a real database.
     .withCommand(['postgres', '-c', 'cron.database_name=micro', ...maxConnections ? ['-c', `max_connections=${maxConnections}`] : []])
     .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
+  const containerRecord = await verifyDatabaseContainer(container.getId(), limits);
   for (const [directory, target] of [['build/init', 'init'], ['migrations', 'migrations']])
   {
     for (const file of sqlFiles(directory))
@@ -3669,6 +3673,12 @@ try
   client.on('error', () =>
   {});
   await client.connect();
+  // The environment at the start (RFC 0061). A run whose configuration differs from the limits
+  // stops before a step runs.
+  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(client) });
+  const environmentStart = await environment();
+  const startProblems = environmentProblems(limits, environmentStart, environmentStart);
+  if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Design a of the closed-connection check reads the activity directly, as the owner did before
   // RFC 0049. Only this benchmark gives the owner the statistics role again, so that design a
   // sees the stand-in connections.
@@ -5556,13 +5566,14 @@ WHERE
   }
   // The drain of a due backlog (RFC 0035): only when STEP names it.
   const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary, budget: BUDGET,
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary, budget: BUDGET, environment,
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, commit, steps: requested,
-          host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart, ...partial }, null, 2) + '\n');
+          host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart,
+          environment: { settings: hostSettings(), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
       } }) : {};
   // The sequential event ID (RFC 0056), step 1: the ID alone in 1 and 8 sessions, then the
   // append into the copies, alone and in a batch.
@@ -5711,10 +5722,13 @@ FROM
     rounds.registration_subscription = measured.rounds.subscription;
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
+  const environmentEnd = await environment();
+  const problems = environmentProblems(limits, environmentStart, environmentEnd);
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
+    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd) },
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
     ...selected.has('group-indexes') && { group_indexes_normal: summaries(rounds.group_indexes_normal), group_indexes_dead_letter: summaries(rounds.group_indexes_dead_letter) },
@@ -5724,9 +5738,12 @@ FROM
     ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-  const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
+  const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
   console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
   console.log(`Report: ${output}`);
+  // The report stays, so the reader sees the cause of a problem.
+  for (const problem of problems) console.error(`ENVIRONMENT PROBLEM: ${problem}`);
+  if (problems.length) process.exitCode = 1;
 }
 catch (error)
 {

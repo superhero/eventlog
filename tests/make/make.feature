@@ -58,6 +58,8 @@ Feature: The plan of each make target
       | bench-micro       | CPU=2                                   | --cpu 2                                      |
       | bench-micro       | CELLS=1000x1,10000x10                   | --cells 1000x1,10000x10                      |
       | bench-micro       | BUDGET=60                               | --budget 60                                  |
+      | bench-micro       | CPUSET=4-6                              | --cpuset 4-6                                 |
+      | bench-micro       | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench-latency     | OUTPUT=out.json                         | npm run qa:latency -- --output out.json      |
       | bench-latency     | BASELINE=base.json                      | --baseline base.json                         |
       | chaos             | EVENTS=400                              | CHAOS_EVENTS=400 npm run test:chaos          |
@@ -101,6 +103,8 @@ Feature: The plan of each make target
       | bench-micro   |                                | --cpu              |
       | bench-micro   |                                | --cells            |
       | bench-micro   |                                | --budget           |
+      | bench-micro   |                                | --cpuset           |
+      | bench-micro   |                                | --cgroup-parent    |
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
       | chaos         |                                | CHAOS_EVENTS       |

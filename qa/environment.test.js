@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { atMemoryLimit, containerProblems, cpuList, environmentProblems, expand, hostLimits, parseDatabaseCounters, sliceName } from './environment.js';
+
+const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
+const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
+
+// The text of the cgroup files of a database container on sds-01, 2026-12-12.
+const quotaFiles = {
+  cpu_stat: 'usage_usec 347013754\nuser_usec 240477476\nsystem_usec 106536278\nnice_usec 0\ncore_sched.force_idle_usec 0\nnr_periods 7203\nnr_throttled 6155\nthrottled_usec 1365489398\nnr_bursts 0\nburst_usec 0\n',
+  cpuset_effective: '0-15\n',
+  cpu_max: '50000 100000\n',
+  memory_current: '1073602560\n',
+  memory_max: '1073741824\n',
+  memory_events: 'low 0\nhigh 0\nmax 670175\noom 0\noom_kill 0\noom_group_kill 0\n',
+  swap_max: '0\n',
+  swap_current: '0\n',
+  memory_stat: 'anon 1000\nworkingset_refault_file 12417744\npgscan 42193290\n',
+  cpu_pressure: 'some avg10=20.87 avg60=24.39 avg300=20.63 total=156489504\nfull avg10=20.87 avg60=24.39 avg300=20.62 total=156343364\n',
+  io_pressure: 'some avg10=6.52 avg60=4.53 avg300=3.47 total=28616612\nfull avg10=6.52 avg60=4.51 avg300=3.45 total=28402146\n',
+  memory_pressure: 'some avg10=0.00 avg60=0.11 avg300=0.09 total=2121620\nfull avg10=0.00 avg60=0.11 avg300=0.09 total=2119596\n',
+};
+const reservedFiles = { ...quotaFiles, cpuset_effective: '4-6\n', cpu_max: 'max 100000\n' };
+const record = files => ({ host: {}, database: parseDatabaseCounters(files) });
+const throttled = (files, count) => ({ ...files, cpu_stat: files.cpu_stat.replace(/nr_throttled \d+/u, `nr_throttled ${count}`) });
+
+test('a CPU list is checked', () =>
+{
+  assert.equal(cpuList(null), null);
+  assert.equal(cpuList('4-6'), '4-6');
+  assert.equal(cpuList('4-7,12-15'), '4-7,12-15');
+  assert.equal(cpuList('4,12'), '4,12');
+  for (const wrong of ['4-', '', 'a', '4-6,', '6-4', '4 6']) assert.throws(() => cpuList(wrong), /is not a CPU list, such as 4-6 or 4,12/u);
+});
+
+test('a slice name is checked', () =>
+{
+  assert.equal(sliceName(null), null);
+  assert.equal(sliceName('bench.slice'), 'bench.slice');
+  for (const wrong of ['bench', 'a-b.slice', '../x.slice', '']) assert.throws(() => sliceName(wrong), /is not a slice name, such as bench.slice/u);
+});
+
+test('a CPU list expands to its numbers', () =>
+{
+  assert.deepEqual(expand('4-7,12-15'), [4, 5, 6, 7, 12, 13, 14, 15]);
+  assert.deepEqual(expand('6,4-5'), [4, 5, 6]);
+  assert.equal(expand(null), null);
+});
+
+test('the host limits set no swap, 4096 PIDs, and only the given CPU fields', () =>
+{
+  assert.deepEqual(hostLimits(defaults), { Memory: 1024 ** 3, MemorySwap: 1024 ** 3, PidsLimit: 4096, NanoCpus: 500000000 });
+  assert.deepEqual(hostLimits(reserved), { Memory: 1024 ** 3, MemorySwap: 1024 ** 3, PidsLimit: 4096, CpusetCpus: '4-6', CgroupParent: 'bench.slice' });
+  assert.equal(hostLimits({ ...reserved, cpu: 8 }).NanoCpus, 8e9);
+});
+
+test('docker inspect agrees with the limits, or each difference is named', () =>
+{
+  const inspect = { HostConfig: { Memory: 1024 ** 3, MemorySwap: 1024 ** 3, PidsLimit: 4096, NanoCpus: 500000000, CpusetCpus: '', CgroupParent: '' }, Config: { Healthcheck: { Test: ['NONE'] } } };
+  assert.deepEqual(containerProblems(inspect, defaults), []);
+  assert.deepEqual(containerProblems({ ...inspect, HostConfig: { ...inspect.HostConfig, NanoCpus: 0, CpusetCpus: '4-6', CgroupParent: 'bench.slice' } }, reserved), []);
+  const old = { HostConfig: { ...inspect.HostConfig, MemorySwap: 2 * 1024 ** 3 }, Config: { Healthcheck: { Test: ['CMD-SHELL', 'pg_isready'] } } };
+  assert.equal(containerProblems(old, defaults).length, 2);
+  assert.match(containerProblems(inspect, reserved).join('; '), /CpusetCpus is "", not "4-6"/u);
+});
+
+test('the cgroup files give the counters', () =>
+{
+  const counters = parseDatabaseCounters(quotaFiles);
+  assert.equal(counters.usage_usec, 347013754);
+  assert.equal(counters.nr_throttled, 6155);
+  assert.equal(counters.cpu_max, 0.5);
+  assert.equal(counters.memory_max, 1073741824);
+  assert.equal(counters.memory_events_max, 670175);
+  assert.equal(counters.swap_max, 0);
+  assert.equal(counters.workingset_refault_file, 12417744);
+  assert.equal(counters.cpu_pressure_some_us, 156489504);
+  assert.equal(parseDatabaseCounters(reservedFiles).cpu_max, 'max');
+  assert.equal(parseDatabaseCounters({}).cpu_max, null);
+});
+
+test('the default run with its quota has no problem, also with quota pauses', () =>
+{
+  assert.deepEqual(environmentProblems(defaults, record(quotaFiles), record(throttled(quotaFiles, 9000))), []);
+  assert.deepEqual(environmentProblems(defaults, record({}), record({})), []);
+});
+
+test('a reserved run has a problem when the CPU list, the swap or the quota differs', () =>
+{
+  assert.deepEqual(environmentProblems(reserved, record(reservedFiles), record(reservedFiles)), []);
+  assert.deepEqual(environmentProblems(reserved, record({ ...reservedFiles, cpuset_effective: '6,4-5' }), record(reservedFiles)), []);
+  assert.match(environmentProblems(reserved, record(reservedFiles), record({ ...reservedFiles, cpuset_effective: '0-15' })).join(), /at the end, the CPU list in effect is 0-15/u);
+  assert.match(environmentProblems(reserved, record({}), record({})).join(), /CPU list in effect is not known/u);
+  assert.match(environmentProblems(reserved, record({ ...reservedFiles, swap_max: 'max' }), record(reservedFiles)).join(), /swap limit is max/u);
+  assert.match(environmentProblems(reserved, record(quotaFiles), record(quotaFiles)).join(), /CPU quota is 0.5, but no quota was asked/u);
+  assert.match(environmentProblems(reserved, record(reservedFiles), record(throttled(reservedFiles, 6156))).join(), /1 quota pauses/u);
+});
+
+test('a new memory limit event marks the run', () =>
+{
+  const more = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 670176') };
+  assert.equal(atMemoryLimit(record(quotaFiles), record(more)), true);
+  assert.equal(atMemoryLimit(record(quotaFiles), record(quotaFiles)), false);
+  assert.equal(atMemoryLimit(record({}), record(quotaFiles)), null);
+});

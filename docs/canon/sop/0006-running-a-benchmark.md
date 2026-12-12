@@ -111,8 +111,12 @@ fails the validity checks is not evidence.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
      in millions of events (default `1,10`), each an integer from 1 to 10. For
      `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets
-     the CPU quota of the database (default 0.5). With a quota other than 0.5, `pace-window`
-     runs its designs in a balanced order (RFC 0035, B1; not used in a run yet). Run a step
+     the CPU quota of the database (default 0.5). A quota pauses the database in each
+     period of 100 ms, so a round must last many periods (RFC 0053, RFC 0061).
+     `CPUSET=<list>` gives the database those CPUs and no quota, and
+     `CGROUP_PARENT=<slice>` puts its container in that systemd slice. The run fails when
+     the CPU list in effect is different (RFC 0061). With a quota other than 0.5,
+     `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
      alone for a decision, with no other load. It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history
      in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
@@ -182,5 +186,7 @@ fails the validity checks is not evidence.
 7. **Report it** in an RFC, with the isolated and the overall result (ADR A09). Judge
    the change first on the isolated result. For the overall result, report successful
    throughput, latency percentiles, sample counts, paired ratios and their spread, with
-   drain completions and failed calls reported separately. Raw reports stay in
+   drain completions and failed calls reported separately. Give the environment of each
+   run: the host, the CPU list, the quota, and the `environment` block of the report
+   (RFC 0061). Raw reports stay in
    `.agents/benchmarks/` during development.
