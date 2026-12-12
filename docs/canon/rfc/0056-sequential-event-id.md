@@ -1,6 +1,7 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: open, steps 1 and 2 to run
+2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: open, step 1 done, run c
+of step 2 to come
 
 ## Proposal
 
@@ -155,9 +156,136 @@ These limits are provisional (SOP 0006). They do not change after a run.
   aggregate lock, contention between writers (step 3, RFC 0031), and the WAL flush (the
   rounds have `synchronous_commit` off).
 
+## Results of steps 1 and 2 (2026-12-11 and 2026-12-12)
+
+All runs are on sds-01, with 0.5 CPU and 1 GiB for the database. The raw reports are in
+`.agents/benchmarks/micro/`. Each run is in the table, also when a control is not valid.
+
+| Run                        | Commit  | Start (UTC)      | Minutes | Load at start, end | Valid controls |
+| -------------------------- | ------- | ---------------- | ------- | ------------------ | -------------- |
+| `rfc0056-event-id-a`       | 6fdcc73 | 2026-12-11 19:00 | 54      | 2.04, 0.90         | 4 of 4         |
+| `rfc0056-event-id-b`       | cacab1e | 2026-12-11 20:51 | 53      | 0.77, 0.69         | 4 of 4         |
+| `rfc0056-event-id-reads-a` | cacab1e | 2026-12-12 02:37 | 53      | 0.79, 0.96         | 4 of 16        |
+| `rfc0056-event-id-reads-b` | cacab1e | 2026-12-12 03:31 | 49      | 1.10, 1.21         | 5 of 16        |
+
+Commit 6fdcc73 was amended after run a. The code of the two steps is the same in all runs.
+
+### Step 1, part a: the ID alone
+
+Run a is the result. Each ratio is to `uuidv7`, with its p25 to p75. Run b is the median
+ratio of the second run.
+
+| Design       | 1 session | Ratio            | Run b | 8 sessions, CPU | Ratio            | Run b |
+| ------------ | --------- | ---------------- | ----- | --------------- | ---------------- | ----- |
+| `uuidv7`     | 3.72 µs   | 1                | 1     | 3.19 µs         | 1                | 1     |
+| `control`    | 3.76 µs   | 1.01 (0.96–1.06) | 1.01  | 3.25 µs         | 1.00 (0.96–1.05) | 0.99  |
+| `nextval_1`  | 1.10 µs   | 0.29 (0.26–0.32) | 0.25  | 1.83 µs         | 0.57 (0.55–0.60) | 0.55  |
+| `nextval_32` | 0.50 µs   | 0.13 (0.11–0.14) | 0.12  | 1.12 µs         | 0.34 (0.32–0.37) | 0.34  |
+
+- `nextval()` with a cache of 1 is cheaper than `uuidv7()`, in 1 session and in 8.
+- The cache of 32 is a reference only (see "Notes before the run").
+- Upper limit: one ID of `nextval_1` is 0.4 % of a single append of `uuid`, and 0.6 % in 8
+  sessions. The limit is 50 %.
+
+### Step 1, part b: the append
+
+Run a is the result. Each ratio is to `uuid`, with its p25 to p75.
+
+| Design             | Alone  | Ratio, run a     | Ratio, run b     | Batch  | Ratio, run a       | Ratio, run b     |
+| ------------------ | ------ | ---------------- | ---------------- | ------ | ------------------ | ---------------- |
+| `uuid` (now)       | 294 µs | 1                | 1                | 251 µs | 1                  | 1                |
+| `control`          | 299 µs | 1.01 (0.97–1.05) | 1.01 (0.94–1.09) | 252 µs | 1.00 (0.96–1.08)   | 1.00 (0.92–1.05) |
+| `bigint_clock` (B) | 291 µs | 0.99 (0.96–1.06) | 1.01 (0.92–1.07) | 231 µs | 0.95 (0.85–1.02)   | 0.93 (0.88–1.03) |
+| `bigint_xact`      | 291 µs | 1.00 (0.96–1.06) | 1.00 (0.94–1.06) | 232 µs | 0.93 (0.87–0.9997) | 0.96 (0.92–0.99) |
+| `bigint_uuid` (C)  | 309 µs | 1.06 (0.97–1.14) | 1.10 (1.04–1.16) | 259 µs | 1.04 (0.95–1.11)   | 1.04 (0.95–1.09) |
+
+- **Option B** (`bigint_clock`) is equally fit as now, alone and in a batch, in both runs.
+- `bigint_xact` is cheaper in a batch in both runs, by a small margin. Its median time is
+  the same as that of `bigint_clock`. Thus the source of the time shows no difference.
+- **Option C** (`bigint_uuid`) is equally fit in run a. Run b does not repeat this alone,
+  where C is dearer.
+- No design is above the limit of 1.5. The highest median ratio is 1.10.
+- The `BIGINT` copies have the BRIN index on `recorded_at`. Step 2 removes that index, so an
+  append of option B writes one index less than in this step.
+
+### Step 2: rows, plans and sizes
+
+These results need no control. They are the same in runs a and b, but the buffers of the
+statistics reads change by less than 0.3 %.
+
+- **Rows.** Each design returns the rows of `uuid` in each read, at both sizes.
+- **Plans.** Each design uses the same indexes as `uuid`. `bigint_brin` also uses the BRIN
+  index.
+
+| Read, shared buffers     | 1M `uuid` | 1M `bigint_search` | 10M `uuid` | 10M `bigint_search` |
+| ------------------------ | --------- | ------------------ | ---------- | ------------------- |
+| Timeline, short root     | 104       | 104                | 130        | 130                 |
+| Timeline, typical root   | 84        | 84                 | 1,005      | 1,006               |
+| Timeline, long root      | 999       | 999                | 1,248      | 1,248               |
+| Roots, first page        | 329       | 430                | 432        | 531                 |
+| Roots, page 100          | 329       | 430                | 433        | 531                 |
+| Statistics of events     | 1,829     | 1,919              | 18,149     | 17,522              |
+| Statistics of log growth | 6,502     | 6,426              | 64,989     | 63,459              |
+| Statistics of assignment | 40,429    | 40,426             | 407,359    | 407,002             |
+
+- **Created time.** A roots page reads about 100 buffers more with a `BIGINT` key: 4 for
+  each of its 25 roots, for the log row of the first event.
+- **`bigint_brin`.** The statistics of events read 428,417 buffers at 10 million events, 24
+  times those of `uuid`, and remove 9.6 million rows. The search for the first number of a
+  time reads the log from its start.
+- **Sizes.** `aggregates` with its indexes: 189.1 MB with a UUID key and 172.8 MB with a
+  `BIGINT` key at 1 million events, and 1,877.5 MB and 1,714.2 MB at 10 million. The gain is
+  8.7 %, not the third of "Problems of the UUIDv7": the roots of the seed are texts of 36
+  characters.
+- **Sizes that are not measured.** The reports give 0 MB for the log, the queues and the
+  log of option C. The size query reads only tables with partitions. This is a defect of
+  the step.
+
+### Step 2: times
+
+A read is evidence only when its control is from 0.98 to 1.02. The result is the first
+valid run. Runs a and b have 5 rounds at 1 million events and 3 at 10 million. With 3
+rounds, the p25 is the lowest ratio and the p75 is the median.
+
+| Read                     | Events | Control a | Control b | Result | `bigint_search`  | Verdict      |
+| ------------------------ | ------ | --------- | --------- | ------ | ---------------- | ------------ |
+| Timeline, short root     | 1M     | 0.663     | 1.136     | none   |                  | not evidence |
+| Timeline, typical root   | 1M     | 1.000     | 1.019     | a      | 1.00 (0.87–1.00) | equally fit  |
+| Timeline, long root      | 1M     | 0.874     | 1.008     | b      | 0.92 (0.90–0.96) | cheaper      |
+| Roots, first page        | 1M     | 0.978     | 0.891     | none   |                  | not evidence |
+| Roots, page 100          | 1M     | 1.056     | 1.190     | none   |                  | not evidence |
+| Statistics of events     | 1M     | 0.951     | 1.032     | none   |                  | not evidence |
+| Statistics of log growth | 1M     | 1.161     | 1.000     | b      | 0.96 (0.95–1.00) | equally fit  |
+| Statistics of assignment | 1M     | 1.062     | 1.010     | b      | 0.69 (0.68–0.86) | cheaper      |
+| Timeline, short root     | 10M    | 2.645     | 2.140     | none   |                  | not evidence |
+| Timeline, typical root   | 10M    | 1.067     | 2.132     | none   |                  | not evidence |
+| Timeline, long root      | 10M    | 0.993     | 1.109     | a      | 0.94 (0.82–0.94) | cheaper      |
+| Roots, first page        | 10M    | 1.006     | 1.154     | a      | 1.17 (0.81–1.17) | equally fit  |
+| Roots, page 100          | 10M    | 0.977     | 1.016     | b      | 1.05 (0.76–1.05) | equally fit  |
+| Statistics of events     | 10M    | 1.009     | 0.967     | a      | 0.96 (0.90–0.96) | cheaper      |
+| Statistics of log growth | 10M    | 1.025     | 0.961     | none   |                  | not evidence |
+| Statistics of assignment | 10M    | 0.964     | 0.962     | none   |                  | not evidence |
+
+- **`bigint_brin` is removed.** It is above the limit of 2 in two valid reads: 7.66
+  (7.57–7.66) for the statistics of events at 10 million events in run a, and 2.45
+  (1.71–3.09) for the statistics of log growth at 1 million in run b. In all 8 cells of
+  these two reads, its median ratio is from 1.7 to 12.5.
+- **`bigint_search`** is not above the limit of 2 in a valid read. Its highest valid median
+  ratio is 1.17. In the 8 valid cells it is cheaper in 4 and equally fit in 4.
+- 8 of the 16 cells have no valid control, so they have no time verdict.
+- Only the timeline of a typical root at 1 million events has two valid runs. Run b gives
+  0.97 (0.70–0.98), cheaper, so the verdict of run a does not repeat. The medians differ by
+  2 %.
+
+### State after these runs
+
+- Step 1 is complete. The cost of the ID and of the append is no reason against option B.
+- Step 2 is not complete. Run c gives the sizes of the log and the queues, and the times of
+  the reads with more rounds (see "Method of run c of step 2").
+
 ## Decision
 
-Open. Steps 1 and 2 run next, then the numbers go to the developer before the build. Step 3
-runs on the build branch before the merge. There are no migrations during development (ADR
-A03), so the build changes `sql/` and `lineage/` in place, and a new database starts from
-them. ADR B02, SOP 0002 and RFC 0055 change with it.
+Open. Step 1 is done. Run c of step 2 runs next, then the numbers go to the developer before
+the build. Step 3 runs on the build branch before the merge. There are no migrations during
+development (ADR A03), so the build changes `sql/` and `lineage/` in place, and a new database
+starts from them. ADR B02, SOP 0002 and RFC 0055 change with it.
