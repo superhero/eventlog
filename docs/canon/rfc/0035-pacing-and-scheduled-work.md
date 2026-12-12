@@ -676,8 +676,10 @@ the number of groups in the server. The reserved CPUs probably do not remove thi
     from `consumer_queues`, `aggregates` and `log`, with the triggers off. Part B deletes
     them after it reads the assignment times. The events of the group under
     `system consumer coordination` (for example "event finalized"), its contract, its
-    subscription, its consumers and its empty partition of `aggregates` stay. No table refers
-    to `log` or `consumer_queues` with a foreign key. Thus a later group does not read the
+    subscription, its consumers and its empty partition of `aggregates` stay. `consumer_queues`
+    refers to `log` with a foreign key, so its rows go first. No other table refers to the
+    three tables. With the triggers off, PostgreSQL does not check foreign keys, so the
+    order is the only guard. Thus a later group does not read the
     rows of an earlier group.
 11. **Host and size (RFC 0061, question M15, answered 2026-12-12):** the runs use the
     reserved CPUs of sds-01: `CPUSET=4-6 CGROUP_PARENT=bench.slice`, with no CPU quota, no

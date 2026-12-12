@@ -566,10 +566,14 @@ The gate failed: the control p25–p75 of part a was 0.96 to 1.04, against the l
   ```
 
 - **Gate of smoke 3:** the same numbers as method 2. No error and the counts are correct;
-  a `none` round of 1.0 s or more; the control median of part a and of part b from 0.98 to
-  1.02; and the control p25–p75 of part a inside 0.97 to 1.03.
-- **Run c**, only when smoke 3 passes its gate. If RFC 0061 sets the second state for the
-  night, run c uses that state:
+  the control median of part a and of part b is from 0.98 to 1.02; and the control p25–p75
+  of part a is inside 0.97 to 1.03. Also, `operations` stays 600 by the size rule (a `none`
+  round of 1.0 s or more); else the next multiple of 300 that gives 1.0 s is set here first,
+  and smoke 3 runs one more time with it, in the same state. That second smoke is the last.
+- **Run c**, only when smoke 3 passes its gate, and in the state of smoke 3 (the target
+  state). The second state of RFC 0061 does not apply to this step: a second run of the
+  acceptance step in that state is a record of RFC 0061 only. It is not a smoke of this
+  RFC, and run c does not follow it:
 
   ```sh
   node .agents/qa/swarm.js micro attempt-checkpoint attempt-checkpoint-2026-12-12c \
