@@ -283,6 +283,35 @@ rounds, the p25 is the lowest ratio and the p75 is the median.
 - Step 2 is not complete. Run c gives the sizes of the log and the queues, and the times of
   the reads with more rounds (see "Method of run c of step 2").
 
+## Method of run c of step 2 (set 2026-12-12, before run c)
+
+Runs a and b of `event-id-reads` had 5 rounds at 1 million events and 3 at 10 million, of at
+most 21 calls. 23 of their 32 controls are not in the range. The limits do not change. Run c
+is the third run that "Runs" permits. These changes are made before run c:
+
+- **Sizes.** The size query reads each table, also a table without partitions. The step
+  fails when a size is 0.
+- **Designs.** `uuid`, `control` and `bigint_search`. `bigint_brin` is removed and does not
+  run.
+- **Calls.** The time of a read is the lowest of 3 warm-up calls of `uuid`. A round of each
+  design takes about 2 seconds of calls, and is the median of its calls. The designs of a
+  read have the same number of calls.
+- **Rounds.** 2 warm-up rounds, then 40 rounds in a balanced order. A read of more than 2
+  seconds has 10 rounds of 1 call.
+- **Record.** Each round records its time and the quota pause of the container. Each plan
+  records its parallel workers. The report has the number of rows of each copy.
+- **Sizes of a run.** `SIZES` gives the sizes in millions of events (default `1,10`).
+- **Quota.** 0.5 CPU, as in "Limits". Step 1 had 8 of 8 controls in range at 0.5 CPU with
+  rounds of 1 to 4 seconds; the reads had rounds of 5 ms. `CPU=4` is used only if the proof
+  fails, with the approval of the developer recorded before run c.
+- **Proof.** A run with `SIZES=1` and the name `rfc0056-event-id-reads-smoke` comes first:
+  `node .agents/qa/swarm.js micro event-id-reads rfc0056-event-id-reads-smoke --sizes 1`. It is
+  not evidence. It passes when the step ends, no size is 0, and 6 or more of its 8 controls
+  are in the range. If it does not pass, run c waits for the developer.
+- **Run c:** `node .agents/qa/swarm.js micro event-id-reads rfc0056-event-id-reads-c`.
+- **No valid control.** A read with no valid control in runs a, b and c has no time
+  verdict. Its rows, plans and buffers are its result.
+
 ## Decision
 
 Open. Step 1 is done. Run c of step 2 runs next, then the numbers go to the developer before

@@ -105,11 +105,12 @@ fails the validity checks is not evidence.
      `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
      about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
      15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
-     `dead-letter-sort` about 90, `event-id` about 45 and `event-id-reads` about 120
-     (estimates). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default
+     `dead-letter-sort` about 90, `event-id` about 53 and `event-id-reads` about 200
+     (estimate). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default
      `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
-     in millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets
+     in millions of events (default `1,10`), each an integer from 1 to 10. For
+     `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets
      the CPU quota of the database (default 0.5). With a quota other than 0.5, `pace-window`
      runs its designs in a balanced order (RFC 0035, B1; not used in a run yet). Run a step
      alone for a decision, with no other load. It is enough only when its seed holds what

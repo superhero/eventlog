@@ -111,6 +111,9 @@ const deadLetterSizes = value =>
   return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 };
 const DEAD_LETTER_SIZES = selected.has('dead-letter-sort') ? deadLetterSizes(option('--sizes')) : [];
+// The log sizes of the event-id-reads step, in millions of events (SIZES=...): 1, 10 or both.
+const EVENT_ID_READ_SIZES = selected.has('event-id-reads') ? deadLetterSizes(option('--sizes')) : [];
+if (EVENT_ID_READ_SIZES.some(size => size !== 1 && size !== 10)) throw new Error('--sizes: the event-id-reads step takes the sizes 1 and 10 (millions of events)');
 
 // The validator cache against find_function on every call, through the real validation
 // procedure, and the lookup alone: Map.get against find_function.
@@ -3029,8 +3032,12 @@ async function eventIdSizes(client, tables)
   const sizes = {};
   for (const table of tables)
   {
+    // pg_partition_tree gives no row for a table without partitions, so that table is read
+    // itself (RFC 0056, "Method of run c of step 2").
     const { rows: [row] } = await client.query("SELECT\n  pg_catalog.sum(pg_catalog.pg_table_size(t.relid)) / 1048576 AS table_mb,\n  pg_catalog.sum(pg_catalog.pg_indexes_size(t.relid)) / 1048576 AS indexes_mb\nFROM\n  pg_catalog.pg_partition_tree ($1::REGCLASS) AS t;", [table]);
-    sizes[table] = { table_mb: Number(row.table_mb), indexes_mb: Number(row.indexes_mb) };
+    const own = row.table_mb === null ? (await client.query("SELECT\n  pg_catalog.pg_table_size($1::REGCLASS) / 1048576.0 AS table_mb,\n  pg_catalog.pg_indexes_size($1::REGCLASS) / 1048576.0 AS indexes_mb;", [table])).rows[0] : row;
+    sizes[table] = { table_mb: Number(own.table_mb), indexes_mb: Number(own.indexes_mb) };
+    if (!(sizes[table].table_mb > 0)) throw new Error(`event-id: the size of ${table} is 0`);
   }
   return sizes;
 }
@@ -3152,7 +3159,8 @@ FROM
 // UUID. Each key has its projection and its queue, with the indexes of the lineage. The queue
 // has one group with each event and one with each tenth event, and 1 event in 1000 is a dead
 // letter. Option C is the BIGINT log with a UUID column too; only its size is measured.
-const eventIdReadDesigns = ['uuid', 'control', 'bigint_brin', 'bigint_search'];
+// bigint_brin was removed by its upper limit after runs a and b (RFC 0056); its statements stay.
+const eventIdReadDesigns = ['uuid', 'control', 'bigint_search'];
 const eventIdReadTables = ['qa_eid_read_log_uuid', 'qa_eid_read_log_bigint', 'qa_eid_read_log_c', 'qa_eid_read_aggregates_uuid', 'qa_eid_read_aggregates_bigint', 'qa_eid_read_queue_uuid', 'qa_eid_read_queue_bigint', 'qa_eid_read_numbers'];
 
 // The first number at or after a moment: a search on the primary key, because the time grows
@@ -3551,31 +3559,69 @@ LIMIT 1;`, [largest, perRoot, Math.floor(roots / 2)])).rows[0]?.root;
     }
     checked[read] = expected.length;
   }
-  // The repetitions of a read: a round of about 500 ms, from one call of uuid, at least 1 and
-  // at most 21. All designs of a read have the same number.
+  // The calls of a read: the lowest of 3 warm-up calls of uuid gives the time of one call, and a
+  // round of each design takes about 2 s of calls. All designs of a read have the same number.
+  // 2 warm-up rounds, then the measured rounds in a balanced order; a read of more than 2 s has
+  // 10 rounds of 1 call. Each round records its real time and the quota pause of the container
+  // (RFC 0056, "Method of run c of step 2").
+  const throttled = async () =>
+  {
+    const { rows: [{ stat }] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS stat;");
+    const match = /throttled_usec (\d+)/u.exec(stat ?? '');
+    return match ? Number(match[1]) : null;
+  };
   const repetitions = {};
+  const roundsOf = {};
+  const times = Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, []]))]));
+  const roundMs = Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, []]))]));
+  const throttledUs = Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, []]))]));
   for (const read of reads)
   {
-    const { times: [once] } = (await client.query("SELECT\n  qa_micro_roots_read ($1, 1) AS times;", [statements.uuid[read]])).rows[0];
-    repetitions[read] = Math.max(1, Math.min(21, Math.round(500 / Math.max(once, 0.001))));
-  }
-  const times = Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, []]))]));
-  for (let round = 0; round < measuredRounds; round++)
-  {
-    for (const read of reads)
+    let once = Infinity;
+    for (let call = 0; call < 3; call++) once = Math.min(once, (await client.query("SELECT\n  qa_micro_roots_read ($1, 1) AS times;", [statements.uuid[read]])).rows[0].times[0]);
+    const long = once > 2000;
+    repetitions[read] = long ? 1 : Math.max(1, Math.min(2000, Math.ceil(2000 / Math.max(once, 0.001))));
+    roundsOf[read] = long ? 10 : measuredRounds;
+    for (let round = 0; round < 2 + roundsOf[read]; round++)
     {
       for (const design of balanced(eventIdReadDesigns, round))
       {
+        const before = await throttled();
+        const started = performance.now();
         const { times: measured } = (await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [statements[design][read], repetitions[read]])).rows[0];
+        const elapsed = performance.now() - started;
+        const after = await throttled();
+        if (round < 2) continue;
         times[read][design].push(at(measured, 0.5));
+        roundMs[read][design].push(elapsed);
+        throttledUs[read][design].push(before === null || after === null ? null : after - before);
       }
     }
   }
+  const rowCounts = {};
+  for (const table of eventIdReadTables) rowCounts[table] = Number((await client.query(`SELECT
+  pg_catalog.count(*) AS rows
+FROM
+  ${table};`)).rows[0].rows);
+  const workers = plan =>
+  {
+    let launched = 0;
+    (function visit(node)
+    {
+      launched += node['Workers Launched'] ?? 0;
+      for (const child of node.Plans ?? []) visit(child);
+    })(plan.Plan);
+    return launched;
+  };
   const plans = {};
   for (const read of reads)
   {
     plans[read] = {};
-    for (const design of eventIdReadDesigns) plans[read][design] = planSummary((await client.query(`EXPLAIN ( ANALYZE, BUFFERS, FORMAT JSON) ${statements[design][read]};`)).rows[0]['QUERY PLAN'][0]);
+    for (const design of eventIdReadDesigns)
+    {
+      const plan = (await client.query(`EXPLAIN ( ANALYZE, BUFFERS, FORMAT JSON) ${statements[design][read]};`)).rows[0]['QUERY PLAN'][0];
+      plans[read][design] = { ...planSummary(plan), workers_launched: workers(plan) };
+    }
   }
   const sizes = await eventIdSizes(client, eventIdReadTables.filter(table => table !== 'qa_eid_read_numbers'));
   await client.query("DROP FUNCTION qa_eid_first_number;");
@@ -3583,7 +3629,10 @@ LIMIT 1;`, [largest, perRoot, Math.floor(roots / 2)])).rows[0]?.root;
   // The ratios of each design over uuid, round by round. The times are in milliseconds.
   const report = Object.fromEntries(reads.map(read => [read, Object.fromEntries(Object.entries(summaries(times[read])).map(([name, value]) => [name.replace(/_us$/u, '_ms'), value]))]));
   return { log_events: size, events_per_root: perRoot, roots_largest_aggregate: roots, typical_root: typical, page_100_after: cursor, build_seconds: buildSeconds,
-    measured_rounds: measuredRounds, repetitions, queue_indexes: queueIndexes, sizes_mb: sizes, rows_checked: checked, reads: report, plans, raw: times };
+    measured_rounds: roundsOf, repetitions, queue_indexes: queueIndexes, sizes_mb: sizes, row_counts: rowCounts, rows_checked: checked, reads: report, plans,
+    round_ms: Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, { min: Math.min(...roundMs[read][design]), median: at(roundMs[read][design], 0.5) }]))])),
+    throttled_rounds: Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, throttledUs[read][design].some(value => value === null) ? null : throttledUs[read][design].filter(value => value > 0).length]))])),
+    raw: { times, round_ms: roundMs, throttled_us: throttledUs } };
 }
 
 let container, client;
@@ -5619,14 +5668,18 @@ FROM
   {
     await client.query(rootsReadFunction.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
     await client.query("SET statement_timeout = 0;");
-    eventIdReadsReport.event_id_reads = { 1000000: await eventIdReads(client, 1000000, 5) };
-    try
+    eventIdReadsReport.event_id_reads = {};
+    for (const size of EVENT_ID_READ_SIZES)
     {
-      eventIdReadsReport.event_id_reads[10000000] = await eventIdReads(client, 10000000, 3);
-    }
-    catch (error)
-    {
-      eventIdReadsReport.event_id_reads[10000000] = { error: error.message };
+      try
+      {
+        eventIdReadsReport.event_id_reads[size * 1000000] = await eventIdReads(client, size * 1000000, 40);
+      }
+      catch (error)
+      {
+        if (size === EVENT_ID_READ_SIZES[0]) throw error;
+        eventIdReadsReport.event_id_reads[size * 1000000] = { error: error.message };
+      }
     }
     await client.query("RESET statement_timeout;");
   }
