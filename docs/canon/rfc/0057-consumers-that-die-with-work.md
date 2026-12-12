@@ -113,7 +113,8 @@ the side effect. It does not find a second publication of the same item (option 
 - Where to keep the record:
   - E1: in the store of the consumer. No load on the log.
   - E2: an opt-in checkpoint event on the consumer's connection. One more append for each
-    item, about the cost of a confirmation. Needs a benchmark.
+    item. Measured with stand-ins (run c): 9 to 11 % more server time for each item, 0.27 to
+    0.35 of a confirmation. The commit and the round trip of the checkpoint are not measured.
 - With A and E, delivery stays at least once. The side effect is done at most once, or
   reported as unknown.
 
@@ -199,6 +200,10 @@ and a new connection with backoff after a loss, as a new consumer.
    The call returns the ID of the existing event, with no error. The batch forms follow the
    same rule. Built (see "Design" and "Idempotent events and the connection watcher").
 5. E1 or E2 for the attempt record?
+   **Benchmark (2026-12-12):** E2 costs 206 to 262 µs of server time for each item on the
+   benchmark host, 9 to 11 % of an item, and one more log row of 382 bytes. No cost is found
+   for consumers that do not use it. The commit and the round trip of each checkpoint are not
+   measured. E1 puts no load on the log. The developer decides.
 6. Option C: a group notification for dead letters, or the read at registration only?
    **Answer (developer, 2026-12-08):** neither. The recovery mode is the automatic handling.
    A dead letter stays for manual work, for example in the portal. Option C is rejected.
@@ -583,6 +588,66 @@ The gate failed: the control p25–p75 of part a was 0.96 to 1.04, against the l
 - It is the last run. If the gate fails, the benchmark decides nothing in part a. The
   developer can answer question 5 on part b, the facts and the costs that were not
   measured.
+
+#### Result of smoke 3 (2026-12-12)
+
+The gate passed. This result is recorded after run c; the times of the two reports give the
+order (smoke 3 ended at 18:59, run c started at 19:57, both at commit `14acc38` with the
+same image). Report `micro/attempt-checkpoint-2026-12-12-smoke3.json`: no error, 27,000
+events and rows for each stand-in, no problem in the `environment` block. The control of
+part a was 0.998 (p25–p75 0.981–1.014), and the control of part b 1.007. A `none` round took
+1.30 s, so `operations` stays 600.
+
+#### Run c (2026-12-12): the result
+
+On sds-01 in the target state of RFC 0061: CPUs 4-6 in `bench.slice`, no CPU quota, 1 GiB,
+no swap. `operations` 600, `max_connections` 100. The step code is the same from `5b78905`
+to `14acc38`. `sql/`, `lineage/`, `src/`, `migrations/` and the `Dockerfile` did not change.
+Only the start of the container and the environment record changed (RFC 0061).
+
+| Run | Report, commit                                         | Start load (1 / 5 min) | `none` round | Part a: control (p25–p75) | Part b: control | Valid |
+| --- | ------------------------------------------------------ | ---------------------- | ------------ | ------------------------- | --------------- | ----- |
+| c   | `micro/attempt-checkpoint-2026-12-12c.json`, `14acc38` | 2.80 / 3.32            | 1.30 s       | 1.001 (0.979–1.024)       | 0.998           | yes   |
+
+Run c is the first valid run and the last run, so it decides. Values are medians, with the
+p25–p75 of the ratios.
+
+| Measure                                       | `none`  | `append`            | `project`           |
+| --------------------------------------------- | ------- | ------------------- | ------------------- |
+| Time of a whole item                          | 2170 µs | 2376 µs             | 2432 µs             |
+| Item over `none`                              |         | 1.094 (1.077–1.106) | 1.115 (1.090–1.140) |
+| Added time for each item                      |         | 206 µs              | 262 µs              |
+| Added time over one confirmation (729 µs)     |         | 0.28                | 0.36                |
+| Timer: the checkpoint over the confirmation   |         | 0.272 (0.269–0.277) | 0.350 (0.345–0.353) |
+| Timer against the item difference             |         | 200 µs, 3 % apart   | 256 µs, 2 % apart   |
+| Confirmation time over `none` (control 1.000) | 729 µs  | 1.005               | 1.002               |
+
+- **Upper limit:** no shape is removed. A checkpoint adds 206 µs or 262 µs, less than one
+  confirmation of 729 µs (`none`).
+- **Comparison:** the ranges overlap (`append` p75 1.106, `project` p25 1.090), so the
+  shapes are equally fit. The projection is not a measured cost.
+- **Checkpoint against a confirmation:** the timer agrees with the item difference within
+  20 %, so it counts. A checkpoint costs 0.27 to 0.35 of a confirmation, not "about the cost
+  of a confirmation". The confirmation time is the whole call: its event, its projection,
+  and the assignment of waiting work with the closed-connection check. No work waited.
+- **For each item:** 9 % (`append`) or 11 % (`project`) more server time.
+- **Trigger cost (part b):** with the trigger over without it 1.007 (0.988–1.019). It is not
+  above 1.02, so no cost for items with no checkpoint is found.
+- **Facts:** 27,000 events and rows for each stand-in, one more log row for each item (3 to
+  4), 382 bytes for a checkpoint row and 348 for a confirmation.
+- **Environment:** no quota pause, the CPU list in effect was 4-6 at the start and the end,
+  and the report has no problem. The CPUs 4-6 were busy for 434 s; the database used
+  433.5 s. The database reached its memory limit of 1 GiB (2599 limit events), so the times
+  are disk times of this host (RFC 0061). It waited 0.8 s for I/O and 0.04 s for memory in
+  523 s.
+- **Microseconds** belong to this host and this state. Do not compare them with runs a and
+  b, or with results of another machine. The ratios are the result.
+- **Not measured**, as before: the commit and the round trip of each checkpoint, the
+  `_with_retry` wrapper, the read of the record for an attempt above 1, contention on the
+  aggregate lock, and the background work of a checkpoint row, which runs on other CPUs
+  here. A built E2 can cost more: the `project` column has no index and no entry point.
+- **No more runs.** The run budget of this step is used. No overall run until E2 is built
+  (ADR A09).
 
 ## Benchmark results (2026-12-08)
 
