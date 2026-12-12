@@ -64,9 +64,10 @@ review. The tables of each RFC stay the record of its runs.
    smoke that did not end, a run with no report at its timeout (RFC 0035, 0053, 0056, 0058).
 3. **Load from the benchmark.** The database container has a health check each 250 ms for
    its whole life, from the container library. Each check takes 40 ms and starts three
-   processes in the database container, 3.4 times each second. It is the probable cause of
-   the idle 12 % of one core (RFC 0058, backlog `2-important/180-idle-database-cpu.md`). Not
-   verified yet. Parallel workers, autovacuum and the pg_cron jobs also use the quota.
+   processes in the database container, 3.4 times each second. It is the cause of the idle
+   12 % of one core (RFC 0058): in the session of 2026-12-12, a paused container with no
+   health check used 0.12 % ("Session of 2026-12-12: outcome"). Parallel workers,
+   autovacuum and the pg_cron jobs also use the quota.
 4. **Memory and disk.** A database container of a micro run was at its 1 GiB, had swapped,
    and waited for I/O for 17 % of its life. A log of 10 million events does not fit in
    1 GiB, so those times are disk times of the host. The write step keeps a wide spread
@@ -87,6 +88,7 @@ review. The tables of each RFC stay the record of its runs.
    All 16 CPUs had one frequency in each sample. No run recorded these values, so their
    effect on a run is not known. The two threads of a core and moves between CPUs: no
    evidence.
+   In the session of 2026-12-12 the thermal counters did not change: see the outcome.
 
 So reserved CPUs alone do not make a run valid. The method changes come first.
 
@@ -174,8 +176,141 @@ capacity or latency run uses reserved CPUs.
 **Result (2026-12-12).** Each control is in range, so the target state is accepted (rule 2).
 In each receipt, `system.slice` has the CPUs 0-3,8-11 before and after the run, the CPU list
 in effect is 4-6 at the start and the end, the swap limit is 0, and there is no quota pause.
-The database of runs 2 and 3 reached its memory limit of 1 GiB, so their times are disk times
-of this host.
+The database of runs 2 and 3 reached its memory limit of 1 GiB, so the two runs have the
+mark. The mark is too wide (see the outcome): these databases waited for I/O for 0.15 % and
+0.17 % of the run.
+
+### Session of 2026-12-12: outcome
+
+**Runs.** 28 runs through the adapter, from 18:34 to 23:55 (CET): 2 smokes, the 3
+acceptance runs, run c of RFC 0057, and 22 runs of the drain of RFC 0035 (smoke 3, 10
+diagnostic runs, smoke 4 and 10 measured runs). The first smoke ran before the reservation,
+and the other 27 runs with it. The load gate refused no run, and no run used the second
+state.
+
+**Reservation and restore.** The four `set-property` lines ran at about 18:35, between the
+two smokes, with no benchmark container on the host. Each receipt of the 27 runs shows
+`system.slice`, `user.slice` and `init.scope` on 0-3,8-11 and `bench.slice` on 4-7,12-15,
+before and after the run. The restore ran at about 23:57. After it, the root, the three
+units and `bench.slice` show 0-15, and a new container sees the CPUs 0-15. Three drop-in
+directories with `AllowedCPUs=0-15` stay in `/run/systemd/system.control/` until the next
+reboot of sds-01. That list is all CPUs, so it has no effect.
+
+**The record of the runs.**
+
+| Record                                       | Result                                                                                                                 |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| CPU list in effect, quota, swap limit        | `4-6` at the start and the end, no quota, 0, in all 28 runs. No problem in a report.                                   |
+| Other work on the CPUs 4-6                   | Busy time less the CPU time of the database: 0.9 to 57 s in a run. With a busy database: 0.2 to 2.0 % of its CPU time. |
+| Second threads 12-14, and CPUs 7 and 15      | Busy for less than 0.8 s in each run.                                                                                  |
+| CPUs 0-3,8-11 (all other work)               | 1.40 to 1.44 cores busy in each run.                                                                                   |
+| Thermal throttle counters                    | No change from 14:05 to the end: no event in the session.                                                              |
+| Package temperature                          | 45 to 87 °C in the samples.                                                                                            |
+| Frequency of the CPUs 4-6                    | 384 samples in the drain runs: 48 at 800 MHz (the CPU was idle), the others 4.9 GHz as a median.                       |
+| CPU pressure of the host ("some", 5 minutes) | 1.7 % before the reservation, 3.0 to 7.2 % with it.                                                                    |
+| Memory limit events of the database          | In 25 of the 28 runs.                                                                                                  |
+
+- "Other work" also counts kernel work for the database that its cgroup does not count.
+- The thermal counters rose by 319 from 13:31 to 14:05 on the same day, at the time of run b
+  of RFC 0053, which had a quota of 8 CPUs. With three database CPUs, turbo on, they did not
+  rise in 5 hours. So this session gives no reason to turn turbo off (question M7).
+- A frequency sample at the edge of a run shows 800 MHz when the CPU is idle at that moment.
+  So the record does not give the frequency in the measured span. That is work for later.
+- In the `job-interval` run the database was idle, and the host had 41.9 s of CPU stall in
+  832 s. That is the cost of the reservation for all other work, which has 8 of 16 threads.
+
+**What the session shows.**
+
+1. The target state gave valid controls for one read step, one write step and one CPU share
+   step, and for run c of RFC 0057.
+2. Against the runs of before, in the same steps:
+
+   | Step, measure                                   | Before                                                     | In the target state                        |
+   | ----------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------ |
+   | `attempt-checkpoint`, control p25–p75 of part a | 0.976–1.063 and 0.948–1.021 (0.5 CPU); 0.96–1.04 (quota 4) | 0.981–1.014 (smoke 3), 0.979–1.024 (run c) |
+   | `job-interval`, control share p25–p75           | -0.089 % to 0.021 % (0.5 CPU)                              | -0.013 % to 0.005 %                        |
+   | `job-interval`, paused share                    | 12.28 % of one core                                        | 0.12 %                                     |
+   | `dead-letter-sort`, 8 control medians           | 0.991 to 1.003 (quota 4 and 8)                             | 0.999 to 1.006                             |
+
+   The read step shows no gain, as "What decides each level" expected. The write step and
+   the CPU share step have a narrower control.
+3. Three things changed together: no quota, no health check, and reserved CPUs. So the
+   session does not say which one gave the gain. "Later: which level gives the gain" stays
+   the way to find that.
+4. Reserved CPUs do not make a run valid. Smoke 3 of the drain and 10 diagnostic runs
+   failed their limits in the target state, with no environment problem and less than 2 %
+   of other work on the database CPUs. The cause was in the workload: the statistics of
+   small tables (RFC 0035, method change 12). The record let the reader exclude the host:
+   the time is measured in the database, and the cgroup gives the CPU of the database.
+5. A run with no quota is short. The 10 measured drain runs took 152 minutes together. The
+   estimate for part A alone at 0.5 CPU was 4.6 to 6 hours. A drain of 1000x10 took 8.3 to
+   9.6 s at 0.5 CPU (smoke 2) and 1.44 to 1.48 s in the target state (smoke 4, run a1),
+   after method changes 10 to 12. So the quota, the health check and the rows of earlier
+   groups gave a factor of about 6 together. This is a part of the answer to "Why the times
+   on sds-01 are about 5 times the times of the earlier host".
+6. The mark "memory limit reached" does not show a run whose times are disk times:
+
+   | Run                                  | Limit events | File refaults | I/O stall of the database |
+   | ------------------------------------ | ------------ | ------------- | ------------------------- |
+   | `job-interval` (acceptance)          | 0            | 0             | 0.1 s of 832 s            |
+   | `attempt-checkpoint`, run c          | 2,599        | 63,376        | 0.8 s of 524 s (0.15 %)   |
+   | `dead-letter-sort` (acceptance)      | 2,977        | 107,038       | 5.8 s of 3,429 s (0.17 %) |
+   | `due-drain` a1 (1,000 rows)          | 737          | 299           | 9.6 s of 130 s (7.4 %)    |
+   | `due-drain` a3 (100,000 rows, k 100) | 41,477       | 1,110,181     | 23.1 s of 689 s (3.4 %)   |
+   | `due-drain` a7 (1,000,000 rows)      | 106,283      | 3,882,491     | 23.3 s of 189 s (12.3 %)  |
+
+   A limit event comes each time the page cache of the container is full, also from the
+   files of the write-ahead log. Run a1 has the highest I/O stall of the small runs with
+   almost no refault: there the stall is the wait for the commit of each step. A rule for
+   the mark must use the I/O stall and the refaults, and it must be set before the next run.
+
+7. The idle CPU of a database container is the health check of the container library. A
+   paused container used 12.28 % of one core with the health check (`job-interval`, run a
+   of RFC 0058) and 0.12 % with no health check (the acceptance run of this session). The
+   0.12 % includes the two reads of the CPU counter in each window. The health check is a
+   part of the test container, not of PostgreSQL, so an RDS instance does not have this
+   cost. Not measured: the CPU of each process in an idle container.
+
+**The load of the host is not a measure of its CPU use.** With no benchmark and no runner
+on the host, the 1-minute load was sampled each 30 s from 18:13 to 18:30: it was 0.00 to
+0.08 until 18:24, 4.32 at 18:25:44, 11.46 at 18:27:14, and 6.55 at 18:29:44. Of the 28 gate
+loads of the session, 22 are from 0.07 to 2.80. The other 6 are near a cycle of 25 minutes
+and 1 second from 18:27:14:
+
+| Time (CET)        | 1-minute load | 5-minute load | Minutes from the cycle |
+| ----------------- | ------------- | ------------- | ---------------------- |
+| 18:04:00 (sample) | 8.21          | 5.90          | +1.8                   |
+| 18:27:14 (sample) | 11.46         | 4.21          | 0                      |
+| 18:50:48          | 4.27          | 1.32          | -1.4                   |
+| 20:06:35          | 7.14          | 3.15          | -0.7                   |
+| 20:36:25          | 4.96          | 5.58          | +4.1                   |
+| 21:26:30          | 6.16          | 5.90          | +4.2                   |
+| 22:36:30          | 7.08          | 2.69          | -0.9                   |
+| 23:05:07          | 7.52          | 5.85          | +2.7                   |
+
+At 18:04 the CPUs were 10 % busy. The period is 300 load samples of the kernel (5 s and one
+tick at 300 Hz), which fits work that runs each second. The cause is not proven. The load
+gate at 8 refused no run in this session, but it can refuse a start for about 3 minutes in
+each 25 minutes.
+
+**What stays open.**
+
+- `make bench` and `make bench-latency` on reserved CPUs: the CPU list for the two targets,
+  the runner on its own core, the size of the database (question M8), and a new capacity
+  reference of main.
+- A permanent reservation (question M12). The facts for the decision: all other work then
+  has 8 of 16 threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session
+  needs root two times.
+- The memory limit of 1 GiB. 25 of 28 runs reached it. Open: a rule for the mark, and the
+  size for the cells with 100,000 rows and more, where the refaults are 0.2 to 3.9 million
+  pages in a run.
+- Which change gave the gain (the ladder).
+- A start gate from the busy share of the reserved CPUs, in place of the load gate.
+- The frequency and the thermal counters in the measured span.
+- A read of the `exec` events of Docker in a whole run, as the direct proof that no health
+  check runs. At smoke 1, Docker recorded no `exec` start of the database container in the
+  30 s after the start. The container record shows the health check `NONE` in each run.
+- SOP 0018, the change of ADR A09, and the cause of the load of the Docker daemons.
 
 ### Method changes
 
@@ -230,10 +365,13 @@ The throttle rule of RFC 0053 stays the only rule for each round.
 
 ## Host commands
 
-Not tested. Each line is from the Ubuntu real-time guide and the systemd manual, changed for
-sds-01. Claude Code runs them on sds-01, with the approval of the developer of 2026-12-12:
+Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
+They ran on 2026-12-12: the reservation at about 18:35 and the restore at about 23:57, each
+as one `sudo` call. The read-back lines and the receipts of the runs showed the expected
+CPU lists ("Session of 2026-12-12: outcome").
+Claude Code runs them on sds-01, with the approval of the developer of 2026-12-12:
 one `sudo` call for the four lines of step 1, and one `sudo` call for the restore, after
-the night queue. The read-back lines and the test containers run without `sudo`. Run them
+the queue. The read-back lines and the test containers run without `sudo`. Run them
 only when `docker ps --filter label=eventlog.qa.run` shows no container: a
 database container of a run in progress moves to other CPUs.
 
@@ -284,8 +422,10 @@ sudo systemctl set-property --runtime bench.slice  AllowedCPUs=0-15
 cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective   # 0-15
 ```
 
-- If nobody restores in the morning: the setting stays until a reboot. The other services
-  keep 8 of 16 threads. The adapter refuses a benchmark with no slice until the restore.
+- Without a restore, the setting stays until a reboot. The other services keep 8 of 16
+  threads, and the adapter refuses a benchmark with no slice.
+- After the restore, the drop-in directories of the units stay in
+  `/run/systemd/system.control/` until a reboot, with `AllowedCPUs=0-15`.
 - Not set tonight (M7): `no_turbo`. If the developer wants it:
   `echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo`, restore with `echo 0`.
   All services then run up to 22 % slower.
@@ -308,39 +448,49 @@ container and of the Docker daemons.
 
 A question with no answer in 30 minutes takes its recommendation (rule of 2026-12-11).
 
-| #   | Question                                                                                                     | Answer                                                                                                                                        |
-| --- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| M1  | Reserve cores 4 to 7 of sds-01 for one session?                                                              | Yes, with `--runtime` only. Claude Code runs the `sudo` lines on sds-01, with the approval of the developer (2026-12-12).                     |
-| M2  | One acceptance set tonight, and the ladder of all levels later?                                              | Yes (2026-12-12).                                                                                                                             |
-| M3  | Let `eidr-c`, `r55-run1` and `r55-run2` end with the method of before, and take `main-ref` out of the queue? | Yes. `main-ref` leaves the queue (2026-12-12).                                                                                                |
-| M4  | Step comparisons with no CPU quota, on `CPUSET=4-6`?                                                         | Yes (2026-12-12).                                                                                                                             |
-| M5  | Stop the health check after the start?                                                                       | Yes (2026-12-12).                                                                                                                             |
-| M6  | Keep 1 GiB where the data is larger?                                                                         | Yes. A run at its memory limit is marked: its times are disk times (2026-12-12).                                                              |
-| M7  | Turbo off for the night?                                                                                     | No. Turbo stays on. The thermal counters and the frequency are recorded (2026-12-12).                                                         |
-| M8  | The database size in capacity and latency runs: 0.5 CPU, one core (`4,12`), or two cores?                    | Later. Recommendation: `4,12`, no quota.                                                                                                      |
-| M9  | The adapter runs `make`, and RFCs give `make` commands?                                                      | Later. Recommendation: yes.                                                                                                                   |
-| M10 | Root for the adapter?                                                                                        | Later. Recommendation: no.                                                                                                                    |
-| M11 | Change ADR A09 to require an environment record?                                                             | Later. Recommendation: yes, after the limits are set.                                                                                         |
-| M12 | Make the reservation permanent?                                                                              | Later. Recommendation: decide after the ladder.                                                                                               |
-| M13 | Find what the Docker daemons do with 1.5 cores?                                                              | Later. Recommendation: yes, apart from this work.                                                                                             |
-| M14 | RFC 0057: a method 3 for `attempt-checkpoint` on reserved CPUs, with smoke 3 and then run c?                 | Yes (2026-12-12). The acceptance run of this step is smoke 3, with the gate numbers of method 2.                                              |
-| M15 | RFC 0035: `due-drain` on `CPUSET=4-6` with no quota?                                                         | Yes (2026-12-12). The limit of 750 ms stays. "0.5 CPU" moves to "Not measured".                                                               |
-| M16 | RFC 0056: a fourth run of `event-id-reads` with the new method?                                              | No answer in 30 minutes, so the recommendation applies: decide after run c, and no fourth run tonight.                                        |
-| M17 | RFC 0053: is run c necessary?                                                                                | Open. The planner of backlog 2/080 answers. If yes: `CPU=8` on the reserved CPUs, with the deviation recorded in RFC 0053.                    |
-| M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                    |
-| M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12). |
+| #   | Question                                                                                                     | Answer                                                                                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Reserve cores 4 to 7 of sds-01 for one session?                                                              | Yes, with `--runtime` only. Claude Code runs the `sudo` lines on sds-01, with the approval of the developer (2026-12-12).                          |
+| M2  | One acceptance set tonight, and the ladder of all levels later?                                              | Yes (2026-12-12).                                                                                                                                  |
+| M3  | Let `eidr-c`, `r55-run1` and `r55-run2` end with the method of before, and take `main-ref` out of the queue? | Yes. `main-ref` leaves the queue (2026-12-12).                                                                                                     |
+| M4  | Step comparisons with no CPU quota, on `CPUSET=4-6`?                                                         | Yes (2026-12-12).                                                                                                                                  |
+| M5  | Stop the health check after the start?                                                                       | Yes (2026-12-12).                                                                                                                                  |
+| M6  | Keep 1 GiB where the data is larger?                                                                         | Yes. A run at its memory limit is marked: its times are disk times (2026-12-12). The mark is too wide: 25 of 28 runs have it (see the outcome).    |
+| M7  | Turbo off for the night?                                                                                     | No. Turbo stays on. The thermal counters and the frequency are recorded (2026-12-12). The session had no thermal throttle event.                   |
+| M8  | The database size in capacity and latency runs: 0.5 CPU, one core (`4,12`), or two cores?                    | Later. Recommendation: `4,12`, no quota.                                                                                                           |
+| M9  | The adapter runs `make`, and RFCs give `make` commands?                                                      | Later. Recommendation: yes.                                                                                                                        |
+| M10 | Root for the adapter?                                                                                        | Later. Recommendation: no.                                                                                                                         |
+| M11 | Change ADR A09 to require an environment record?                                                             | Later. Recommendation: yes, after the limits are set.                                                                                              |
+| M12 | Make the reservation permanent?                                                                              | Later. Recommendation: decide after the ladder.                                                                                                    |
+| M13 | Find what the Docker daemons do with 1.5 cores?                                                              | Later. Recommendation: yes, apart from this work.                                                                                                  |
+| M14 | RFC 0057: a method 3 for `attempt-checkpoint` on reserved CPUs, with smoke 3 and then run c?                 | Yes (2026-12-12). The acceptance run of this step is smoke 3, with the gate numbers of method 2.                                                   |
+| M15 | RFC 0035: `due-drain` on `CPUSET=4-6` with no quota?                                                         | Yes (2026-12-12). The limit of 750 ms stays. "0.5 CPU" moves to "Not measured".                                                                    |
+| M16 | RFC 0056: a fourth run of `event-id-reads` with the new method?                                              | No answer in 30 minutes, so the recommendation applies: decide after run c, and no fourth run tonight.                                             |
+| M17 | RFC 0053: is run c necessary?                                                                                | Open. The planner of backlog 2/080 answers. If yes: `CPU=8` on the reserved CPUs, with the deviation recorded in RFC 0053.                         |
+| M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                         |
+| M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).      |
+| M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?           | Open. Recommendation: mark a run from its I/O stall and its refaults, set before the next run. Keep 1 GiB until the capacity size is decided (M8). |
 
 ## Not measured
 
-- The level 2 and level 3 commands. No command changed the host in this review.
-- The cost of the health check alone.
-- What the Docker daemons of sds-01 do with 1.5 cores when no benchmark runs.
-- Why the times on sds-01 are about 5 times the times of the earlier host (RFC 0035).
+- The level 3 commands.
+- The cost of the health check with no other change. The paused share fell from 12.28 % to
+  0.12 % of one core with three changes together, but only the health check adds processes
+  to an idle container.
+- What the Docker daemons of sds-01 do with 1.4 cores when no benchmark runs.
+- Why the times on sds-01 are about 5 times the times of the earlier host (RFC 0035). The
+  outcome of the session gives a factor of about 6 for one drain cell, for three causes
+  together.
 - The CPU credits of a burstable RDS class.
-- The effect of the temperature and the frequency on a run.
-- A CPU list without the reservation (level 1 alone).
+- The effect of the temperature and the frequency on a run. The session had no thermal
+  throttle event.
+- A CPU list without the reservation (level 1 alone). One smoke of 7 s is not a measurement.
+- Which of the three changes of the session gives the narrower controls.
 
 ## Decision
 
-Open. One session on reserved CPUs runs on 2026-12-12 with the rules above. The ladder, the
-capacity and latency targets, SOP 0018 and the ADR A09 change come after it.
+Open. The session of 2026-12-12 is complete: the target state is accepted for
+`make bench-micro` on sds-01, the host is restored, and the outcome is above. The developer
+decides if the next micro runs get a reservation for each session, or a permanent one
+(M12). The ladder, the capacity and latency targets, the rule for the memory mark, SOP 0018
+and the ADR A09 change come after that.

@@ -637,9 +637,9 @@ p25–p75 of the ratios.
   4), 382 bytes for a checkpoint row and 348 for a confirmation.
 - **Environment:** no quota pause, the CPU list in effect was 4-6 at the start and the end,
   and the report has no problem. The CPUs 4-6 were busy for 434 s; the database used
-  433.5 s. The database reached its memory limit of 1 GiB (2599 limit events), so the times
-  are disk times of this host (RFC 0061). It waited 0.8 s for I/O and 0.04 s for memory in
-  523 s.
+  433.5 s. The database reached its memory limit of 1 GiB (2599 limit events, 63,376
+  file refaults). It waited 0.8 s for I/O and 0.04 s for memory in 523 s, so the limit had
+  a small effect on the times.
 - **Microseconds** belong to this host and this state. Do not compare them with runs a and
   b, or with results of another machine. The ratios are the result.
 - **Not measured**, as before: the commit and the round trip of each checkpoint, the

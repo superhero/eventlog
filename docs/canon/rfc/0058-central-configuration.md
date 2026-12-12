@@ -413,8 +413,9 @@ The times in µs are wall times at 0.5 CPU on sds-01, with the quota pauses.
   limit: 2 of 8 windows were above 1 % (1.03 and 1.28 %).
 - The paused database container used 12.23 to 12.35 % of one core in all 8 rows, with no job
   running. It is the base of each row and is subtracted. RFC 0057, run e, recorded 11.7 to
-  12.2 % on the M5, so it is a steady cost of the container, not of sds-01 (backlog
-  `2-important/180-idle-database-cpu.md`).
+  12.2 % on the M5, so it is a steady cost of the container, not of sds-01. Note of
+  2026-12-12: the cause is the health check of the container library. With no health check
+  the paused share is 0.12 % (RFC 0061, "Session of 2026-12-12: outcome").
 - Host load (1 minute) was below 1 at the start of each run, except `setting-cache` (7.0). Its
   control is valid. The load at the end of `setting-retry` was 8.2.
 - The first run of `job-interval` measured all windows and then failed on its cleanup: the
