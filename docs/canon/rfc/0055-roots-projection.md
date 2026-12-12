@@ -1,6 +1,6 @@
 # RFC 0055: Roots projection
 
-2026-12-07 · Developer and Claude Code · Outcome: variant E chosen and built, step 4 open
+2026-12-12 · Developer and Claude Code · Outcome: variant E chosen and built, step 4 done
 
 ## Problem
 
@@ -100,8 +100,8 @@ a cost, and the build without the trigger cannot ship.
   append, and the RFC records the cell and a next step.
 - **Context, not a limit:** the isolated cost of step 2 (33 µs for a single append on the
   M5). The microseconds of two hosts are not compared.
-- **Reference:** one full `PROFILE=capacity` run of A only gives the reference of this host,
-  `main-<date>.json`, for the other items.
+- **Reference (dropped 2026-12-12):** the developer dropped the full run of A. The capacity
+  method changes with the reserved CPUs (RFC 0061), so this host gets its reference there.
 - **Not shown:** each call appends to root `'1'`, so the trigger writes one hot index page;
   the primary cells have empty partitions; the cost with many roots on a large partition
   comes only from step 2.
@@ -184,8 +184,8 @@ How it is built:
 | `aggregate_read_events`      | The event IDs of the root from `aggregates`, then the log by event ID                                                 | The read costs the same for each life of a root.                                                                                                                                                                                                     |
 
 `make bench-micro STEP=aggregates` measures E as built: the trigger cost of each append,
-alone and in a batch of 100, and the reads at 1 and 10 million events. Step 4 (`make bench
-PROFILE=capacity`) confirms the cost in whole writes.
+alone and in a batch of 100, and the reads at 1 and 10 million events. Step 4 measured the
+cost in whole writes: see "Results of step 4".
 
 ### Results of E as built (2026-12-07)
 
@@ -208,3 +208,58 @@ single appends is 0.81. Thus the spread of the single appends is wide.
 
 - Each read stays under 0.4 ms at both log sizes. The log scan of A took 2–19 s.
 - At 10M events, the table has 1,877 MB, which is 55 % of the log.
+
+## Results of step 4 (2026-12-12)
+
+Reports: `.agents/benchmarks/capacity/rfc0055-step4-run1.json` and `-run2.json`, commit
+1206700, volume `eventlog-bench-5990059f4904`, on sds-01. Run 0 (`-run0.json`) built the
+seeds in 49 minutes and does not count.
+
+**Validity.** Both runs count.
+
+- Each run is `complete`, with 156 measurements, no error and no `generator_limited`.
+- The proof holds in each measurement: A has one `aggregates` row for each log row, and B
+  has none. Each primary cell has one log row for each event.
+- The 1-minute load was 0.5 at the start of each run, and 0.4 and 0.9 at the end.
+- A went first in 78 pairs, and B in 78 pairs.
+- Each sample has `cpu_quota_saturated`, as expected. Thus the rate and the p95 do not count.
+
+**Database CPU for each committed event.** Medians of 6 pairs, and of 2 pairs at 10M. The
+table has the three primary cells and each stable cell.
+
+| Cell, writers                   | Pairs | A, µs | B, µs | Ratio A / B (margin) | Spread | µs for each log row | Result            |
+| ------------------------------- | ----- | ----- | ----- | -------------------- | ------ | ------------------- | ----------------- |
+| `append-distinct`, 1            | 6     | 552   | 482   | 1.12 (1.00–1.21)     | 18.6 % | 70                  | Cost              |
+| `append-shared`, 1              | 6     | 512   | 471   | 1.12 (1.00–1.31)     | 27.8 % | –                   | Unstable          |
+| `publish-no-subscriptions`, 1   | 6     | 573   | 512   | 1.11 (1.00–1.23)     | 20.3 % | –                   | Unstable          |
+| `append-shared`, 4              | 6     | 1,088 | 990   | 1.09 (1.02–1.15)     | 11.7 % | 98                  | Cost              |
+| `publish-history-1000`, 4       | 6     | 7,832 | 7,269 | 1.07 (0.98–1.12)     | 13.4 % | 141                 | Inside the margin |
+| `publish-history-1000000`, 1    | 6     | 5,660 | 5,451 | 1.03 (0.93–1.11)     | 17.8 % | 70                  | Inside the margin |
+| `publish-history-10000000`, 1   | 2     | 5,740 | 5,670 | 1.01 (0.99–1.04)     | 5.7 %  | 23                  | Inside the margin |
+| `publish-history-10000000`, 4   | 2     | 7,871 | 7,659 | 1.03 (0.97–1.09)     | 11.4 % | 53                  | Inside the margin |
+| `lifecycle-history-1000000`, 4  | 6     | 8,393 | 8,477 | 0.99 (0.95–1.08)     | 13.5 % | −17                 | Inside the margin |
+| `lifecycle-history-10000000`, 1 | 2     | 6,139 | 6,188 | 0.99 (0.94–1.05)     | 10.8 % | −12                 | Inside the margin |
+| `lifecycle-history-10000000`, 2 | 2     | 6,559 | 7,167 | 0.92 (0.87–0.96)     | 9.6 %  | −152                | Inside the margin |
+| `lifecycle-history-10000000`, 4 | 2     | 8,327 | 8,540 | 0.98 (0.92–1.04)     | 11.8 % | −43                 | Inside the margin |
+
+- **Stable cells:** 10 of the 30 cells. The other 20 cells have a spread of the ratios above
+  20 %, so they have no result. Their median ratios are from 0.89 to 1.12.
+- **Primary cells:** one of the three is stable. `publish-no-subscriptions` is 0.3 points
+  above the spread limit. The limit does not change after the run (SOP 0006).
+- **Cost shown:** a single append at 1 writer uses 12 % more database CPU with the trigger,
+  which is 70 µs for each log row on this host. With 4 writers on one aggregate, the cost is
+  9 %, which is 98 µs.
+- **Publish and lifecycle cells:** the cost is inside the margin. These cells commit about 90
+  events in each second. The expected cost of 3 to 5 % is below their noise.
+- **Upper limit:** it holds. The largest ratio of a stable cell is 1.12, with a margin up
+  to 1.21. In the unstable cells, no pair is above 1.31. The limit is 1.50.
+- **Where the time went:** the `INSERT INTO aggregates` of the trigger takes 7 to 8 µs of
+  server time for each call (ADR A06). The other part of the cost is the trigger call, the
+  WAL and the commit.
+- **Not shown:** see the rules of step 4. Each call appends to root `'1'`, and the primary
+  cells have empty partitions.
+
+**Verdict.** Variant E stays as built. No cell is near the upper limit, and the trigger
+cannot go, because the idempotent append reads `aggregates` (RFC 0057). Step 4 is done. A
+more accurate cost, or a result for the unstable cells, needs a new run with the reserved
+CPUs (RFC 0061). The decision does not depend on it.

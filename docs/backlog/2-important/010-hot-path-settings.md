@@ -6,9 +6,8 @@ in each call: about 16.6 µs for one read, about 2 % of one append on sds-01.
 
 - **Source:** [RFC 0058](../../canon/rfc/0058-central-configuration.md), "Benchmark results
   (2026-12-11)"
-- **Blocked by:** the full capacity run of main on sds-01, `main-2026-12-11.json` (backlog
-  `2-important/030-roots-capacity-bench.md`). The newest full run before it is from another
-  host and cannot be the reference.
+- **Blocked by:** the first full capacity run of main on sds-01 with the reserved CPUs
+  (RFC 0061). The newest full run is from another host and cannot be the reference.
 - **Next step:** Add the four settings to the schema, and read each with
   `system_setting_value`.
 - **Done when:** the four values are settings, `make check` passes, and a quick capacity run
