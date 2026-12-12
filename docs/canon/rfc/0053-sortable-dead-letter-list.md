@@ -217,6 +217,14 @@ Its gate is lines 1 to 4 of smoke 3, with the same numbers. Line 4 applies to th
 smoke 2. Smoke 4 is the last change of the method: if a line fails, for any cause, the method
 gets no more changes and the developer decides.
 
+**Result of smoke 4 (2026-12-12).** Not evidence. The gate passes: the throttled time is 0
+in each measured round of each design; each reference round takes 1112 ms or more; each
+control is from 0.995 to 1.001; and each plan of the designs of smoke 2 is the same. So runs
+a and b use this method, at `CPU=8`:
+`node .agents/qa/swarm.js micro dead-letter-sort rfc0053-dead-letter-sort-a --cpu 8` and the
+same with `--sizes 10` and the name `rfc0053-dead-letter-sort-b`. Settings: `io_method`
+`worker`, `io_workers` 3, `max_parallel_workers_per_gather` 2.
+
 **Throttle rule for runs a to c (set 2026-12-12, before run a).**
 
 - A cell is valid only when its control is in range, and its reference and its control have no
