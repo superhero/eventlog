@@ -1,6 +1,6 @@
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { cpus, hostname, loadavg } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -2662,8 +2662,21 @@ const deadLetterChunk = 1000000;
 const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGroups[0]], small_group: [null, deadLetterGroups[9]], large_aggregate: [deadLetterAggregates[0], null] };
 // The reference, its control, and each other sort. The other columns run ascending only: a sort
 // costs the same in both directions.
+// Each `_serial` design calls a copy of the routine with no parallel workers (RFC 0053, "Change
+// after smoke 3").
 const deadLetterDesigns = { dead_lettered: ['dead lettered', false], control: ['dead lettered', false], dead_lettered_desc: ['dead lettered', true],
-  aggregate: ['aggregate', false], root: ['root', false], event: ['event', false], consumer_group: ['consumer group', false] };
+  aggregate: ['aggregate', false], root: ['root', false], event: ['event', false], consumer_group: ['consumer group', false],
+  dead_lettered_serial: ['dead lettered', false, true], aggregate_serial: ['aggregate', false, true], root_serial: ['root', false, true],
+  event_serial: ['event', false, true], consumer_group_serial: ['consumer group', false, true] };
+// The copy of the lineage routine with no parallel workers. The rest of the routine is the same.
+const deadLetterSerialFunction = () =>
+{
+  const source = readFileSync(new URL('../lineage/0083-consumer-queue-read-dead-letters.sql', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('CREATE FUNCTION consumer_queue_read_dead_letters'), source.lastIndexOf('$$;') + 3);
+  if (!body.includes('  SET enable_incremental_sort = OFF\n')) throw new Error('dead-letter-sort: the lineage routine changed; update its serial copy');
+  return body.replace('CREATE FUNCTION consumer_queue_read_dead_letters', 'CREATE OR REPLACE FUNCTION qa_micro_dead_letters_serial')
+    .replace('  SET enable_incremental_sort = OFF\n', '  SET enable_incremental_sort = OFF\n  SET max_parallel_workers_per_gather = 0\n');
+};
 const deadLetterKeys = { 'dead lettered': 'q.consumer_dead_lettered_queued_event', aggregate: 'q.aggregate', root: 'e.root', event: 'e.event', 'consumer group': 'q.consumer_group_name' };
 const deadLetterLimit = 1001;
 const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll("'", "''")}'`;
@@ -2762,10 +2775,10 @@ r AS
 // 500 ms.
 async function deadLetterReads(client, size, rounds)
 {
-  const read = (handled, [aggregate, group], [column, descending]) => `SELECT
+  const read = (handled, [aggregate, group], [column, descending, serial]) => `SELECT
   *
 FROM
-  consumer_queue_read_dead_letters (aggregate_filter => ${literal(aggregate)}, group_filter => ${literal(group)}, row_limit => ${deadLetterLimit}, handled_filter => ${handled}, sort_column => ${literal(column)}, descending => ${descending})`;
+  ${serial ? 'qa_micro_dead_letters_serial' : 'consumer_queue_read_dead_letters'} (aggregate_filter => ${literal(aggregate)}, group_filter => ${literal(group)}, row_limit => ${deadLetterLimit}, handled_filter => ${handled}, sort_column => ${literal(column)}, descending => ${descending})`;
   const where = (handled, [aggregate, group]) => [handled ? 'q.consumer_handled_queued_event IS NOT NULL' : 'q.consumer_dead_lettered_queued_event IS NOT NULL\n  AND q.consumer_handled_queued_event IS NULL',
     ...aggregate === null ? [] : [`q.aggregate = ${literal(aggregate)}`], ...group === null ? [] : [`q.consumer_group_name = ${literal(group)}`]].join('\n  AND ');
   const names = Object.keys(deadLetterDesigns);
@@ -2827,11 +2840,13 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
         client.off('notice', listen);
       }
       // Three warm-up rounds of one call give the time of each design: the minimum of its calls.
-      // From it come the calls of each round of that design: about 1000 ms, at least 3 and at
-      // most 2000. The control has the calls of the reference. A round of a design is the median
-      // of its calls, so the ratios do not depend on the number of calls. Each round records its
-      // real time and the quota pause of the container (cgroup v2 cpu.stat), read outside the
-      // timed calls (RFC 0053, "Change after smoke 2").
+      // From it comes a first number of calls for a round of 1200 ms. One more round of each
+      // design with that number, not recorded, gives its real time, and the calls become the
+      // first number times 1200 ms over that time, at least 3 and at most 2000. The control has
+      // the calls of the reference. A round of a design is the median of its calls, so the ratios
+      // do not depend on the number of calls. Each round records its real time and the quota
+      // pause of the container (cgroup v2 cpu.stat), read outside the timed calls (RFC 0053,
+      // "Change after smoke 2" and "Change after smoke 3").
       const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
       const throttled = async () =>
       {
@@ -2844,8 +2859,18 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
       {
         for (const design of balanced(names, round)) warm[design] = Math.min(warm[design], await time(design, 1));
       }
-      const calls = milliseconds => Math.max(3, Math.min(2000, Math.round(1000 / Math.max(milliseconds, 0.01))));
-      const repetitions = Object.fromEntries(names.map(name => [name, calls(warm[name === 'control' ? 'dead_lettered' : name])]));
+      const target = 1200;
+      const bounded = value => Math.max(3, Math.min(2000, Math.ceil(value)));
+      const first = Object.fromEntries(names.map(name => [name, bounded(target / Math.max(warm[name], 0.01))]));
+      const trial = {};
+      for (const design of balanced(names, 3))
+      {
+        const started = performance.now();
+        await time(design, first[design]);
+        trial[design] = performance.now() - started;
+      }
+      const calibrated = Object.fromEntries(names.map(name => [name, bounded(first[name] * target / Math.max(trial[name], 0.01))]));
+      const repetitions = Object.fromEntries(names.map(name => [name, calibrated[name === 'control' ? 'dead_lettered' : name]]));
       const measured = Math.max(...Object.values(warm)) <= 500 ? rounds : rounds / 2;
       const times = Object.fromEntries(names.map(name => [name, []]));
       const roundMs = Object.fromEntries(names.map(name => [name, []]));
@@ -5415,9 +5440,10 @@ FROM
   if (selected.has('dead-letter-sort'))
   {
     await client.query(rootsReadFunction.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
+    await client.query(deadLetterSerialFunction());
     await client.query("SET statement_timeout = 0;");
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
-    const { rows: [settings] } = await client.query("SELECT\n  pg_catalog.current_setting('work_mem') AS work_mem,\n  pg_catalog.current_setting('shared_buffers') AS shared_buffers,\n  pg_catalog.current_setting('random_page_cost') AS random_page_cost,\n  pg_catalog.current_setting('jit') AS jit;");
+    const { rows: [settings] } = await client.query("SELECT\n  pg_catalog.current_setting('work_mem') AS work_mem,\n  pg_catalog.current_setting('shared_buffers') AS shared_buffers,\n  pg_catalog.current_setting('random_page_cost') AS random_page_cost,\n  pg_catalog.current_setting('jit') AS jit,\n  pg_catalog.current_setting('io_method') AS io_method,\n  pg_catalog.current_setting('io_workers') AS io_workers,\n  pg_catalog.current_setting('max_parallel_workers_per_gather') AS max_parallel_workers_per_gather;");
     const report = { sizes_millions: DEAD_LETTER_SIZES, settings, seed_seconds: {}, counts: {}, limits: {}, cells: {} };
     let seeded = 0;
     for (const size of DEAD_LETTER_SIZES)
@@ -5465,6 +5491,7 @@ WHERE
     }
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
     await client.query("RESET statement_timeout;");
+    await client.query("DROP FUNCTION qa_micro_dead_letters_serial;");
     deadLetterSort.dead_letter_sort = report;
   }
   // The drain of a due backlog (RFC 0035): only when STEP names it.

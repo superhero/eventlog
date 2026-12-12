@@ -139,17 +139,24 @@ off during the seed.
 
 Each option permits a set of reads on the handled list at size 10:
 
-| Option                         | Reads that it permits on the handled list                |
-| ------------------------------ | -------------------------------------------------------- |
-| Now: each column, each filter  | each design, in each handled cell                        |
-| Group filter for other columns | the default column in each cell; the others with a group |
-| Default column only            | the default column (both directions) in each cell        |
+| Option                                    | Reads that it permits on the handled list                                   |
+| ----------------------------------------- | --------------------------------------------------------------------------- |
+| Now: each column, each filter             | each design, in each handled cell                                           |
+| Group filter for other columns            | the default column in each cell; the others with a group                    |
+| Default column only                       | the default column (both directions) in each cell                           |
+| A: group filter always (added 2026-12-12) | the default column (both directions), only in the cells with a group filter |
+| B: no parallel workers (added 2026-12-12) | as "Now", with the `_serial` designs in place of the others                 |
 
 - An option is fit when each read that it permits is below the upper limit.
 - The default column on the handled list with no group filter has no index that gives its
   order: the handled index starts with the group (lineage 0147). The plan shows if the read
   sorts all handled rows. If it does, the option "default column only" is not free, and the
   results say so.
+- Options A and B were added before run a (2026-12-12). A comes from the developer's rule for
+  a question with no answer in 30 minutes (see "Decisions applied"). B comes from smoke 3: each
+  read with parallel workers took 26 to 28 ms at 4 CPU, and about 21 ms of it was the start of
+  the workers. B sets `max_parallel_workers_per_gather = 0` on the routine, as `enable_sort`
+  is set now, and works on RDS.
 - The results rank the fit options by the reads that they permit, with the times. The
   developer decides open item 1.
 
@@ -180,6 +187,54 @@ the developer approves `CPU=4` for runs a to c:
 If the gate fails with no throttled time, the method gets no more changes. The developer then
 decides between a control range for this step, set before run a with its cause, and a
 decision on the plans alone.
+
+**Result of smoke 3 (2026-12-12).** Not evidence. Gate lines 3 and 4 pass: each control is
+from 0.997 to 1.002, and each plan is the same as in smoke 2. Lines 1 and 2 fail:
+
+- Line 1: the `root` and `event` designs were throttled in 3 cells (3 to 13 rounds). They read
+  4,000 to 26,000 log blocks in each call. Probable cause, not verified: the I/O workers of
+  PostgreSQL 18 run with the parallel workers, so 6 processes run against 4 CPUs.
+- Line 2: three reference rounds took 540 to 797 ms. The warm-up call is slower than a steady
+  call, so the calls were too few.
+
+The gate failed with throttled time, so the stop rule permits one more change.
+
+**Change after smoke 3 (2026-12-12, before smoke 4).** The rules, the cells, the seed, the
+rounds, the control range and the limit do not change.
+
+1. **Calls in two stages:** the minimum of 3 warm-up calls gives a first number of calls for
+   a round of 1200 ms. One round of each design with that number, in the balanced order and
+   not recorded, gives its real time. The calls are the first number times 1200 ms over that
+   time, rounded up, at least 3 and at most 2000. The control has the calls of the reference.
+2. **Quota:** `CPU=8`, the maximum of the option.
+3. **Record:** `io_method`, `io_workers` and `max_parallel_workers_per_gather` in `settings`.
+4. **Designs:** the five `_serial` designs of option B: each column ascending, with a copy of
+   the routine that sets `max_parallel_workers_per_gather = 0`.
+
+**Smoke 4 (set 2026-12-12, before it runs).**
+`node .agents/qa/swarm.js micro dead-letter-sort rfc0053-dead-letter-sort-smoke4 --sizes 1 --cpu 8`.
+Its gate is lines 1 to 4 of smoke 3, with the same numbers. Line 4 applies to the designs of
+smoke 2. Smoke 4 is the last change of the method: if a line fails, for any cause, the method
+gets no more changes and the developer decides.
+
+**Throttle rule for runs a to c (set 2026-12-12, before run a).**
+
+- A cell is valid only when its control is in range, and its reference and its control have no
+  throttled round.
+- The times of another design are evidence only when it has no throttled round. If it has one,
+  its times are marked and are not evidence. Its plan stays evidence.
+- A marked design that an option needs in a handled cell of size 10 counts as "not valid" for
+  the rule of run c.
+
+**Decisions applied (2026-12-12).** On 2026-12-11 the developer set a rule: a question with no
+answer in 30 minutes takes the recommendation. These questions had no answer, so these
+recommendations apply. The developer can change them before run a.
+
+- Runs a to c use the CPU quota of the smoke that passes its gate (`CPU=8` after smoke 4), and
+  not 0.5.
+- Option A is added to the options table.
+- In a cell that is not valid, only the times are excluded. The plans, the rows and the
+  buffers stay evidence (SOP 0006: their margin is 0).
 
 The reports go to `.agents/benchmarks/micro/`. With local Docker, the same runs are
 `make bench-micro STEP=dead-letter-sort [SIZES=...] OUTPUT=.agents/benchmarks/micro/<name>.json`.
