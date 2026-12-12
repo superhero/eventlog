@@ -125,7 +125,8 @@ fails the validity checks is not evidence.
      0035, 2026-12-12). At 0.5 CPU, `due-drain` needs about 5 to 6 hours (an estimate: no
      such run ended). They measure the drain of a due backlog (RFC 0035, "Drain of a due
      backlog"). Run the table in parts with `CELLS=<D>x<k>[,...]`. Such a cell keeps the
-     repeats and the cap of its table. A cell that is not in the table runs once, with a cap of 30 minutes.
+     repeats and the cap of its table. A cell that is not in the table runs once, with a cap
+     of 30 minutes.
      `BUDGET=<minutes>` stops the cells when the time is used up. Then the step runs the
      drift check and writes the report. After each repeat, the output file has the report
      so far, with `status: "partial"`. `due-drain` has its own validity checks: a noise

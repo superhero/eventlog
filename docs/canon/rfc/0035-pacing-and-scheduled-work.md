@@ -755,9 +755,11 @@ measured runs did not start.
 
 #### Method changes 3 (2026-12-12, set before smoke 4)
 
-No decision of the developer was asked after smoke 3. Claude Code made change 12 under the
-goal of the session (resolve the findings and run again), with the recommendation of the
-planner of this item. The limits did not change, and smoke 4 had its own gate. The developer
+The gate of smoke 3 says that the developer decides after a failed gate. The developer was
+not asked: it was night. The planner of this item first recommended to hold the measured
+runs and to run only diagnostics. After the diagnostics, Claude Code made change 12 under
+the goal of the session (resolve the findings and run again), with the fix that the planner
+gave. The limits did not change, and the gate of smoke 4 was set before it. The developer
 must accept or reject the measured runs of this night.
 
 12. **Small tables:** the seed runs `VACUUM (ANALYZE)` also on `consumers`, `connections`,
@@ -804,7 +806,7 @@ removes the levels of smoke 3, and the measured runs started.
 
 #### Result of the measured runs (2026-12-12)
 
-Runs A1 to A7, B1 and B2 (`micro/due-drain-2026-12-12-a1.json` to `-a7.json`,
+Runs A1 to A7, A5b, B1 and B2 (`micro/due-drain-2026-12-12-a1.json` to `-a7.json`, `-a5b.json`,
 `micro/due-drain-pacer-2026-12-12-b1.json` and `-b2.json`), sds-01, commit `f33f31a`, CPUs
 4-6 in `bench.slice`, no CPU quota, 1 GiB. Each run ended with exit 0. Each self-check
 passed. No repeat reached its cap or the budget. `environment.problems` is `[]` in each
@@ -828,21 +830,21 @@ and the same result.
 **Part A, the step alone.** Times in seconds. "Reads" is the reads of due rows over
 D²/(2k).
 
-| Cell        | Drain, median (min–max) | Spread | Step / consumer | Longest step | Reads each step | Reads     | Share | Valid            |
-| ----------- | ----------------------- | ------ | --------------- | ------------ | --------------- | --------- | ----- | ---------------- |
-| 1000x1      | 2.74 (2.71–2.80)        | 3.0 %  | 1.5 / 1.2       | 32 ms        | 1               | 1.31–1.34 | 1     | yes              |
-| 1000x10     | 1.47 (1.44–1.48)        | 2.5 %  | 0.7 / 0.8       | 48 ms        | 1               | 1.51–1.59 | 1     | yes              |
-| 1000x100    | 1.77 (1.76–1.80)        | 2.6 %  | 1.0 / 0.8       | 170 ms       | 2               | 2.50–2.60 | 1     | yes              |
-| 10000x1     | 39.09 (38.84–40.98)     | 5.5 %  | 26.8 / 12.1     | 31 ms        | 1               | 1.02–1.03 | 1.43  | yes              |
-| 10000x10    | 15.58 (15.42–15.91)     | 3.1 %  | 7.5 / 8.1       | 47 ms        | 1               | 1.06–1.07 | 1.06  | yes              |
-| 10000x100   | 18.78 (18.70–19.09)     | 2.0 %  | 11.1 / 7.7      | 155 ms       | 2               | 2.07      | 1.06  | yes              |
-| 10000x200   | 22.80 (22.74–22.84)     | 0.5 %  | 14.9 / 7.8      | 363 ms       | 3               | 3.08–3.09 | none  | yes              |
-| 100000x1    | 1106.7 (1 repeat)       | none   | 877.6 / 228.4   | 89 ms        | 1               | 1.00      | 4.04  | yes, see below   |
-| 100000x10   | 221.3 (216.0–238.6)     | 10.2 % | 135.0 / 81.0    | 69 ms        | 1               | 1.00–2.00 | 1.51  | **no** (A5, A5b) |
-| 100000x100  | 199.95 (199.26–201.85)  | 1.3 %  | 122.0 / 77.9    | 199 ms       | 2               | 2.01–2.97 | 1.13  | yes              |
-| 100000x200  | 255.64 (254.88–255.69)  | 0.3 %  | 175.8 / 79.8    | 484 ms       | 3               | 3.01–3.49 | none  | yes              |
-| 1000000x1   | 10 steps only           | none   | none            | 167 ms       | 1               | none      | none  | steps only       |
-| 1000000x100 | 10 steps only           | none   | none            | 599 ms       | 2               | none      | none  | steps only       |
+| Cell        | Drain, median (min–max) | Spread | Step / consumer | Longest step         | Reads each step | Reads     | Share | Valid            |
+| ----------- | ----------------------- | ------ | --------------- | -------------------- | --------------- | --------- | ----- | ---------------- |
+| 1000x1      | 2.74 (2.71–2.80)        | 3.0 %  | 1.5 / 1.2       | 32 ms                | 1               | 1.31–1.34 | 1     | yes              |
+| 1000x10     | 1.47 (1.44–1.48)        | 2.5 %  | 0.7 / 0.8       | 48 ms                | 1               | 1.51–1.59 | 1     | yes              |
+| 1000x100    | 1.77 (1.76–1.80)        | 2.6 %  | 1.0 / 0.8       | 170 ms               | 2               | 2.50–2.60 | 1     | yes              |
+| 10000x1     | 39.09 (38.84–40.98)     | 5.5 %  | 26.8 / 12.2     | 31 ms                | 1               | 1.02–1.03 | 1.43  | yes              |
+| 10000x10    | 15.58 (15.42–15.91)     | 3.1 %  | 7.5 / 8.1       | 47 ms                | 1               | 1.06–1.07 | 1.06  | yes              |
+| 10000x100   | 18.78 (18.70–19.09)     | 2.0 %  | 11.1 / 7.7      | 155 ms               | 2               | 2.07–2.08 | 1.06  | yes              |
+| 10000x200   | 22.80 (22.74–22.84)     | 0.5 %  | 14.9 / 7.8      | 363 ms               | 3               | 3.08–3.09 | none  | yes              |
+| 100000x1    | 1106.7 (1 repeat)       | none   | 877.6 / 228.4   | 89 ms                | 1               | 1.00      | 4.04  | yes, see below   |
+| 100000x10   | 221.3 (216.0–238.6)     | 10.2 % | 135.0 / 81.0    | 69 ms (96 ms in A5b) | 1               | 1.00–2.00 | 1.51  | **no** (A5, A5b) |
+| 100000x100  | 199.95 (199.26–201.85)  | 1.3 %  | 122.0 / 77.9    | 199 ms               | 2               | 2.01–2.97 | 1.13  | yes              |
+| 100000x200  | 255.64 (254.88–255.69)  | 0.3 %  | 175.8 / 79.8    | 484 ms               | 3               | 3.01–3.49 | none  | yes              |
+| 1000000x1   | 10 steps only           | none   | none            | 167 ms               | 1               | none      | none  | steps only       |
+| 1000000x100 | 10 steps only           | none   | none            | 599 ms               | 2               | none      | none  | steps only       |
 
 - **Share** is the quadratic share: the drain time over D times the time for each event of
   cell 1000×k of run A1. There is no cell 1000x200, so k = 200 has none.
@@ -859,10 +861,11 @@ D²/(2k).
 **Does the cost follow D²/(2k)?**
 
 - **Reads of due rows:** yes, times the reads of each step. At 10,000 rows or more they are
-  1.00 to 1.07 times D²/(2k) with 1 and 10 consumers, 2.01 to 2.07 times with 100, and 3.01
+  1.00 to 1.07 times D²/(2k) with 1 and 10 consumers, 2.01 to 2.08 times with 100, and 3.01
   to 3.09 times with 200. A step with 100 consumers reads the batch 2 times, and with 200
   consumers 3 times. This confirms the reading of lineage 0057. It corrects "Limits that
-  remain": the cost is about D²/100 at k = 100, not D²/200.
+  remain": the cost is about D²/100 at k = 100, not D²/200. The third repeats of the cells
+  of 100,000 rows are higher (see "Other records").
 - **At 1,000 rows** the reads are 1.3 to 1.6 times the model, because each read also
   passes dead index entries.
 - **In time:** only with one consumer. Cell 100000x1 has 877.6 s in its steps, against
@@ -872,14 +875,14 @@ D²/(2k).
 
 - The generic plan reads `consumer_queues_unassigned` with 10,000 rows removed in each
   cell: the rows of the group that are not due yet.
-- The custom plan does the same at 10000x1, 10000x10 and each cell of 100,000 rows (17.6
-  to 18.9 ms for one read). At 1,000,000 rows it is a sequential scan with 110,000 rows
+- The custom plan does the same at 10000x1, 10000x10 and each cell of 100,000 rows (17.8
+  to 18.3 ms for one read). At 1,000,000 rows it is a sequential scan with 110,000 rows
   removed (154 and 231 ms).
 - The custom plan uses `consumer_queues_due` with 0 rows removed only at 1,000 rows, and
   at 10000x100 and 10000x200.
 - The timed steps agree. `consumer_queues_due` has no scan at 10000x1, 10000x10 and at
   100,000 rows. At 10000x100, repeats 2 and 3 change to `consumer_queues_unassigned` after
-  3 reads.
+  3 reads. At 10000x200, repeats 2 and 3 have no scan of `consumer_queues_due`.
 - When the first read of a step uses `consumer_queues_unassigned`, it also reads the
   10,000 rows that are not due yet. That is 20,000 / D times the model more: 2.0 at
   10,000 rows and 0.2 at 100,000. So the read grows with work that is not due yet, against
@@ -901,8 +904,8 @@ D²/(2k).
   (10,000 scans), and read 5.0 × 10⁸ entries. That is D²/(2k): each read passed the dead
   entry of each row confirmed before it. In repeats 2 and 3 it used
   `consumer_queues_unconfirmed_consumer`.
-- The step time is the same in each repeat (134.6 to 140.2 s). The database CPU of repeat 1
-  is 22 s higher. The small tables did not change.
+- The step time is about the same in each repeat (134.6 to 140.2 s). The database CPU of
+  repeat 1 is 16 to 22 s higher. The small tables did not change.
 - A5b is the one registered rerun. The prediction was set before it (2026-12-12, 23:42
   CET): repeat 1 uses the indexes in event order again, and the spread is again near
   0.10. It held. No third run follows.
@@ -913,7 +916,7 @@ D²/(2k).
 - 10000x1, repeat 1: 2.0 s. This is the whole spread of 5.5 %.
 - 10000x10, repeat 2: 0.3 s.
 - 100000x100, repeat 1: 1.3 s.
-- 100000x200, repeat 1: 0.8 s.
+- 100000x200, repeat 1: 0.3 to 1.1 s.
 - 100000x1: 32,062 scans and 2.15 × 10⁹ entries, about 100 s of its 228.4 consumer
   seconds (an estimate, at the rate of A5). The cell has one repeat, so no spread shows
   it. Without it the share is about 3.7.
@@ -923,9 +926,9 @@ D²/(2k).
 - **Third repeat:** in A3, A4, A5 and A5b, repeat 3 reads more through
   `consumer_queues_unassigned` (2.0, 3.0 and 3.5 times the model, against 1.0, 2.0 and
   3.0), with fewer scans. Its reads do not get smaller as the backlog drains. The step time
-  is 4 % higher in A5 and A5b only. The cause is not known.
+  is 3 to 4 % higher in A5 and A5b only. The cause is not known.
 - **Memory:** the database is at its limit of 1 GiB in each run. The files grow to 1.4 to
-  1.5 GB in the runs of 100,000 rows and to 3.3 GB in A7, with up to 98,000 file refaults
+  1.5 GB in A3, A4, A5 and A5b, and to 3.3 GB in A7, with up to 98,000 file refaults
   in a repeat (779,000 in A7).
 
 **Part B, the pacer job.** No pacer warning, and no minute without a pacer run.

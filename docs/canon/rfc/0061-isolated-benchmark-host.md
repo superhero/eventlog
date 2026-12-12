@@ -211,9 +211,10 @@ reboot of sds-01. That list is all CPUs, so it has no effect.
 | Memory limit events of the database          | In 25 of the 28 runs.                                                                                                  |
 
 - "Other work" also counts kernel work for the database that its cgroup does not count.
-- The thermal counters rose by 319 from 13:31 to 14:05 on the same day, at the time of run b
-  of RFC 0053, which had a quota of 8 CPUs. With three database CPUs, turbo on, they did not
-  rise in 5 hours. So this session gives no reason to turn turbo off (question M7).
+- The thermal counters rose by 319 from 13:31 to 14:05 on the same day. Run b of RFC 0053,
+  with a quota of 8 CPUs, ran until 13:48, and the preparation of the next run followed.
+  The samples do not divide the two. With three database CPUs, turbo on, the counters did
+  not rise in 5 hours. So this session gives no reason to turn turbo off (question M7).
 - A frequency sample at the edge of a run shows 800 MHz when the CPU is idle at that moment.
   So the record does not give the frequency in the measured span. That is work for later.
 - In the `job-interval` run the database was idle, and the host had 41.9 s of CPU stall in
@@ -308,8 +309,8 @@ each 25 minutes.
 - A start gate from the busy share of the reserved CPUs, in place of the load gate.
 - The frequency and the thermal counters in the measured span.
 - A read of the `exec` events of Docker in a whole run, as the direct proof that no health
-  check runs. At smoke 1, Docker recorded no `exec` start of the database container in the
-  30 s after the start. The container record shows the health check `NONE` in each run.
+  check runs. A read of 30 s during smoke 1 showed no `exec` start of the database
+  container. The container record shows the health check `NONE` in each run.
 - SOP 0018, the change of ADR A09, and the cause of the load of the Docker daemons.
 
 ### Method changes
@@ -366,13 +367,11 @@ The throttle rule of RFC 0053 stays the only rule for each round.
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
-They ran on 2026-12-12: the reservation at about 18:35 and the restore at about 23:57, each
-as one `sudo` call. The read-back lines and the receipts of the runs showed the expected
-CPU lists ("Session of 2026-12-12: outcome").
-Claude Code runs them on sds-01, with the approval of the developer of 2026-12-12:
-one `sudo` call for the four lines of step 1, and one `sudo` call for the restore, after
-the queue. The read-back lines and the test containers run without `sudo`. Run them
-only when `docker ps --filter label=eventlog.qa.run` shows no container: a
+Claude Code ran them on sds-01 on 2026-12-12, with the approval of the developer: the four
+lines of step 1 at about 18:35 as one `sudo` call, and the restore at about 23:57 as one
+`sudo` call. The read-back lines and the test containers ran without `sudo`. They and the
+receipts of the runs showed the expected CPU lists ("Session of 2026-12-12: outcome"). Run
+the lines only when `docker ps --filter label=eventlog.qa.run` shows no container: a
 database container of a run in progress moves to other CPUs.
 
 ```sh
@@ -477,7 +476,7 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 - The cost of the health check with no other change. The paused share fell from 12.28 % to
   0.12 % of one core with three changes together, but only the health check adds processes
   to an idle container.
-- What the Docker daemons of sds-01 do with 1.4 cores when no benchmark runs.
+- What the Docker daemons of sds-01 do with about 1.5 cores when no benchmark runs.
 - Why the times on sds-01 are about 5 times the times of the earlier host (RFC 0035). The
   outcome of the session gives a factor of about 6 for one drain cell, for three causes
   together.
