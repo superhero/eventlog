@@ -508,6 +508,7 @@ Design (lineage 0057):
   step costs about D²/(2k) row reads for k up to 100, and about D²/200 above that. With one
   free consumer the batch gains nothing. Work past its deadline that the step has not
   expired yet is removed by filter in the live query, for at most one pacer round.
+  Measured 2026-12-12: see "Result of the measured runs" below.
 
 Result (2026-11-29):
 
@@ -754,6 +755,11 @@ measured runs did not start.
 
 #### Method changes 3 (2026-12-12, set before smoke 4)
 
+No decision of the developer was asked after smoke 3. Claude Code made change 12 under the
+goal of the session (resolve the findings and run again), with the recommendation of the
+planner of this item. The limits did not change, and smoke 4 had its own gate. The developer
+must accept or reject the measured runs of this night.
+
 12. **Small tables:** the seed runs `VACUUM (ANALYZE)` also on `consumers`, `connections`,
     `connections_closed` and `consumer_group_paces`. After each repeat, `remove` also
     deletes the stand-in consumers of the group and their connections. Part A turns
@@ -787,6 +793,183 @@ The gate of smoke 4. All must hold:
 
 One smoke only. If it fails, the measured runs do not start, and the developer decides.
 If it passes, the measured runs above start in the same state.
+
+#### Result of smoke 4 (2026-12-12)
+
+Smoke 4 (`micro/due-drain-smoke-4.json`, commit `f33f31a`) passes its gate. Noise control
+1.0196. Drift 0.9907. Spread 0.040 for cell 1000x1 and 0.032 for cell 1000x10. The consumer
+seconds of the 18 drains of 1000x10 are in a range of 4.9 %. `consumers.rows` is k in each
+repeat, and no table had an autoanalyze. `environment.problems` is `[]`. So change 12
+removes the levels of smoke 3, and the measured runs started.
+
+#### Result of the measured runs (2026-12-12)
+
+Runs A1 to A7, B1 and B2 (`micro/due-drain-2026-12-12-a1.json` to `-a7.json`,
+`micro/due-drain-pacer-2026-12-12-b1.json` and `-b2.json`), sds-01, commit `f33f31a`, CPUs
+4-6 in `bench.slice`, no CPU quota, 1 GiB. Each run ended with exit 0. Each self-check
+passed. No repeat reached its cap or the budget. `environment.problems` is `[]` in each
+run. The times are for this host and state only.
+
+| Run | Noise control | Drift  | Load at the start |
+| --- | ------------- | ------ | ----------------- |
+| A1  | 1.0012        | 1.0296 | 1.10              |
+| A2  | 1.0074        | 1.0084 | 1.07              |
+| A3  | 1.0117        | 1.0134 | 7.51              |
+| A4  | 1.0108        | 1.0270 | 1.24              |
+| A5  | 1.0075        | 1.0194 | 8.21              |
+| A5b | 1.0102        | 1.0426 | 0.78              |
+| A6  | 1.0098        | 1.0308 | 1.60              |
+| A7  | 1.0071        | 1.0167 | 0.92              |
+
+The noise control and the drift are in their limits in each run. In A5 the load at the
+start of the step was 8.21, in a load peak, after the gate of the adapter. A5b had 0.78
+and the same result.
+
+**Part A, the step alone.** Times in seconds. "Reads" is the reads of due rows over
+D²/(2k).
+
+| Cell        | Drain, median (min–max) | Spread | Step / consumer | Longest step | Reads each step | Reads     | Share | Valid            |
+| ----------- | ----------------------- | ------ | --------------- | ------------ | --------------- | --------- | ----- | ---------------- |
+| 1000x1      | 2.74 (2.71–2.80)        | 3.0 %  | 1.5 / 1.2       | 32 ms        | 1               | 1.31–1.34 | 1     | yes              |
+| 1000x10     | 1.47 (1.44–1.48)        | 2.5 %  | 0.7 / 0.8       | 48 ms        | 1               | 1.51–1.59 | 1     | yes              |
+| 1000x100    | 1.77 (1.76–1.80)        | 2.6 %  | 1.0 / 0.8       | 170 ms       | 2               | 2.50–2.60 | 1     | yes              |
+| 10000x1     | 39.09 (38.84–40.98)     | 5.5 %  | 26.8 / 12.1     | 31 ms        | 1               | 1.02–1.03 | 1.43  | yes              |
+| 10000x10    | 15.58 (15.42–15.91)     | 3.1 %  | 7.5 / 8.1       | 47 ms        | 1               | 1.06–1.07 | 1.06  | yes              |
+| 10000x100   | 18.78 (18.70–19.09)     | 2.0 %  | 11.1 / 7.7      | 155 ms       | 2               | 2.07      | 1.06  | yes              |
+| 10000x200   | 22.80 (22.74–22.84)     | 0.5 %  | 14.9 / 7.8      | 363 ms       | 3               | 3.08–3.09 | none  | yes              |
+| 100000x1    | 1106.7 (1 repeat)       | none   | 877.6 / 228.4   | 89 ms        | 1               | 1.00      | 4.04  | yes, see below   |
+| 100000x10   | 221.3 (216.0–238.6)     | 10.2 % | 135.0 / 81.0    | 69 ms        | 1               | 1.00–2.00 | 1.51  | **no** (A5, A5b) |
+| 100000x100  | 199.95 (199.26–201.85)  | 1.3 %  | 122.0 / 77.9    | 199 ms       | 2               | 2.01–2.97 | 1.13  | yes              |
+| 100000x200  | 255.64 (254.88–255.69)  | 0.3 %  | 175.8 / 79.8    | 484 ms       | 3               | 3.01–3.49 | none  | yes              |
+| 1000000x1   | 10 steps only           | none   | none            | 167 ms       | 1               | none      | none  | steps only       |
+| 1000000x100 | 10 steps only           | none   | none            | 599 ms       | 2               | none      | none  | steps only       |
+
+- **Share** is the quadratic share: the drain time over D times the time for each event of
+  cell 1000×k of run A1. There is no cell 1000x200, so k = 200 has none.
+- **Lock hold:** each cell is within 750 ms. The largest D within the limit is 1,000,000 for
+  k = 1 and k = 100, and 100,000 for k = 10 and k = 200, the largest sizes that ran. At
+  1,000,000 × 100 the longest of 10 steps is 599 ms, near the limit. At k = 200 the step is
+  long also with few rows: its median is 303 ms at 10,000 rows.
+- **By k at one D:** each pair of valid cells differs outside its spread. The drain with 10
+  consumers is the shortest at 1,000 and at 10,000 rows. With 100 and 200 consumers the
+  step time rises again: 7.5 s, 11.1 s and 14.9 s at 10,000 rows.
+- **By D at one k:** from 10,000 to 100,000 rows the time rises 28 times with one
+  consumer, and 10.6 times with 100 consumers.
+
+**Does the cost follow D²/(2k)?**
+
+- **Reads of due rows:** yes, times the reads of each step. At 10,000 rows or more they are
+  1.00 to 1.07 times D²/(2k) with 1 and 10 consumers, 2.01 to 2.07 times with 100, and 3.01
+  to 3.09 times with 200. A step with 100 consumers reads the batch 2 times, and with 200
+  consumers 3 times. This confirms the reading of lineage 0057. It corrects "Limits that
+  remain": the cost is about D²/100 at k = 100, not D²/200.
+- **At 1,000 rows** the reads are 1.3 to 1.6 times the model, because each read also
+  passes dead index entries.
+- **In time:** only with one consumer. Cell 100000x1 has 877.6 s in its steps, against
+  about 150 s for 100,000 steps at the step time of cell 1000x1.
+
+**Plan row: failed.** The limit stays.
+
+- The generic plan reads `consumer_queues_unassigned` with 10,000 rows removed in each
+  cell: the rows of the group that are not due yet.
+- The custom plan does the same at 10000x1, 10000x10 and each cell of 100,000 rows (17.6
+  to 18.9 ms for one read). At 1,000,000 rows it is a sequential scan with 110,000 rows
+  removed (154 and 231 ms).
+- The custom plan uses `consumer_queues_due` with 0 rows removed only at 1,000 rows, and
+  at 10000x100 and 10000x200.
+- The timed steps agree. `consumer_queues_due` has no scan at 10000x1, 10000x10 and at
+  100,000 rows. At 10000x100, repeats 2 and 3 change to `consumer_queues_unassigned` after
+  3 reads.
+- When the first read of a step uses `consumer_queues_unassigned`, it also reads the
+  10,000 rows that are not due yet. That is 20,000 / D times the model more: 2.0 at
+  10,000 rows and 0.2 at 100,000. So the read grows with work that is not due yet, against
+  the design of audit A1.
+- `reads_over_model` in the reports counts only `consumer_queues_due`, so it is 0 in these
+  cells. The table above uses the reads of both indexes from `index_changes`, less the
+  rows that are not due.
+
+**Cell 100000x10 is not valid.** The limit stays.
+
+| Run | Drain of repeats 1, 2, 3 | Consumer seconds  | Spread |
+| --- | ------------------------ | ----------------- | ------ |
+| A5  | 238.6, 216.0, 221.3      | 103.9, 80.9, 81.0 | 10.2 % |
+| A5b | 239.0, 216.7, 220.8      | 104.1, 81.5, 81.2 | 10.1 % |
+
+- The cause is the harness, not the product: the read of the stand-in consumers in
+  `qa_micro_due_drain`, which finds the assigned rows in event order.
+- In repeat 1 it used `consumer_queues_unconfirmed_event` and `consumer_queues_unconfirmed`
+  (10,000 scans), and read 5.0 × 10⁸ entries. That is D²/(2k): each read passed the dead
+  entry of each row confirmed before it. In repeats 2 and 3 it used
+  `consumer_queues_unconfirmed_consumer`.
+- The step time is the same in each repeat (134.6 to 140.2 s). The database CPU of repeat 1
+  is 22 s higher. The small tables did not change.
+- A5b is the one registered rerun. The prediction was set before it (2026-12-12, 23:42
+  CET): repeat 1 uses the indexes in event order again, and the spread is again near
+  0.10. It held. No third run follows.
+- Why the first repeat chooses these indexes is not known.
+
+**The same harness read in valid cells:**
+
+- 10000x1, repeat 1: 2.0 s. This is the whole spread of 5.5 %.
+- 10000x10, repeat 2: 0.3 s.
+- 100000x100, repeat 1: 1.3 s.
+- 100000x200, repeat 1: 0.8 s.
+- 100000x1: 32,062 scans and 2.15 × 10⁹ entries, about 100 s of its 228.4 consumer
+  seconds (an estimate, at the rate of A5). The cell has one repeat, so no spread shows
+  it. Without it the share is about 3.7.
+
+**Other records:**
+
+- **Third repeat:** in A3, A4, A5 and A5b, repeat 3 reads more through
+  `consumer_queues_unassigned` (2.0, 3.0 and 3.5 times the model, against 1.0, 2.0 and
+  3.0), with fewer scans. Its reads do not get smaller as the backlog drains. The step time
+  is 4 % higher in A5 and A5b only. The cause is not known.
+- **Memory:** the database is at its limit of 1 GiB in each run. The files grow to 1.4 to
+  1.5 GB in the runs of 100,000 rows and to 3.3 GB in A7, with up to 98,000 file refaults
+  in a repeat (779,000 in A7).
+
+**Part B, the pacer job.** No pacer warning, and no minute without a pacer run.
+
+| Cell       | Drain, median (min–max) | Spread | Events each second | Pacer runs | Valid |
+| ---------- | ----------------------- | ------ | ------------------ | ---------- | ----- |
+| 1000x1     | 120.6 (112.1–120.6)     | 7.1 %  | 8.3 to 8.9         | 2 to 3     | yes   |
+| 10000x1    | 1219.4 (1 repeat)       | none   | 8.2                | 21         | yes   |
+| 10000x10   | 132.4 (132.2–132.4)     | 0.2 %  | 75.5               | 3          | yes   |
+| 10000x100  | 21.7 (21.6–21.8)        | 1.1 %  | 460                | 1          | yes   |
+| 100000x10  | 1415.0 (1 repeat)       | none   | 70.7               | 24         | yes   |
+| 100000x100 | 259.4 (1 repeat)        | none   | 386                | 5          | yes   |
+
+- The pacer round sets the time with 1 and 10 consumers: about 0.12 to 0.14 s for each
+  step. So the job drains about 8 events each second for each free consumer. With 100
+  consumers the step sets the time.
+- With one consumer, 10,000 rows take 20 minutes. 100,000 rows with one consumer were not
+  measured in part B. At 8.2 events each second they take about 3.4 hours (computed).
+- Cell 1000x1: repeat 1 had 2 pacer runs, and repeats 2 and 3 had 3. The 8.5 s between
+  them fit one pause between two pacer runs.
+- The time from the seed to the first pacer run was 3 to 55 s.
+- The pacer read `consumer_queues_unassigned` in each repeat but the first of 1000x1.
+
+**Answers, by the rules set before the runs:**
+
+1. A drain after downtime with the pacer job takes D / k steps of about 0.12 to 0.14 s:
+   2 minutes for 1,000 rows with one consumer, 24 minutes for 100,000 rows with 10, and
+   4.3 minutes for 100,000 rows with 100.
+2. The reads follow D²/(2k), times 2 with 100 consumers and times 3 with 200. In time,
+   this cost shows only with one consumer.
+3. No step was longer than 750 ms, up to 1,000,000 rows.
+4. The Plan row fails, and cell 100000x10 is not valid. Neither limit changed.
+
+**Open, for the developer:**
+
+- Decide if the design must change. The findings for the product:
+  - the plan of the batch read at 10,000 rows and more;
+  - the second and third read of the batch at 100 and 200 consumers;
+  - the pacer round with few consumers;
+  - the cost of a confirmation with the statistics of the small tables (smoke 3).
+- Method change 13, not made: let the harness find the assigned rows from the end of
+  `consumer_queues_last_assigned` for each consumer, as `consumer_queues_select_consumer`
+  does. Then one smoke with the gate, and part A again (about 70 minutes).
+- Not measured: the dead entries of the unconfirmed indexes in the reads of the product.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 

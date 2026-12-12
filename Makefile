@@ -595,7 +595,8 @@ PERFORMANCE
       about 2, watcher-loop about 105, watcher-setting about 9, setting-read
       about 22, setting-cache about 15, job-interval about 14, setting-retry
       about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
-      due-drain about 300 to 360, due-drain-pacer about 90,
+      due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
+      quota; due-drain about 300 to 360 at 0.5 CPU),
       event-id about 53, and event-id-reads about 200 (estimate).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
@@ -613,8 +614,9 @@ PERFORMANCE
       CELLS gives the cells of the due-drain steps as <D>x<k> (D due rows from 1 to
       1,000,000, k consumers from 1 to 200). A cell of the table of RFC 0035
       keeps its repeats and cap. Another cell runs once, with a cap of 30
-      minutes. Without CELLS, the whole table runs: about 5 to 6 hours for
-      due-drain, so run it in parts with CELLS (RFC 0035).
+      minutes. Without CELLS, the whole table runs: about 70 minutes for
+      due-drain on reserved CPUs with no CPU quota, and about 5 to 6 hours at
+      0.5 CPU, so run it in parts with CELLS (RFC 0035).
       BUDGET sets the time of the due-drain steps in minutes, from their start.
       When it is used up, the steps stop their cells, run the drift check,
       and write the report. After each repeat, the report so far is in OUTPUT,
