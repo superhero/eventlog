@@ -313,6 +313,17 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     await client.query("UPDATE\n  consumer_queues AS q\nSET\n  consumer_expired_queued_event = pg_catalog.now()\nWHERE\n  q.consumer_group_name = $1\n  AND q.consumer_id IS NULL\n  AND q.consumer_due_queued_event IS NOT NULL\n  AND q.consumer_expired_queued_event IS NULL;", [group]);
     await client.query("COMMIT;");
   };
+  // After its repeat, the rows of a group leave the tables, with the triggers off. So the time
+  // for each event does not rise with the number of groups in one server (RFC 0035, change 10).
+  const remove = async group =>
+  {
+    await client.query("BEGIN;");
+    await client.query("SET LOCAL session_replication_role = REPLICA;");
+    await client.query("DELETE FROM consumer_queues AS q\nWHERE q.consumer_group_name = $1;", [group]);
+    await client.query("DELETE FROM aggregates AS a\nWHERE a.aggregate = $1;", [group]);
+    await client.query("DELETE FROM log AS l\nWHERE l.aggregate = $1;", [group]);
+    await client.query("COMMIT;");
+  };
   // One repeat of part A. The budget stops only a repeat of a cell.
   const drain = async (prefix, cell, withPlans, budgeted) =>
   {
@@ -362,6 +373,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     const drained = remaining === 0;
     if (drained) await verify(group, cell.size);
     await retire(group);
+    await remove(group);
     if (drained && steps.length !== Math.ceil(cell.size / cell.consumers)) throw new Error(`due-drain: ${group} took ${steps.length} steps, not ${Math.ceil(cell.size / cell.consumers)}`);
     const stride = Math.max(1, Math.ceil(steps.length / 500));
     let left = cell.size;
@@ -459,7 +471,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     autovacuumOff = false;
     await aggregatesAutovacuum('RESET (autovacuum_enabled)');
   }
-  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment });
+  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment });
   await client.query("RESET statement_timeout;");
   return snapshot();
 }
@@ -512,7 +524,7 @@ async function firstRun(client, committed)
 }
 
 // Part B: the real pacer job drains each backlog, while a second session consumes.
-async function pacerDrain({ client, container, cells, seed, verify, retire, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment })
+async function pacerDrain({ client, container, cells, seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment })
 {
   const time = value => new Date(value).getTime();
   const consumer = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
@@ -572,6 +584,8 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, fact
         await retire(group);
         const times = (await client.query("SELECT\n  pg_catalog.min(q.consumer_assigned_queued_event) AS first,\n  pg_catalog.max(q.consumer_assigned_queued_event) AS last\nFROM\n  consumer_queues AS q\n  JOIN log AS e ON e.event_id = q.event_id\nWHERE\n  q.consumer_group_name = $1\n  AND e.root LIKE 'd%';", [group])).rows[0];
         const runs = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs,\n  pg_catalog.count(DISTINCT pg_catalog.date_trunc('minute', d.start_time))::INTEGER AS minutes\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.start_time >= $1::TIMESTAMPTZ\n  AND d.start_time <= pg_catalog.clock_timestamp();", [from])).rows[0];
+        // The times are read, so the rows of the group can go (change 10).
+        await remove(group);
         const lastAssigned = times.last ? time(times.last) : Date.now();
         const wholeMinutes = Math.floor((lastAssigned - time(from)) / 60000);
         repeats.push({ group, drained, consumed, pacer_wait_seconds: (time(from) - time(committed)) / 1000, drain_seconds: drained ? (lastAssigned - time(from)) / 1000 : null,

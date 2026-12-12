@@ -564,16 +564,16 @@ Times are for this host only. Ratios and read counts do not depend on it.
 
 Validity (provisional, SOP 0006):
 
-| Check         | Valid when                                                                                                                                                                                          |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host          | The 1-minute load of sds-01 is below 8 at the start (16 threads; the adapter checks it). The load at the start and the end of each repeat is recorded.                                              |
-| Noise control | Part A starts with the cell 1000x10, 5 times as `reference` and 5 times as `control`, in the order ABBA. The median of control over reference is from 0.98 to 1.02. If not, part A is not evidence. |
-| Drift         | The cell 1000x10 runs 3 times more after the cells. The end median over the start median is from 0.90 to 1.10. If not, the large cells get a flag.                                                  |
-| Repeats       | In a cell with 3 or more repeats, (max − min) / median of the drain time is at most 10 %. If not, the cell is not valid.                                                                            |
-| Plan          | The batch read uses `consumer_queues_due` with 0 rows removed, custom and generic. Margin 0.                                                                                                        |
-| Complete      | Each due row is assigned once and finished, in the event order. No row expired, and no passed due row is left. In part A, a drain takes ceil(D/k) steps. If not, the run fails.                     |
-| Cap           | A repeat at its cap is "not drained", with the rows left. It is never a drain time. In part B, the part then stops, because the rows left would change the next cell.                               |
-| Part B        | No log line `the pacer step of group <group> failed`, and a pacer run starts in each whole minute of the drain.                                                                                     |
+| Check         | Valid when                                                                                                                                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host          | The 1-minute load of sds-01 is below 8 at the start (16 threads; the adapter checks it). The load at the start and the end of each repeat is recorded. The load gate stays at 8 as a headroom check. The `environment` block must show no problem (RFC 0061). |
+| Noise control | Part A starts with the cell 1000x10, 5 times as `reference` and 5 times as `control`, in the order ABBA. The median of control over reference is from 0.98 to 1.02. If not, part A is not evidence.                                                           |
+| Drift         | The cell 1000x10 runs 3 times more after the cells. The end median over the start median is from 0.90 to 1.10. If not, the large cells get a flag.                                                                                                            |
+| Repeats       | In a cell with 3 or more repeats, (max − min) / median of the drain time is at most 10 %. If not, the cell is not valid.                                                                                                                                      |
+| Plan          | The batch read uses `consumer_queues_due` with 0 rows removed, custom and generic. Margin 0.                                                                                                                                                                  |
+| Complete      | Each due row is assigned once and finished, in the event order. No row expired, and no passed due row is left. In part A, a drain takes ceil(D/k) steps. If not, the run fails.                                                                               |
+| Cap           | A repeat at its cap is "not drained", with the rows left. It is never a drain time. In part B, the part then stops, because the rows left would change the next cell.                                                                                         |
+| Part B        | No log line `the pacer step of group <group> failed`, and a pacer run starts in each whole minute of the drain.                                                                                                                                               |
 
 - **Comparison, no target time:** the RFC gives the drain time of each cell, and compares
   the cells of one k by D, and the cells of one D by k. Two cells differ only outside their
@@ -587,7 +587,7 @@ Validity (provisional, SOP 0006):
   step longer than 750 ms is too slow. The RFC gives, for each k, the largest D whose
   longest step is within the limit.
 - **Not measured:** a paced group; deadlines (the step expires all passed rows in one
-  transaction under the group lock); missed schedule runs; many groups; more than 0.5 CPU;
+  transaction under the group lock); missed schedule runs; many groups; a CPU quota of 0.5;
   RDS; a full drain of 1,000,000 rows.
 - **Runs:** first a smoke, not a result:
   `make bench-micro STEP=due-drain CELLS=1000x1,1000x10 OUTPUT=.agents/benchmarks/micro/due-drain-smoke.json`.
@@ -660,8 +660,66 @@ Open points from the smoke:
   PREPARE of the harness, with the mode forced. The timed steps did not use it, so the
   table shows no effect. The result says so. The steps do not force `plan_cache_mode`.
 - At k = 1, the reads of each step are equal to D.
+- In smoke 2 the seed time rose from 7.4 s to 15.1 s over 14 groups. Item 10 is the answer
+  to this drift.
 
 The Validity table and the limit of 750 ms stay as they are.
+
+#### Method changes 2 (2026-12-12, set before smoke 3)
+
+Smokes 1 and 2 had a CPU quota of 0.5 and the health check of the container library. In
+smoke 2 the drift was 1.23. In the same server, the seed time rose from 7.4 s to 15.1 s over
+14 groups, and the noise drains from 6.9 s to 8.9 s. So the time for each event rises with
+the number of groups in the server. The reserved CPUs probably do not remove this drift.
+
+10. **Rows of earlier groups:** after `retire`, each repeat deletes the rows of its group
+    from `consumer_queues`, `aggregates` and `log`, with the triggers off. Part B deletes
+    them after it reads the assignment times. The events of the group under
+    `system consumer coordination` (for example "event finalized"), its contract, its
+    subscription, its consumers and its empty partition of `aggregates` stay. No table refers
+    to `log` or `consumer_queues` with a foreign key. Thus a later group does not read the
+    rows of an earlier group.
+11. **Host and size (RFC 0061, question M15, answered 2026-12-12):** the runs use the
+    reserved CPUs of sds-01: `CPUSET=4-6 CGROUP_PARENT=bench.slice`, with no CPU quota, no
+    swap, and no health check after the start. The times are for three reserved threads of
+    this host. The limit of 750 ms stays. Each repeat records the `environment` block at
+    its start and its end (RFC 0061).
+
+**Smoke 3, proof and not evidence.** `<state>` is the state that RFC 0061 sets for the night,
+for example `--cpuset 4-6 --cgroup-parent bench.slice`:
+
+```sh
+node .agents/qa/swarm.js micro due-drain due-drain-smoke-3 --cells 1000x1,1000x10 <state> \
+  --max-load 8 --budget 20 --timeout 30 --deadline 40
+```
+
+The gate of smoke 3: the step ends; each self-check passes; the noise control is from 0.98
+to 1.02; the drift is from 0.90 to 1.10; and the `environment` block shows no problem. If
+the gate fails, the measured runs do not start, and the developer decides.
+
+**The measured runs**, in the order of the table above, each with `--max-load 8`. A run does
+not start when it cannot end before 07:30 (its deadline):
+
+```sh
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a1 \
+  --cells 1000x1,1000x10,1000x100 <state> --budget 20 --timeout 35 --deadline 45
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a2 \
+  --cells 10000x1,10000x10,10000x100,10000x200 <state> --budget 45 --timeout 65 --deadline 75
+node .agents/qa/swarm.js micro due-drain-pacer due-drain-pacer-2026-12-12-b1 \
+  --cells 1000x1,10000x10,10000x100,10000x1 <state> --budget 50 --timeout 70 --deadline 80
+node .agents/qa/swarm.js micro due-drain-pacer due-drain-pacer-2026-12-12-b2 \
+  --cells 100000x10,100000x100 <state> --budget 90 --timeout 115 --deadline 125
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a3 \
+  --cells 100000x100 <state> --budget 60 --timeout 80 --deadline 90
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a4 \
+  --cells 100000x200 <state> --budget 60 --timeout 80 --deadline 90
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a5 \
+  --cells 100000x10 <state> --budget 80 --timeout 100 --deadline 110
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a6 \
+  --cells 100000x1 <state> --budget 110 --timeout 130 --deadline 140
+node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a7 \
+  --cells 1000000x1,1000000x100 <state> --budget 40 --timeout 60 --deadline 70
+```
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
