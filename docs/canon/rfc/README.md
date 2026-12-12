@@ -57,7 +57,7 @@
 | [0053](0053-sortable-dead-letter-list.md)          | Sortable dead letter list                         | 2026-12-07                     | Option A built, benchmark open                                            |
 | [0054](0054-admin-portal-design.md)                | Admin portal design                               | 2026-12-04 to 2026-12-07       | Accepted, base of the portal                                              |
 | [0055](0055-roots-projection.md)                   | Roots projection                                  | 2026-12-12                     | Variant E chosen and built; step 4 done                                   |
-| [0056](0056-sequential-event-id.md)                | Sequential event ID                               | 2026-12-07                     | Open, benchmark first                                                     |
+| [0056](0056-sequential-event-id.md)                | Sequential event ID                               | 2026-12-07                     | Open, steps 1 and 2 done                                                  |
 | [0057](0057-consumers-that-die-with-work.md)       | Consumers that die with work in flight            | 2026-12-08                     | Option A built as recovery modes; others open                             |
 | [0058](0058-central-configuration.md)              | Central configuration                             | 2026-12-09                     | Built; review rounds 1 to 14, the last with no findings; benchmarks open  |
 | [0059](0059-make-target-tests.md)                  | Tests of the make targets and the config commands | 2026-12-09                     | Built; layer 1 passes, layer 2 passes 4 of 4 since 2026-12-11             |

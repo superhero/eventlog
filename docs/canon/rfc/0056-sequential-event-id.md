@@ -1,7 +1,7 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: open, step 1 done, run c
-of step 2 to come
+2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: steps 1 and 2 done,
+the developer decides on the build
 
 ## Proposal
 
@@ -280,8 +280,7 @@ rounds, the p25 is the lowest ratio and the p75 is the median.
 ### State after these runs
 
 - Step 1 is complete. The cost of the ID and of the append is no reason against option B.
-- Step 2 is not complete. Run c gives the sizes of the log and the queues, and the times of
-  the reads with more rounds (see "Method of run c of step 2").
+- Step 2 was not complete after runs a and b. See "Results of run c of step 2".
 
 ## Method of run c of step 2 (set 2026-12-12, before run c)
 
@@ -312,9 +311,152 @@ is the third run that "Runs" permits. These changes are made before run c:
 - **No valid control.** A read with no valid control in runs a, b and c has no time
   verdict. Its rows, plans and buffers are its result.
 
+## Results of run c of step 2 (2026-12-12)
+
+The proof and run c are on sds-01, with 0.5 CPU and 1 GiB for the database, at commit
+1206700. The method was set in commit 0bb8d9b, before the proof.
+
+| Run                                    | Start (UTC)      | Minutes | Load at start, end | Valid controls |
+| -------------------------------------- | ---------------- | ------- | ------------------ | -------------- |
+| `rfc0056-event-id-reads-smoke` (proof) | 2026-12-12 06:35 | 55      | 5.88, 4.65         | 7 of 8         |
+| `rfc0056-event-id-reads-c`             | 2026-12-12 12:57 | 160     | 0.54, 0.31         | 12 of 16       |
+
+- **Proof.** It passes its gate: the step ends, no size is 0, and 7 of its 8 controls are
+  in the range. It is not evidence.
+- **Method.** Run c follows "Method of run c of step 2", with one difference: a round has
+  at most 2,000 calls. Thus the calls of a round of a short read take 0.5 to 1.4 seconds,
+  and the round takes 1.8 to 5.7 seconds with its quota pauses. Each round has a quota
+  pause. No plan has a parallel worker.
+- **Rows.** Each copy of a table has the same number of rows with each key. Each design
+  returns the rows of `uuid` in each read.
+- **Plans.** The indexes and the buffers agree with runs a and b. A roots page reads about
+  100 buffers more with a `BIGINT` key. The other reads differ by 5 % at most.
+
+### Sizes
+
+Each size is a table with its indexes, in MB. The queues have 1.1 rows for each event.
+
+| Table             | 1M, UUID | 1M, `BIGINT` | 10M, UUID | 10M, `BIGINT` | Change  |
+| ----------------- | -------- | ------------ | --------- | ------------- | ------- |
+| Log               | 342.6    | 334.1        | 3,426.6   | 3,340.3       | −2.5 %  |
+| `aggregates`      | 189.1    | 172.8        | 1,877.5   | 1,714.2       | −8.7 %  |
+| `consumer_queues` | 317.9    | 299.6        | 3,173.5   | 2,990.6       | −5.8 %  |
+| Sum               | 849.6    | 806.6        | 8,477.6   | 8,045.1       | −5.1 %  |
+| Log of option C   |          | 377.3        |           | 3,771.4       | +10.1 % |
+
+- Option B makes the three tables 5.1 % smaller: 433 MB at 10 million events.
+- The log table has the same size with each key (3,125.8 and 3,125.9 MB at 10 million
+  events): 16 bytes of UUID against 8 + 8 bytes. The gain of the log is in its primary key,
+  300.8 MB against 214.4 MB. The size of the `BIGINT` log includes the BRIN index of the
+  removed design.
+- With option C, the sum is 8,476.2 MB, the same as now. The UUID column and its index use
+  the gain of the other tables.
+
+### Times
+
+Each ratio is `bigint_search` to `uuid` in run c, with its p25 to p75, from 40 rounds (10
+rounds for the statistics reads at 10 million events). "Result" is the first valid run of
+the read ("Runs").
+
+| Read                     | Events | Control c | Ratio in run c    | Run c        | Result         |
+| ------------------------ | ------ | --------- | ----------------- | ------------ | -------------- |
+| Timeline, short root     | 1M     | 0.979     | 0.97 (0.94–0.98)  | not evidence | none           |
+| Timeline, typical root   | 1M     | 1.005     | 0.99 (0.96–1.01)  | equally fit  | a: equally fit |
+| Timeline, long root      | 1M     | 0.998     | 0.97 (0.95–0.98)  | cheaper      | b: cheaper     |
+| Roots, first page        | 1M     | 0.997     | 1.07 (1.05–1.08)  | dearer       | c: dearer      |
+| Roots, page 100          | 1M     | 0.998     | 1.10 (1.09–1.11)  | dearer       | c: dearer      |
+| Statistics of events     | 1M     | 1.011     | 1.04 (0.98–1.11)  | equally fit  | c: equally fit |
+| Statistics of log growth | 1M     | 1.014     | 1.02 (0.90–1.19)  | equally fit  | b: equally fit |
+| Statistics of assignment | 1M     | 1.009     | 2.35 (2.22–2.47)  | dearer       | b: cheaper     |
+| Timeline, short root     | 10M    | 1.021     | 1.01 (1.00–1.03)  | not evidence | none           |
+| Timeline, typical root   | 10M    | 1.000     | 1.01 (0.99–1.02)  | equally fit  | c: equally fit |
+| Timeline, long root      | 10M    | 1.001     | 1.01 (0.999–1.02) | equally fit  | a: cheaper     |
+| Roots, first page        | 10M    | 0.997     | 1.10 (1.09–1.11)  | dearer       | a: equally fit |
+| Roots, page 100          | 10M    | 0.996     | 1.10 (1.09–1.11)  | dearer       | b: equally fit |
+| Statistics of events     | 10M    | 1.043     | 0.95 (0.92–1.00)  | not evidence | a: cheaper     |
+| Statistics of log growth | 10M    | 1.046     | 1.02 (0.98–1.12)  | not evidence | none           |
+| Statistics of assignment | 10M    | 0.982     | 1.01 (0.99–1.04)  | equally fit  | c: equally fit |
+
+- **Timelines.** Equally fit, or cheaper by 3 % at most. At 10 million events, the
+  "cheaper" of run a for a long root came from 3 rounds, and run c does not repeat it.
+- **Roots pages.** Dearer by 7 to 10 % in the four cells of run c: 0.60 ms against 0.64 ms
+  and 0.61 against 0.67 at 1 million events, 0.71 against 0.78 and 0.72 against 0.80 at 10
+  million. This is the created time: the log row of the first event of each root. The limit
+  is 2. At 10 million events, the "equally fit" of runs a and b came from 3 rounds.
+- **Statistics.** Equally fit with the search for the first number of a time, but see the
+  statistics of assignment.
+- **No time verdict.** The timeline of a short root, at each size, and the statistics of
+  log growth at 10 million events have no valid control in runs a, b and c. Their rows,
+  plans and buffers are their result: the buffers are the same or lower with a `BIGINT`
+  key.
+- **Upper limit.** In run c, the median ratio of `bigint_search` is from 0.95 to 1.10 in 15
+  of the 16 cells. One cell is above the limit of 2.
+
+### Statistics of assignment at 1 million events
+
+The two valid runs of this cell contradict each other. Run b gives 0.69 (0.68–0.86), and
+run c gives 2.35 (2.22–2.47). The median time of each design, in each build:
+
+| Run                   | `uuid`   | `control` | `bigint_search` |
+| --------------------- | -------- | --------- | --------------- |
+| a (control not valid) | 1,072 ms | 1,136 ms  | 501 ms          |
+| b                     | 592 ms   | 607 ms    | 502 ms          |
+| Proof                 | 514 ms   | 521 ms    | 1,188 ms        |
+| c                     | 504 ms   | 503 ms    | 1,208 ms        |
+
+- A time of about 1.1 seconds is on `uuid` in run a, and on `bigint_search` in the proof
+  and in run c. Thus it is not a property of the key.
+- The plan summary is the same in each run and each design: the same index, 40,426 to
+  40,460 buffers, and no parallel worker. At 10 million events the designs are equally fit.
+- The cause is not known. The step runs the statement of the read directly, with the JIT
+  of the session. The real routine has `jit = off` (ADR C02). The reports do not record the
+  JIT or the full plan.
+- By "Runs", the result is run b, the first valid run, so `bigint_search` is not removed.
+  Run c does not repeat it. The proposal is: this cell has no verdict, and the build branch
+  measures the real routine (see "Decision").
+
+### Summary of steps 1 and 2
+
+| Subject          | Option B against now                                                    |
+| ---------------- | ----------------------------------------------------------------------- |
+| Order            | Does not depend on the clock. This is a property, not a measurement.    |
+| Cost of the ID   | Cheaper: 0.29 in 1 session, 0.57 of the CPU in 8 sessions.              |
+| Append           | Equally fit, alone and in a batch of 100.                               |
+| Timelines        | Equally fit, or cheaper by 3 % at most.                                 |
+| Roots pages      | Dearer by 7 to 10 %, for the created time.                              |
+| Statistics reads | Equally fit with the search for the first number. One cell: no verdict. |
+| Size             | 5.1 % smaller at 10 million events.                                     |
+
+- `bigint_brin` is removed. Thus option B needs no index on `recorded_at`, and a time range
+  uses the first number of the time.
+- Option C is equally fit on the append in run a and dearer alone in run b. It has no size
+  gain.
+- No rerun is planned. "Runs" permits three runs of a step, and a fourth run cannot decide
+  the cell of the statistics of assignment.
+
 ## Decision
 
-Open. Step 1 is done. Run c of step 2 runs next, then the numbers go to the developer before
-the build. Step 3 runs on the build branch before the merge. There are no migrations during
-development (ADR A03), so the build changes `sql/` and `lineage/` in place, and a new database
-starts from them. ADR B02, SOP 0002 and RFC 0055 change with it.
+Open. Steps 1 and 2 are done. The developer has not decided yet. The text below is a
+proposal, not a decision.
+
+### Proposal (2026-12-12, not agreed)
+
+Steps 1 and 2 do not disqualify option B. They
+also show only a small gain in time and in size. The reason for the build is the order: it
+does not depend on the clock, also after a clock step or a change to a server with an
+earlier clock.
+
+1. Build option B: `event_id` is a `BIGINT` from a sequence with a cache of 1, made after
+   the lock, and `recorded_at` comes from `clock_timestamp()` at the same place.
+2. No index on `recorded_at`. A time range uses the first number of the time, which
+   replaces `event_id_lower_bound`.
+3. The roots page reads the created time from the log row of the first event. Its cost of
+   7 to 10 % is accepted.
+4. Option C is not built.
+5. Step 3 runs as a gate on the build branch, before the merge. The gate also measures
+   `statistics_read_assignment` of the real routine at 1 million events, option B against
+   now, with the limit of 2.
+
+There are no migrations during development (ADR A03), so the build changes `sql/` and
+`lineage/` in place, and a new database starts from them. ADR B02, SOP 0002 and RFC 0055
+change with it.
