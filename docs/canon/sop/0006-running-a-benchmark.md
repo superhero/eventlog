@@ -134,6 +134,11 @@ fails the validity checks is not evidence.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).
+   - A step that seeds new rows for each round must give each round the same rows and the
+     same statistics in every table that the timed code reads, the small tables too.
+     Autovacuum changes statistics during a run, and a new session then plans differently
+     (RFC 0035, method change 12). Analyze these tables in the seed, remove the rows of the
+     round after it, and turn autovacuum off on them for an isolated measurement.
    - Give every new microbenchmark comparison a control design: the same setup, such as the
      same DDL before each round, with no change. The run is valid only when the control's
      median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read the control's

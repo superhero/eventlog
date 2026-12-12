@@ -676,7 +676,8 @@ the number of groups in the server. The reserved CPUs probably do not remove thi
     from `consumer_queues`, `aggregates` and `log`, with the triggers off. Part B deletes
     them after it reads the assignment times. The events of the group under
     `system consumer coordination` (for example "event finalized"), its contract, its
-    subscription, its consumers and its empty partition of `aggregates` stay. `consumer_queues`
+    subscription and its empty partition of `aggregates` stay. Change 12 also removes its
+    consumers and their connections. `consumer_queues`
     refers to `log` with a foreign key, so its rows go first. No other table refers to the
     three tables. With the triggers off, PostgreSQL does not check foreign keys, so the
     order is the only guard. Thus a later group does not read the
@@ -722,6 +723,70 @@ node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a6 \
 node .agents/qa/swarm.js micro due-drain due-drain-2026-12-12-a7 \
   --cells 1000000x1,1000000x100 <state> --budget 40 --timeout 60 --deadline 70
 ```
+
+#### Smoke 3 and ten diagnostic runs (2026-12-12, not results)
+
+Commit `14acc38`, CPUs 4-6 in `bench.slice`, no CPU quota. Reports
+`micro/due-drain-smoke-3.json` and `micro/due-drain-diag-1.json` to `-10.json`. All 11 runs
+fail the Repeats limit of cell 1000x10 (spread 14.7 to 19.9 %). The drift is from 0.874 to
+0.905, and 8 runs fail its limit. The noise control fails in 2 runs. Cell 1000x1 is valid
+in each run. No run shows an environment problem. The limits did not change, and the
+measured runs did not start.
+
+- The consumer time of a 1000x10 drain has three levels: about 1.05 s (groups 1 to 6),
+  0.85 s, and 1.11 s. The step time changes by 0.16 ms for each step. The database CPU of a
+  repeat is 2.13 s on the high level and 1.86 s on the low level.
+- The time is measured in the database, on the reserved CPUs. The controller adds about
+  10 ms. So the host does not cause it.
+- The level is constant in one drain, and each drain is a new session. The level changes
+  each 60 s, with the autovacuum launcher, and with the number of groups in the server. The
+  order of the levels by group number is almost the same in each run.
+- The index counters of `consumer_queues` are the same on each level. So the cause is in
+  the statements of the assignment that read `consumers`, `connections` and
+  `connections_closed`: the closed-connection read (lineage 0073), the added-groups read
+  and the pace update (lineage 0057), and the draining update (lineage 0032). Autovacuum
+  changed the statistics of these tables during a run, and each group left 10 rows in them.
+- Not proven: which statement, and the mechanism. The probable mechanism is the choice of
+  the plan cache between a generic plan and a new custom plan for each call.
+- Finding for the product: a confirmation costs about 0.2 ms more or less CPU with the
+  statistics state of these small tables. It is a candidate cause of the bimodal cells
+  (RFC 0036, OL3).
+
+#### Method changes 3 (2026-12-12, set before smoke 4)
+
+12. **Small tables:** the seed runs `VACUUM (ANALYZE)` also on `consumers`, `connections`,
+    `connections_closed` and `consumer_group_paces`. After each repeat, `remove` also
+    deletes the stand-in consumers of the group and their connections. Part A turns
+    autovacuum off on these four tables too. So each repeat of part A has the same stand-in
+    rows and new statistics in each table that the assignment reads, and no autovacuum
+    during the drain. Part A measures this one state. Part B keeps autovacuum on. Each
+    repeat records the rows and the autovacuum counts of the four tables (`small_tables`).
+    Each session of a drain adds one row to `connections`, and these rows stay. So this
+    table grows by one row or more for each repeat, and its statistics get older inside a
+    long repeat. `log`, `consumers` and `connections_closed` refer to `connections`. The
+    events of a removed group that stay keep the connection IDs of its stand-ins. With the
+    triggers off nothing checks them, and no code of the drain reads them.
+
+**Smoke 4, proof and not evidence**, in the target state of RFC 0061:
+
+```sh
+node .agents/qa/swarm.js micro due-drain due-drain-smoke-4 --cells 1000x1,1000x10 \
+  --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --budget 20 --timeout 30 --deadline 40
+```
+
+The gate of smoke 4. All must hold:
+
+1. Exit 0, the step ended, each self-check passed, and `environment.problems` is `[]`.
+2. The noise control is from 0.98 to 1.02.
+3. The drift is from 0.90 to 1.10.
+4. `repeats_valid` is true for cell 1000x1 and for cell 1000x10 (spread at most 10 %).
+5. Over the 18 drains of 1000x10 (10 noise, 5 cell, 3 drift), (max − min) / median of the
+   consumer seconds is at most 10 %.
+6. In each cell repeat, `small_tables.consumers.rows` is k, and `autoanalyze_count`
+   of the four tables does not change in the run.
+
+One smoke only. If it fails, the measured runs do not start, and the developer decides.
+If it passes, the measured runs above start in the same state.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 

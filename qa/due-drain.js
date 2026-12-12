@@ -226,6 +226,9 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
   // A partitioned table has no autovacuum setting, so part A sets it on each partition of
   // aggregates, also on the partition of each new group (RFC 0055).
   let autovacuumOff = false;
+  // The tables that part A keeps from autovacuum: the tables that the drain writes, and the small
+  // tables that the assignment reads (RFC 0035, change 12).
+  const quietTables = ['log', 'consumer_queues', 'consumers', 'connections', 'connections_closed', 'consumer_group_paces'];
   const aggregatesAutovacuum = async setting =>
   {
     const { rows } = await client.query("SELECT\n  p.relid::TEXT AS name\nFROM\n  pg_catalog.pg_partition_tree ('aggregates'::REGCLASS) AS p\nWHERE\n  p.isleaf;");
@@ -253,7 +256,9 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    'd' || n,\n    'created',\n    '1.0',\n    jsonb_build_object('token', n)\n  FROM\n    generate_series(1, $2::INTEGER) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event)\n  SELECT\n    $1,\n    s.event_id,\n    $1,\n    $3::TIMESTAMPTZ - (substring(s.root FROM 2)::BIGINT * 7919 % $2::INTEGER) * INTERVAL '1 microsecond'\n  FROM\n    seeded AS s;", [group, size, base]);
     await client.query("COMMIT;");
     const committed = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS committed;")).rows[0].committed;
-    await client.query("VACUUM (ANALYZE) consumer_queues,\nlog,\naggregates;");
+    // The small tables that the assignment reads get the same statistics for each group. Their
+    // statistics decide the plans of the statements that run for each event (RFC 0035, change 12).
+    await client.query("VACUUM (ANALYZE) consumer_queues,\nlog,\naggregates,\nconsumers,\nconnections,\nconnections_closed,\nconsumer_group_paces;");
     await client.query("CHECKPOINT;");
     // The row of the entry point and a seeded row have NULL in the same columns.
     const { rows: patterns } = await client.query("SELECT\n  q.event_id = e.event_id AS published,\n  (\n    SELECT\n      pg_catalog.array_agg(c.key ORDER BY c.key)\n    FROM\n      pg_catalog.jsonb_each(pg_catalog.to_jsonb (q)) AS c\n    WHERE\n      c.value = 'null'::JSONB\n  ) AS nulls\n  FROM\n    consumer_queues AS q\n    JOIN log AS e ON e.aggregate = $1\n      AND e.root = 'check'\n  WHERE\n    q.consumer_group_name = $1\n    AND\n    (\n      q.event_id = e.event_id\n      OR q.event_id =\n      (\n        SELECT\n          w.event_id\n        FROM\n          log AS w\n        WHERE\n          w.aggregate = $1\n          AND w.root = 'w1'\n      )\n    );", [group]);
@@ -275,6 +280,15 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
   const indexChanges = (before, after) => Object.fromEntries(Object.entries(after)
     .map(([name, value]) => [name, { idx_scan: value.idx_scan - (before[name]?.idx_scan ?? 0), idx_tup_read: value.idx_tup_read - (before[name]?.idx_tup_read ?? 0) }])
     .filter(([, change]) => change.idx_scan || change.idx_tup_read));
+  // The rows and the analyses of the small tables that the assignment reads (RFC 0035, change 12).
+  const smallTables = async () =>
+  {
+    const tables = Object.fromEntries((await client.query("SELECT\n  s.relname AS name,\n  s.n_live_tup,\n  s.autoanalyze_count,\n  s.autovacuum_count\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relname IN ('consumers', 'connections', 'connections_closed', 'consumer_group_paces');")).rows
+      .map(row => [row.name, { n_live_tup: Number(row.n_live_tup), autoanalyze_count: Number(row.autoanalyze_count), autovacuum_count: Number(row.autovacuum_count) }]));
+    // An exact count: the statistics counter can lag behind the deletes of the last group.
+    tables.consumers.rows = Number((await client.query("SELECT\n  pg_catalog.count(*) AS rows\nFROM\n  consumers;")).rows[0].rows);
+    return tables;
+  };
   const databaseSize = async () => Number((await client.query("SELECT\n  pg_catalog.pg_database_size(pg_catalog.current_database()) AS size;")).rows[0].size);
   const plans = async (group, base) =>
   {
@@ -322,6 +336,8 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     await client.query("DELETE FROM consumer_queues AS q\nWHERE q.consumer_group_name = $1;", [group]);
     await client.query("DELETE FROM aggregates AS a\nWHERE a.aggregate = $1;", [group]);
     await client.query("DELETE FROM log AS l\nWHERE l.aggregate = $1;", [group]);
+    // The stand-in consumers and their connections leave too (RFC 0035, change 12).
+    await client.query("WITH gone AS\n(\n  DELETE FROM consumers AS c\n  WHERE c.consumer_group_name = $1\n  RETURNING\n    c.consumer_id\n)\nDELETE FROM connections AS n USING gone\nWHERE n.connection_id = gone.consumer_id;", [group]);
     await client.query("COMMIT;");
   };
   // One repeat of part A. The budget stops only a repeat of a cell.
@@ -368,6 +384,7 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     }
     const seconds = (performance.now() - started) / 1000;
     const indexes = indexChanges(indexesBefore, await indexStats());
+    const small = await smallTables();
     const reads = indexes.consumer_queues_due?.idx_tup_read ?? 0;
     if (stalled && remaining > 0) throw new Error(`due-drain: a step of ${group} assigned nothing, with ${remaining} due rows left`);
     const drained = remaining === 0;
@@ -386,13 +403,13 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     return { ...result, drained, rows_left: remaining, drain_seconds: seconds, step_seconds: steps.reduce((a, b) => a + b, 0) / 1e6,
       consumer_seconds: consumerUs / 1e6, steps: steps.length, longest_step_ms: steps.length ? Math.max(...steps) / 1000 : null,
       p95_step_ms: steps.length ? at(steps, 0.95) / 1000 : null, median_step_ms: steps.length ? at(steps, 0.5) / 1000 : null, due_index_reads: reads,
-      reads_over_model: reads / (cell.size * cell.size / (2 * cell.consumers)), index_changes: indexes, database_size: await databaseSize(), samples,
+      reads_over_model: reads / (cell.size * cell.size / (2 * cell.consumers)), index_changes: indexes, small_tables: small, database_size: await databaseSize(), samples,
       load_end: loadavg()[0], ...environment && { environment_end: await environment() }, ...cut && { stopped_by_budget: true } };
   };
   if (partA)
   {
     await pausePacer(client);
-    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    for (const table of quietTables) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
     autovacuumOff = true;
     await aggregatesAutovacuum('SET (autovacuum_enabled = OFF)');
     // The noise control: cell 1000x10 as reference and as control, in the order ABBA, before
@@ -467,11 +484,11 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
       drift.push(await drain('drift', noiseCell, false, false));
       saved('due-drain', 'drift', drift.at(-1));
     }
-    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    for (const table of quietTables) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
     autovacuumOff = false;
     await aggregatesAutovacuum('RESET (autovacuum_enabled)');
   }
-  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment });
+  if (partB) await pacerDrain({ client, container, cells: tableCells(partBCells, cells), seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, smallTables, databaseSize, environment });
   await client.query("RESET statement_timeout;");
   return snapshot();
 }
@@ -524,7 +541,7 @@ async function firstRun(client, committed)
 }
 
 // Part B: the real pacer job drains each backlog, while a second session consumes.
-async function pacerDrain({ client, container, cells, seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, databaseSize, environment })
+async function pacerDrain({ client, container, cells, seed, verify, retire, remove, facts, parts, saved, overBudget, indexStats, indexChanges, smallTables, databaseSize, environment })
 {
   const time = value => new Date(value).getTime();
   const consumer = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
@@ -579,6 +596,7 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, remo
         await consumer.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
         await pausePacer(client);
         const indexes = indexChanges(indexesBefore, await indexStats());
+        const small = await smallTables();
         const drained = consumed === cell.size;
         if (drained) await verify(group, cell.size);
         await retire(group);
@@ -592,7 +610,7 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, remo
           first_to_last_seconds: times.first ? (time(times.last) - time(times.first)) / 1000 : null,
           events_per_second: drained ? cell.size / ((lastAssigned - time(from)) / 1000) : null, pacer_runs: runs.runs, pacer_minutes: runs.minutes,
           pacer_minutes_missed: Math.max(0, wholeMinutes - runs.minutes), due_index_reads: indexes.consumer_queues_due?.idx_tup_read ?? 0, index_changes: indexes,
-          database_size: await databaseSize(), load_start: loadStart, load_end: loadavg()[0],
+          small_tables: small, database_size: await databaseSize(), load_start: loadStart, load_end: loadavg()[0],
           ...environment && { environment_start: environmentStart, environment_end: await environment() } });
         saved('due-drain-pacer', name, repeats.at(-1));
         if (!drained) break;
