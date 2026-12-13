@@ -253,7 +253,8 @@ SELECT
     AND NOT has_function_privilege('writer_log', 'on_event_expired(log)', 'EXECUTE'),
     'the helper, the step and the projection are private');
 -- The refill of the due batch (RFC 0036, OL5). The step reads 100 due rows at a time, and
--- reads the next batch after the last row of the previous one when a full batch is used up. A refill needs more choices than the batch, and the harness has 5 consumers. So the
+-- reads the next batch after the last row of the previous one when a full batch is used up.
+-- A refill needs more choices than the batch, and the harness has 5 consumers. So the
 -- assignment is created again with a batch of 2, from its own definition. The transaction
 -- rolls back, so the product function does not change. The test fails if the text is not
 -- found exactly once.
