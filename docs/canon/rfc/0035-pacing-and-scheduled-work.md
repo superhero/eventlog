@@ -1163,9 +1163,10 @@ D²/(2k). "Before" is the median of 2026-12-12.
 
 - Accept or reject the runs of 2026-12-12 and of 2026-12-13.
 - Cell 100000x10 has no valid result. Its 6 repeats of this set are from 216.7 to 221.9 s.
-- The noise control. A diagnostic smoke with the names of the two sides exchanged shows if
-  the name of the group causes the bias. If it does, a drain depends on the name of its
-  group by about 1 %, and that is a finding for the product. Not made.
+- The noise control: the name of the group causes its bias. See "Result of the diagnostic
+  of the noise control". Method change 14 is a proposal, and it is not made.
+- A drain depends on the sort order of the name of its group by about 1 to 3 %. This is a
+  possible finding for the product, and it is not proven.
 - The findings for the product of 2026-12-12 did not change.
 
 #### Diagnostic of the noise control (2026-12-13, set before the runs, not a result)
@@ -1201,6 +1202,58 @@ that a review suggests. No limit changes, and no result of part A or part B chan
 
 If the name causes the bias, the proposal for the developer is method change 14: one name
 pattern for both sides. It is not made in this diagnostic.
+
+#### Result of the diagnostic of the noise control (2026-12-13, not a result of part A)
+
+Six runs (`micro/due-drain-noise-diag-1.json` to `-6.json`, sds-01, commit `8619781`, reserved
+CPUs 4-6). Each run counts: exit 0, each self-check passed, and `environment.problems` is
+`[]`. The old order of the sides is back in the commit of this record.
+
+| Run | Control over reference | The same, first drain left out | Drift  |
+| --- | ---------------------- | ------------------------------ | ------ |
+| 1   | 1.0199                 | 1.018                          | 1.0151 |
+| 2   | 1.0086                 | 1.003                          | 1.0187 |
+| 3   | 1.0110                 | 1.008                          | 1.0316 |
+| 4   | 1.0032                 | 1.007                          | 1.0284 |
+| 5   | 1.0141                 | 1.012                          | 1.0375 |
+| 6   | 1.0249                 | 1.025                          | 1.0261 |
+
+**The name causes the bias**, by the rule set before the runs: 6 of the 6 ratios are above
+1.000, and their median is 1.0126. The slow drains went with the name `control` to its new
+positions. The mean with the first drain left out is 1.012, against 1.013 in the baseline.
+
+Also seen, not judged:
+
+- The control drains at positions 3, 4, 7 and 8 take 0.9 to 3.4 % more than the reference
+  drains at positions 1, 2, 5 and 6, in each of the 6 runs (mean 1.9 %).
+- The last noise drain has the name `reference` and the ordinal 10. It takes 0.6 to 6.0 %
+  more than the reference drains with the ordinals 2, 3, 6 and 7, in each of the 6 runs
+  (mean 3.3 %).
+- The drift is above 1.000 in each run, and so is the cell 1000x10 over the median of the
+  noise drains (1.006 to 1.024). The drift groups and the cell groups have the names `drift`
+  and `a`.
+
+A possible cause, not proven: the sort order of the group name. The events "event
+confirmed" and "event finalized" of a removed group stay in the server (change 10), with the
+group name as their root. A name that sorts after all names in the server puts its new
+rows at the right end of an index. `reference` with an ordinal from 2 to 9 is such a name.
+`control`, `drift`, `a`, and the ordinal 10 are not. In a real system the name of a group
+seldom sorts last, so the slower drains are the usual case.
+
+What this changes:
+
+- The noise control compares a fast name with a usual name. Its bias is about 1 % against
+  its limit of 2 %. The limit stays, and runs A4, A5 and A5b of 2026-12-13 stay not
+  evidence.
+- The drift check has the same bias, of about 2 %, against its limit of 10 %.
+- The cells of part A all have the name `a`, so the comparison of the cells does not change.
+
+The text set before the runs named one name pattern for both sides as method change 14. The
+drain with the ordinal 10 shows that equal names are not sufficient, so the proposal is now
+different. Method change 14 is a proposal for the developer, and it is not made: one drain
+of a group with a name that sorts last (`zz-sentinel`), before the noise control, so that no
+later group of the run has the fast name. It needs a proof before a measured run: six runs
+as in this diagnostic, with a mean ratio from 0.994 to 1.006.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
