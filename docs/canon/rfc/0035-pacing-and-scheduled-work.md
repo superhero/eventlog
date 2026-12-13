@@ -1168,6 +1168,40 @@ D²/(2k). "Before" is the median of 2026-12-12.
   group by about 1 %, and that is a finding for the product. Not made.
 - The findings for the product of 2026-12-12 did not change.
 
+#### Diagnostic of the noise control (2026-12-13, set before the runs, not a result)
+
+The question: does the name of the group or the position in the order cause the bias of
+the noise control? The developer was not asked. The goal of the session allows a benchmark
+that a review suggests. No limit changes, and no result of part A or part B changes.
+
+- **Change, for this diagnostic only:** the two sides of the noise control are exchanged.
+  The order becomes control, reference, reference, control. So the drains at positions 0,
+  3, 4, 7 and 8 now have the name `control`, and the others the name `reference`. After
+  the runs, the old order comes back.
+- **Runs:** six runs with `CELLS=1000x10`, in the state of the runs of 2026-12-13 (reserved
+  CPUs 4-6 in `bench.slice`), reports `micro/due-drain-noise-diag-1.json` to `-6.json`:
+
+  ```sh
+  node .agents/qa/swarm.js micro due-drain due-drain-noise-diag-1 --cells 1000x10 \
+    --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --budget 20 --timeout 30 --deadline 40
+  ```
+
+- **Baseline:** the 9 runs and smoke 5 of 2026-12-13. Their ratio of control over reference
+  is above 1.000 in 9 of 10, with a mean of 1.013.
+- **A run counts** when it ends with exit 0, each self-check passes, and
+  `environment.problems` is `[]`. A run that does not count is not replaced.
+- **The name causes the bias** when 5 or 6 of the 6 ratios are above 1.000 and their median
+  is 1.005 or more. The slow drains then follow the name `control` to its new positions.
+- **The position causes the bias** when 5 or 6 of the 6 ratios are below 1.000 and their
+  median is 0.995 or less. The slow drains then stay at positions 1, 2, 5, 6 and 9.
+- **Each other result** is no decision, and the cause stays unknown.
+- **Also recorded, not judged:** the drift ratio of each run, and the mean of the control
+  drains over the mean of the reference drains with the first drain of the server left
+  out.
+
+If the name causes the bias, the proposal for the developer is method change 14: one name
+pattern for both sides. It is not made in this diagnostic.
+
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
 The audit asks if the pace row is cheaper than a count of the assigned events over a queue
