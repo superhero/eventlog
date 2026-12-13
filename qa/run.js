@@ -43,7 +43,7 @@ try
     check(checkKernelOwner);
     check(checkSettings);
     check(() => markdown());
-    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js']));
+    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js', 'qa/due-drain.test.js']));
     if (failed) throw new Error('Static checks failed');
   }
   if (stage !== 'static')

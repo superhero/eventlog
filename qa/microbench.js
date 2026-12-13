@@ -55,10 +55,12 @@ const sizes = value =>
   return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 };
 const SIZES = sizes(option('--sizes'));
-// The cells of the due-drain steps (make bench-micro CELLS=...), or null for their default cells.
+// The cells of the due-drain and due-read steps (make bench-micro CELLS=...), or null for their
+// default cells.
 const CELLS = dueCells(option('--cells'));
-// The time budget of the due-drain steps in minutes (make bench-micro BUDGET=...), or null for
-// no budget. When the budget is used up, the steps stop their cells and write their report.
+// The time budget of the due-drain and due-read steps in minutes (make bench-micro BUDGET=...),
+// or null for no budget. When the budget is used up, the steps stop their cells and write their
+// report.
 const budgetMinutes = value =>
 {
   if (value === null) return null;
@@ -100,11 +102,12 @@ const STEPS = {
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
+  'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
   'event-id': 'the sequential event ID: uuidv7 () against nextval () with a cache of 1 and of 32, in 1 and in 8 sessions, and one append into copies of the log, the projection aggregates and the queues with a UUID key, a BIGINT key with the time of the clock or of the transaction, and a BIGINT key with a UUID too (RFC 0056)',
   'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (unknown.length || !requested.length)
@@ -5564,9 +5567,10 @@ WHERE
     await client.query("DROP FUNCTION qa_micro_dead_letters_serial;");
     deadLetterSort.dead_letter_sort = report;
   }
-  // The drain of a due backlog (RFC 0035): only when STEP names it.
-  const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), cells: CELLS, planSummary, budget: BUDGET, environment,
+  // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
+  // when STEP names them.
+  const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read')
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read'), cells: CELLS, planSummary, budget: BUDGET, environment,
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {

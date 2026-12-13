@@ -584,6 +584,9 @@ PERFORMANCE
         due-drain-pacer
                        the same drain by the pacer job, with a consumer
                        session (RFC 0035); only with STEP
+        due-read       the due read before RFC 0062 (old) against the read in
+                       the order of the due times (new), in the drain of
+                       due-drain (RFC 0062); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 9 hours. Estimates for
       each step alone: validation about 1 minute, closed-check about 1,
@@ -596,7 +599,8 @@ PERFORMANCE
       about 22, setting-cache about 15, job-interval about 14, setting-retry
       about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
       due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
-      quota; due-drain about 300 to 360 at 0.5 CPU),
+      quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40
+      (reserved CPUs, no CPU quota),
       event-id about 53, and event-id-reads about 200 (estimate).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
@@ -611,16 +615,17 @@ PERFORMANCE
       quota, unless CPU is also set. CGROUP_PARENT puts the database
       container in that systemd slice (for example bench.slice). The run
       fails when the CPU list in effect is different (RFC 0061).
-      CELLS gives the cells of the due-drain steps as <D>x<k> (D due rows from 1 to
-      1,000,000, k consumers from 1 to 200). A cell of the table of RFC 0035
-      keeps its repeats and cap. Another cell runs once, with a cap of 30
-      minutes. Without CELLS, the whole table runs: about 70 minutes for
-      due-drain on reserved CPUs with no CPU quota, and about 5 to 6 hours at
-      0.5 CPU, so run it in parts with CELLS (RFC 0035).
-      BUDGET sets the time of the due-drain steps in minutes, from their start.
-      When it is used up, the steps stop their cells, run the drift check,
-      and write the report. After each repeat, the report so far is in OUTPUT,
-      with status "partial".
+      CELLS gives the cells of the due-drain and due-read steps as <D>x<k>
+      (D due rows from 1 to 1,000,000, k consumers from 1 to 200). A cell
+      of the table of RFC 0035 (RFC 0062 for due-read) keeps its repeats and
+      cap. Another cell runs once, with a cap of 30 minutes (in due-read,
+      old once, then new once). Without CELLS, the whole table runs: about
+      70 minutes for due-drain on reserved CPUs with no CPU quota, and about
+      5 to 6 hours at 0.5 CPU, so run it in parts with CELLS (RFC 0035).
+      BUDGET sets the time of the due-drain and due-read steps in minutes,
+      from their start. When it is used up, the steps stop their cells, run
+      the drift check, and write the report. After each repeat, the report
+      so far is in OUTPUT, with status "partial".
       When: to compare designs of one step. Run one step alone, when no other
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and
