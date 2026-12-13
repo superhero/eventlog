@@ -104,9 +104,9 @@ commit `1dd2da1` before the drain. The designs alternate in each cell.
 | 100,000      | 1                  | new      | 1                      | new                     |
 
 - **Name of the groups:** the run starts with one drain of a group whose name sorts last
-  (`zz-sentinel`, change 14 of RFC 0035, not proven). The name of a group changed the
-  noise control by about 1 % (RFC 0035, diagnostic). The two designs of a cell have the
-  same name pattern, so this bias cannot change their comparison.
+  (`zz-sentinel`, from change 14 of RFC 0035, which was rejected there for the old read).
+  The name of a group changed the noise control by about 1 % (RFC 0035, diagnostic). The two
+  designs of a cell have the same name pattern, so this bias cannot change their comparison.
 - **Reads** are the entries read through `consumer_queues_due` and
   `consumer_queues_unassigned` in a repeat, for each step. They do not depend on the time.
 - **Self-checks:** each due row is assigned once and finished; the order is that of the

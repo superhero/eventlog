@@ -5,7 +5,9 @@ Now the drain is measured (RFC 0035, "Result of the measured runs" and "Result o
 after change 13"). The pacer job drains about 8 events each second for each free consumer.
 The reads follow D²/(2k). From 10,000 due rows, the batch read also reads the work that is
 not due yet. Cell 100000x10 has no valid result: the noise control was out of its limit in
-both runs. The name of the group causes a bias of about 1 % in that check.
+both runs. The name of the group causes a bias of about 1 % in that check. Method change
+14 and a new run of that cell are rejected (developer, 2026-12-13), because RFC 0062
+replaced the read.
 
 - **Source:**
   - [RFC 0062](../../canon/rfc/0062-due-work-in-due-time-order.md)

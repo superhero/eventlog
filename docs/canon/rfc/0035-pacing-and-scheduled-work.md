@@ -1165,7 +1165,7 @@ D²/(2k). "Before" is the median of 2026-12-12.
 - Accept or reject the runs of 2026-12-12 and of 2026-12-13.
 - Cell 100000x10 has no valid result. Its 6 repeats of this set are from 216.7 to 221.9 s.
 - The noise control: the name of the group causes its bias. See "Result of the diagnostic
-  of the noise control". Method change 14 is a proposal, and it is not made.
+  of the noise control". Method change 14 is rejected (developer, 2026-12-13).
 - A drain depends on the sort order of the name of its group by about 1 to 3 %. This is a
   possible finding for the product, and it is not proven.
 - The findings for the product of 2026-12-12 did not change.
@@ -1255,6 +1255,11 @@ different. Method change 14 is a proposal for the developer, and it is not made:
 of a group with a name that sorts last (`zz-sentinel`), before the noise control, so that no
 later group of the run has the fast name. It needs a proof before a measured run: six runs
 as in this diagnostic, with a mean ratio from 0.994 to 1.006.
+
+**Decision (developer, 2026-12-13): method change 14 is rejected** for part A of this RFC,
+and so is a new run of cell 100000x10. RFC 0062 replaced the read that part A measures, so a
+valid cell of the old read has no use. Cell 100000x10 stays not valid. The benchmark of
+RFC 0062 has the sentinel drain in its own method.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
