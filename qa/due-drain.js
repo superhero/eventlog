@@ -468,7 +468,8 @@ export async function dueDrain({ client, container, partA, partB, cells, planSum
     };
     for (let index = 0; index < 2 * noiseRepeats; index++)
     {
-      const side = [0, 3].includes(index % 4) ? 'reference' : 'control';
+      // Diagnostic of the noise control (RFC 0035): the sides are exchanged.
+      const side = [0, 3].includes(index % 4) ? 'control' : 'reference';
       noise[side].push(await drain(`noise-${side}`, noiseCell, false, false));
       saved('due-drain', `noise-${side}`, noise[side].at(-1));
     }
