@@ -33,8 +33,8 @@ const readCells = [
   ...[1, 10, 100, 200].map(consumers => ({ size: 1000, consumers, order: ['old', 'new', 'new', 'old', 'old', 'new'], cap: 30 })),
   ...[1, 10, 100, 200].map(consumers => ({ size: 10000, consumers, order: ['old', 'new', 'new', 'old'], cap: 30 })),
   ...[10, 100].map(consumers => ({ size: 100000, consumers, order: ['old', 'new'], cap: 30 })),
-  { size: 1000000, consumers: 100, order: ['old', 'new'], cap: null, steps: 10 },
   { size: 100000, consumers: 1, order: ['new'], cap: 30 },
+  { size: 1000000, consumers: 100, order: ['old', 'new'], cap: null, steps: 10 },
 ];
 const historyRows = 100000;
 const laterRows = 10000;

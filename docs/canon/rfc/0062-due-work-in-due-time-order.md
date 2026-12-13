@@ -100,8 +100,11 @@ commit `1dd2da1` before the drain. The designs alternate in each cell.
 | 1,000        | 1, 10, 100, 200    | old, new | 3                      | old new new old old new |
 | 10,000       | 1, 10, 100, 200    | old, new | 2                      | old new new old         |
 | 100,000      | 10, 100            | old, new | 1                      | old new                 |
-| 1,000,000    | 100                | old, new | 10 steps only          | old new                 |
 | 100,000      | 1                  | new      | 1                      | new                     |
+| 1,000,000    | 100                | old, new | 10 steps only          | old new                 |
+
+The cells run in the order of the table. Cell 100000x1 runs before the cell of 1,000,000
+rows, so the files of that cell do not change its time.
 
 - **Name of the groups:** the run starts with one drain of a group whose name sorts last
   (`zz-sentinel`, from change 14 of RFC 0035, which was rejected there for the old read).
@@ -150,3 +153,8 @@ Expected, recorded and not judged: the reads of `old` for each step near D/2 for
 If a limit of 1 to 5 or 11 fails, the assumption is not verified, and the developer
 decides. If only a time limit fails in a valid run, the RFC records it, and the developer
 decides. A run that is not valid for its times runs again once.
+
+**Smoke, not a result:** `CELLS=1000x1,1000x10`, one time. Its gate, all of these: exit 0,
+and the step ended; each self-check passed; `environment.problems` is `[]`; the noise
+control is from 0.98 to 1.02; the drift is from 0.90 to 1.10; and limits 1, 2 and 11 pass for
+both cells. If the gate fails, the measured run does not start, and the developer decides.
