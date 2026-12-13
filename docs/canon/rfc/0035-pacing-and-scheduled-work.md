@@ -969,10 +969,59 @@ D²/(2k).
   - the second and third read of the batch at 100 and 200 consumers;
   - the pacer round with few consumers;
   - the cost of a confirmation with the statistics of the small tables (smoke 3).
-- Method change 13, not made: let the harness find the assigned rows from the end of
-  `consumer_queues_last_assigned` for each consumer, as `consumer_queues_select_consumer`
-  does. Then one smoke with the gate, and part A again (about 70 minutes).
+- Method change 13: see "Method changes 4".
 - Not measured: the dead entries of the unconfirmed indexes in the reads of the product.
+
+#### Method changes 4 (2026-12-13, set before smoke 5)
+
+The developer was asked about change 13 and did not answer before the timeout of the session
+rule. So the recommendation of the planner of this item applies. The limits do not change.
+The developer must accept or reject the runs of this change.
+
+13. **Read of the stand-in consumers:** in `qa_micro_due_drain` and `qa_micro_due_consume`,
+    the read of the assigned rows takes, for each consumer of the group, its newest
+    assignment from the end of `consumer_queues_last_assigned`, and keeps it when it is not
+    confirmed. `consumer_queues_select_consumer` reads the same index in the same way. A
+    consumer holds at most one unconfirmed row, so the read finds each assigned row. It does
+    not pass the dead entries of `consumer_queues_unconfirmed` and
+    `consumer_queues_unconfirmed_event`, which made cell 100000x10 not valid.
+
+Part A runs again, all cells, in the same state as the runs of 2026-12-12 (RFC 0061). Part B
+does not run again: its time is from the first pacer run to the last assignment, the read is
+in a session of its own, and the old read was at most 1.5 % of a drain there (7.3 × 10⁶
+entries in 10000x100, 5.8 × 10⁷ in 100000x100). The results of part B of 2026-12-12 stay,
+with the old read.
+
+Prediction, set before the runs: in cell 100000x10 the consumer time is about 81 s in each
+repeat, and the spread is about 2 to 3 %. In cell 10000x1 the spread is about 1 %. Cell
+100000x1 takes about 1,010 s. The third repeat of the cells of 100,000 rows stays different.
+
+**Smoke 5, proof and not evidence:**
+
+```sh
+node .agents/qa/swarm.js micro due-drain due-drain-smoke-5 --cells 1000x1,1000x10 \
+  --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --budget 20 --timeout 30 --deadline 40
+```
+
+The gate of smoke 5. All must hold:
+
+1. Exit 0, the step ended, each self-check passed, and `environment.problems` is `[]`.
+2. The noise control is from 0.98 to 1.02.
+3. The drift is from 0.90 to 1.10.
+4. `repeats_valid` is true for cell 1000x1 and for cell 1000x10 (spread at most 10 %).
+5. Over the 18 drains of 1000x10 (10 noise, 5 cell, 3 drift), (max − min) / median of the
+   consumer seconds is at most 10 %.
+6. In each cell repeat, `small_tables.consumers.rows` is k, and `autoanalyze_count` of the
+   four tables does not change in the run.
+7. In each cell repeat, `consumer_queues_last_assigned` has 2,000 scans or more at 1000x1
+   and 6,500 or more at 1000x10 (run A1 had 1,000 and 5,500: the new read adds one scan for
+   each consumer in each step). The entries read through `consumer_queues_unconfirmed` and
+   `consumer_queues_unconfirmed_event` together are at most 10 % of D²/(2k): 50,000 at
+   1000x1 and 5,000 at 1000x10.
+
+One smoke only. If it fails, the measured runs do not start, and the developer decides. If
+it passes, runs A1 to A7 start in the same state, with the cells, budgets and limits of the
+runs of 2026-12-12. A cell that is not valid runs again once, alone, with the suffix `b`.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 

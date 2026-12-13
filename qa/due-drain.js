@@ -81,6 +81,40 @@ const squeeze = text => text.replace(/\s+/gu, ' ').trim();
 const dueBatchStatement = squeeze(dueBatchSource).replace(/\bgroup_name\b/gu, '$1').replace(/\bclock\b/gu, '$2')
   .replace(/\bdue_after\b/gu, '$3').replace(/\bdue_batch_size\b/gu, '100');
 
+// The rows that the stand-in consumers hold: for each consumer of the group, its newest
+// assignment, when it is not confirmed. A consumer gets new work only after it confirmed the
+// work before, so it holds at most one such row. The read takes the end of
+// consumer_queues_last_assigned, as consumer_queues_select_consumer does. So it does not pass
+// the dead entries of the unconfirmed indexes (RFC 0035, change 13). LIMIT 2 covers two
+// assignments of one consumer in the same millisecond.
+const assignedRows = `SELECT
+        q.event_id,
+        q.consumer_id
+      FROM
+        consumers AS c
+        CROSS JOIN LATERAL
+        (
+          SELECT
+            a.event_id,
+            a.consumer_id,
+            a.consumer_confirmed_queued_event,
+            a.consumer_dead_lettered_queued_event
+          FROM
+            consumer_queues AS a
+          WHERE
+            a.consumer_group_name = c.consumer_group_name
+            AND a.consumer_id = c.consumer_id
+          ORDER BY
+            a.consumer_assigned_queued_event DESC
+          LIMIT 2
+        ) AS q
+      WHERE
+        c.consumer_group_name = group_name
+        AND q.consumer_confirmed_queued_event IS NULL
+        AND q.consumer_dead_lettered_queued_event IS NULL
+      ORDER BY
+        q.event_id`;
+
 // Part A: steps of one group, each in its own transaction, then the stand-in consumers confirm
 // and finish each assignment. It stops after run_for seconds, after max_steps steps, when no
 // row is left, or when a step assigns nothing.
@@ -107,18 +141,7 @@ BEGIN
     stepped := pg_catalog.clock_timestamp();
     chosen := 0;
     FOR item IN
-      SELECT
-        q.event_id,
-        q.consumer_id
-      FROM
-        consumer_queues AS q
-      WHERE
-        q.consumer_group_name = group_name
-        AND q.consumer_id IS NOT NULL
-        AND q.consumer_confirmed_queued_event IS NULL
-        AND q.consumer_dead_lettered_queued_event IS NULL
-      ORDER BY
-        q.event_id
+      ${assignedRows}
     LOOP
       confirmed := NULL;
       CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
@@ -154,18 +177,7 @@ BEGIN
   WHILE consumed < target AND pg_catalog.clock_timestamp() < ending LOOP
     chosen := 0;
     FOR item IN
-      SELECT
-        q.event_id,
-        q.consumer_id
-      FROM
-        consumer_queues AS q
-      WHERE
-        q.consumer_group_name = group_name
-        AND q.consumer_id IS NOT NULL
-        AND q.consumer_confirmed_queued_event IS NULL
-        AND q.consumer_dead_lettered_queued_event IS NULL
-      ORDER BY
-        q.event_id
+      ${assignedRows}
     LOOP
       confirmed := NULL;
       CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
