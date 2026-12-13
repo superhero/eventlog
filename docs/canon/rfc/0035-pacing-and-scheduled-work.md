@@ -508,7 +508,8 @@ Design (lineage 0057):
   step costs about D²/(2k) row reads for k up to 100, and about D²/200 above that. With one
   free consumer the batch gains nothing. Work past its deadline that the step has not
   expired yet is removed by filter in the live query, for at most one pacer round.
-  Measured 2026-12-12: see "Result of the measured runs" below.
+  Measured 2026-12-12 and 2026-12-13: see "Result of the measured runs" and "Result of
+  part A after change 13" below.
 
 Result (2026-11-29):
 
@@ -812,6 +813,9 @@ Runs A1 to A7, A5b, B1 and B2 (`micro/due-drain-2026-12-12-a1.json` to `-a7.json
 passed. No repeat reached its cap or the budget. `environment.problems` is `[]` in each
 run. The times are for this host and state only.
 
+Part A of this section is history since change 13: see "Result of part A after change 13".
+Part B of this section stays the result.
+
 | Run | Noise control | Drift  | Load at the start |
 | --- | ------------- | ------ | ----------------- |
 | A1  | 1.0012        | 1.0296 | 1.10              |
@@ -969,7 +973,7 @@ D²/(2k).
   - the second and third read of the batch at 100 and 200 consumers;
   - the pacer round with few consumers;
   - the cost of a confirmation with the statistics of the small tables (smoke 3).
-- Method change 13: see "Method changes 4".
+- Method change 13: made. See "Method changes 4" and "Result of part A after change 13".
 - Not measured: the dead entries of the unconfirmed indexes in the reads of the product.
 
 #### Method changes 4 (2026-12-13, set before smoke 5)
@@ -1022,6 +1026,147 @@ The gate of smoke 5. All must hold:
 One smoke only. If it fails, the measured runs do not start, and the developer decides. If
 it passes, runs A1 to A7 start in the same state, with the cells, budgets and limits of the
 runs of 2026-12-12. A cell that is not valid runs again once, alone, with the suffix `b`.
+
+#### Result of smoke 5 (2026-12-13)
+
+Smoke 5 (`micro/due-drain-smoke-5.json`, commit `6a344e8`) passes its gate. Noise control
+1.0060. Drift 1.0106. Spread 0.007 for cell 1000x1 and 0.015 for cell 1000x10. The consumer
+seconds of the 18 drains of 1000x10 are in a range of 2.4 %. `consumers.rows` is k in each
+repeat, and no table had an autoanalyze. `consumer_queues_last_assigned` has 2,000 scans at
+1000x1 and 6,500 at 1000x10 in each repeat. No entry was read through
+`consumer_queues_unconfirmed` and `consumer_queues_unconfirmed_event`.
+`environment.problems` is `[]`. So the read of change 13 works, and part A started.
+
+#### Result of part A after change 13 (2026-12-13)
+
+Runs A1 to A7, A4b and A5b (`micro/due-drain-2026-12-13-a1.json` to `-a7.json`, `-a4b.json`,
+`-a5b.json`), sds-01, commit `6a344e8`, in the state of the runs of 2026-12-12. Each run
+ended with exit 0. Each self-check passed. No repeat reached its cap or the budget.
+`environment.problems` is `[]` in each run. This set is the result of part A. Part A of
+2026-12-12 stays as history. Part B stays from 2026-12-12, with the old read.
+
+| Run | Noise control | Drift  | Load at the start | Evidence |
+| --- | ------------- | ------ | ----------------- | -------- |
+| A1  | 1.0197        | 1.0051 | 1.08              | yes      |
+| A2  | 1.0074        | 1.0284 | 1.12              | yes      |
+| A3  | 0.9967        | 1.0226 | 3.85              | yes      |
+| A4  | 1.0220        | 1.0216 | 0.88              | **no**   |
+| A4b | 1.0066        | 1.0321 | 1.07              | yes      |
+| A5  | 1.0205        | 1.0257 | 2.17              | **no**   |
+| A5b | 1.0291        | 1.0236 | 2.77              | **no**   |
+| A6  | 1.0053        | 1.0187 | 1.45              | yes      |
+| A7  | 1.0164        | 1.0188 | 1.01              | yes      |
+
+- The drift is in its limit in each run. The noise control is above 1.02 in A4, A5 and A5b.
+  By the rule, part A of such a run is not evidence. The limit stays.
+- A4 and A5 each ran again once, alone. A4b is valid, so cell 100000x200 comes from A4b.
+  A5b is not valid again, so cell 100000x10 is not valid. No third run follows.
+
+**Part A, the step alone.** Times in seconds. "Reads" is the reads of due rows over
+D²/(2k). "Before" is the median of 2026-12-12.
+
+| Cell        | Run | Drain, median (min–max) | Spread | Step / consumer | Longest step | Reads each step | Reads     | Share | Before | Valid      |
+| ----------- | --- | ----------------------- | ------ | --------------- | ------------ | --------------- | --------- | ----- | ------ | ---------- |
+| 1000x1      | A1  | 2.80 (2.75–2.82)        | 2.6 %  | 1.6 / 1.2       | 35 ms        | 1               | 1.31–1.34 | 1     | 2.74   | yes        |
+| 1000x10     | A1  | 1.47 (1.43–1.49)        | 4.0 %  | 0.7 / 0.8       | 42 ms        | 1               | 1.23–1.60 | 1     | 1.47   | yes        |
+| 1000x100    | A1  | 1.78 (1.77–1.81)        | 2.3 %  | 1.0 / 0.8       | 166 ms       | 2               | 2.50–2.66 | 1     | 1.77   | yes        |
+| 10000x1     | A2  | 38.65 (38.41–38.84)     | 1.1 %  | 26.7 / 11.9     | 31 ms        | 1               | 1.02–1.03 | 1.38  | 39.09  | yes        |
+| 10000x10    | A2  | 15.71 (15.55–15.79)     | 1.5 %  | 7.5 / 8.2       | 43 ms        | 1               | 1.06–1.07 | 1.07  | 15.58  | yes        |
+| 10000x100   | A2  | 18.94 (18.93–19.06)     | 0.7 %  | 11.2 / 7.8      | 147 ms       | 2               | 2.07      | 1.07  | 18.78  | yes        |
+| 10000x200   | A2  | 22.77 (22.63–23.04)     | 1.8 %  | 14.9 / 7.9      | 369 ms       | 3               | 3.08–3.09 | none  | 22.80  | yes        |
+| 100000x1    | A6  | 998.3 (1 repeat)        | none   | 874.6 / 123.1   | 80 ms        | 1               | 1.00      | 3.57  | 1106.7 | yes        |
+| 100000x10   | A5  | 217.3 (217.0–221.7)     | 2.2 %  | 135.4 / 81.8    | 72 ms        | 1               | 1.00–2.00 | 1.48  | 221.3  | **no**     |
+| 100000x10   | A5b | 216.9 (216.7–221.9)     | 2.4 %  | 135.2 / 81.6    | 69 ms        | 1               | 1.00–2.00 | 1.48  | 221.3  | **no**     |
+| 100000x100  | A3  | 199.76 (199.49–200.21)  | 0.4 %  | 121.9 / 77.8    | 215 ms       | 2               | 2.01–2.97 | 1.13  | 199.95 | yes        |
+| 100000x200  | A4b | 255.96 (255.59–257.96)  | 0.9 %  | 176.2 / 80.1    | 592 ms       | 3               | 3.01–3.47 | none  | 255.64 | yes        |
+| 1000000x1   | A7  | 10 steps only           | none   | none            | 166 ms       | 1               | none      | none  | none   | steps only |
+| 1000000x100 | A7  | 10 steps only           | none   | none            | 646 ms       | 2               | none      | none  | none   | steps only |
+
+- **The read of change 13:** no repeat of any run read an entry through
+  `consumer_queues_unconfirmed` or `consumer_queues_unconfirmed_event`. The consumer time
+  of cell 100000x1 fell from 228.4 s to 123.1 s. That is 1.23 ms for each event, as in
+  cell 1000x1 (1.22 ms).
+- **The predictions held.** Cell 100000x10: consumer time 81.4 to 81.9 s in each repeat,
+  spread 2.2 % and 2.4 %. Cell 10000x1: spread 1.1 %. Cell 100000x1: 998.3 s, against
+  about 1,010 s. The third repeat of the cells of 100,000 rows stays different.
+- **Cell 100000x10:** the two runs agree with each other, and with repeats 2 and 3 of
+  2026-12-12 (216.0 to 221.3 s). But the noise control of each run is out of its limit, so
+  the cell is not valid in this set too. The cell did not cause it: the noise control runs
+  before the cell.
+- **Run A4** is not evidence, but its cell agrees with A4b: 255.20 s, spread 0.8 %.
+- **Share** is the quadratic share, from run A1 of this set. k = 200 has none.
+- **Lock hold:** each cell is within 750 ms. The longest steps are 646 ms at
+  1,000,000 × 100 (599 ms before) and 592 ms at 100000x200 in A4b (507 ms in A4). The
+  largest D within the limit for each k did not change.
+- **By k at one D:** each pair of valid cells differs outside its spread. The drain with 10
+  consumers is the shortest at 1,000 and at 10,000 rows. The step time at 10,000 rows is
+  7.5 s, 11.2 s and 14.9 s with 10, 100 and 200 consumers.
+- **By D at one k:** from 10,000 to 100,000 rows the time rises 26 times with one
+  consumer, and 10.5 times with 100 consumers.
+
+**The noise control has a bias.**
+
+- The control side is slower than the reference side. The ratio is above 1.000 in 8 of
+  these 9 runs (0.997 to 1.029), and in each of the 8 runs of 2026-12-12 (1.001 to 1.012).
+- With the first drain of a server left out, a control drain takes about 1.3 % more than
+  a reference drain (0.8 % on 2026-12-12, each with the smoke of the day). The first drain
+  of a server is 1 to 2 % slow.
+- The two sides differ only in the name of the group and in the position in the order.
+  The cause is not known.
+- So the check has a bias of about 1 % against a limit of 2 %. Runs A4, A5 and A5b fit the
+  bias with noise. The limit stays, and these runs stay not evidence.
+
+**Does the cost follow D²/(2k)?** As on 2026-12-12.
+
+- At 10,000 rows or more the reads of due rows are 1.00 to 1.07 times D²/(2k) with 1 and
+  10 consumers, 2.01 to 2.07 times with 100, and 3.01 to 3.09 times with 200. The third
+  repeats of the cells of 100,000 rows are higher. A step reads the batch 1, 2 and 3 times
+  with 10, 100 and 200 consumers.
+- Cell 100000x200 has 3.01 in repeats 1 and 2. Only the first read of a step reads the
+  10,000 rows that are not due, so 500 reads count, not all 1,500.
+- In time, the cost shows only with one consumer. Cell 100000x1 has 874.6 s in its steps,
+  against about 156 s for 100,000 steps at the step time of cell 1000x1.
+
+**Plan row: failed**, as on 2026-12-12. The limit stays.
+
+- The generic plan reads `consumer_queues_unassigned` with 10,000 rows removed in each
+  cell.
+- The custom plan does the same at 10000x1, 10000x10, 10000x200 and each cell of 100,000
+  rows (17.5 to 18.1 ms for one read at 100,000 rows). On 2026-12-12 it used
+  `consumer_queues_due` at 10000x200. At 1,000,000 rows it is a sequential scan (137 and
+  220 ms).
+- The custom plan uses `consumer_queues_due` with 0 rows removed at 1,000 rows and at
+  10000x100.
+- In the timed steps, `consumer_queues_due` has no scan at 10000x1, 10000x200 and at
+  100,000 rows. It has 5 scans in one repeat of 10000x10. At 10000x100 it serves the first
+  read of each step in repeats 1 and 3, and no read in repeat 2.
+
+**Other records:**
+
+- **Third repeat:** in A3, A4, A4b, A5 and A5b, repeat 3 reads more through
+  `consumer_queues_unassigned`, with fewer scans, as on 2026-12-12. The step time is about
+  3.6 % higher in A5 and A5b, and below 1 % higher in A4 and A4b. The cause is not known.
+- **Memory:** the database is at its limit of 1 GiB in each run. The files grow to 1.4 to
+  1.5 GB in A3, A4, A4b, A5 and A5b, and to 3.3 GB in A7, with up to 115,000 file refaults
+  in a repeat (1,037,000 in A7).
+
+**Answers, by the rules set before the runs:**
+
+1. Part B did not run again. Its answer of 2026-12-12 stays.
+2. The reads follow D²/(2k), times 2 with 100 consumers and times 3 with 200. In time,
+   this cost shows only with one consumer.
+3. No step was longer than 750 ms, up to 1,000,000 rows. The longest was 646 ms.
+4. The Plan row fails. Cell 100000x10 is not valid: the noise control was out of its limit
+   in both runs. No limit changed.
+
+**Open, for the developer:**
+
+- Accept or reject the runs of 2026-12-12 and of 2026-12-13.
+- Cell 100000x10 has no valid result. Its 6 repeats of this set are from 216.7 to 221.9 s.
+- The noise control. A diagnostic smoke with the names of the two sides exchanged shows if
+  the name of the group causes the bias. If it does, a drain depends on the name of its
+  group by about 1 %, and that is a finding for the product. Not made.
+- The findings for the product of 2026-12-12 did not change.
 
 ### Audit B1: the pace row against a count (limits set 2026-11-29, before the run)
 
