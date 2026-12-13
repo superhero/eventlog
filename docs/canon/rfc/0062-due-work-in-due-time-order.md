@@ -1,7 +1,7 @@
 # RFC 0062: Due work in the order of the due times
 
 2026-12-13 · Developer and Claude Code · Outcome: the developer chose the order of the due
-times on 2026-12-13. Built; the benchmark is open.
+times on 2026-12-13. Built and measured on 2026-12-14: each limit holds.
 
 Follows RFC 0035 ("Result of the measured runs", "Result of part A after change 13") and
 RFC 0036 (OL4).
@@ -83,7 +83,7 @@ comes before an event that was due on Friday, also when it was published later.
 Limits that remain:
 
 - A read passes the index entries of rows that the drain assigned, until PostgreSQL marks
-  them dead or VACUUM removes their pages. This cost is small, and the benchmark records it.
+  them dead or VACUUM removes their pages. The benchmark measured it: see "Result".
 - A step still expires all rows past their deadline in one transaction. A backlog with
   many passed deadlines can hold the lock for more than 750 ms. This is a backlog item.
 
@@ -158,3 +158,78 @@ decides. A run that is not valid for its times runs again once.
 and the step ended; each self-check passed; `environment.problems` is `[]`; the noise
 control is from 0.98 to 1.02; the drift is from 0.90 to 1.10; and limits 1, 2 and 11 pass for
 both cells. If the gate fails, the measured run does not start, and the developer decides.
+
+## Result (2026-12-14)
+
+Smoke (`micro/due-read-smoke-1.json`) and run 1 (`micro/due-read-2026-12-13-1.json`), sds-01,
+commit `8f90943`, reserved CPUs 4-6 in `bench.slice` (RFC 0061). The CPUs were back at 0-15
+after the run, read back.
+
+- **Smoke:** it passed its gate. Noise control 1.0013, drift 1.0017. Limits 1, 2 and 11 passed
+  for both cells.
+- **Run 1 is valid:** exit 0, each self-check passed, `environment.problems` is `[]`, no cell
+  was skipped, and no drain stopped at its cap. Noise control 1.0072, drift 1.0296, and the
+  spread of each cell with 3 repeats is at most 3.8 %.
+- **Each of the 13 limits holds.** So the assumption is verified.
+
+| #   | Measure                                             | Limit          | Result                        |
+| --- | --------------------------------------------------- | -------------- | ----------------------------- |
+| 1   | Plan of the new read, custom and generic, at each D | see above      | holds in each cell            |
+| 2   | Scans of `consumer_queues_unassigned`, `new`        | 0              | 0 in each cell                |
+| 3   | Reads for each step, 100,000 over 1,000 rows        | at most 2.0    | 1.25 (k = 10), 1.24 (k = 100) |
+| 4   | Reads for each step, 10,000 over 1,000 rows         | at most 2.0    | 1.10 to 1.34                  |
+| 5   | Reads for each step, each cell                      | at most 1,500  | 267 to 754                    |
+| 6   | Drain time, `new` over `old`, 100000x10             | at most 0.80   | 0.69                          |
+| 7   | Drain time, `new` over `old`, 100000x100            | at most 0.95   | 0.93                          |
+| 8   | Drain time of `new`, 100000x1                       | at most 400 s  | 296.7 s                       |
+| 9   | 100,000 rows over 100 times 1,000 rows, k = 10, 100 | at most 1.10   | 1.05, 1.03                    |
+| 10  | The same, k = 1                                     | at most 1.15   | 1.14                          |
+| 11  | Longest step of `new`                               | at most 750 ms | 30 to 377 ms                  |
+| 12  | Median step, 1000000x100 over 1000x100              | at most 2.0    | 1.41                          |
+| 13  | Drain time, `new` over `old`, cells of 1,000 rows   | at most 1.05   | 0.94 to 1.01                  |
+
+**The drain, old and new read.** Times in seconds. "Reads" is the index entries read for each
+step (median).
+
+| Cell        | Drain, old | Drain, new | Reads, old | Reads, new | Median step, old | Median step, new |
+| ----------- | ---------- | ---------- | ---------- | ---------- | ---------------- | ---------------- |
+| 1000x1      | 2.78       | 2.60       | 652        | 266        | 1.5 ms           | 1.3 ms           |
+| 1000x10     | 1.47       | 1.43       | 801        | 347        | 6.2 ms           | 6.0 ms           |
+| 1000x100    | 1.78       | 1.80       | 1,290      | 460        | 93 ms            | 96 ms            |
+| 1000x200    | 2.18       | 2.19       | 1,780      | 560        | 261 ms           | 257 ms           |
+| 10000x1     | 38.99      | 25.33      | 15,128     | 293        | 2.7 ms           | 1.3 ms           |
+| 10000x10    | 15.65      | 14.67      | 15,303     | 441        | 7.4 ms           | 6.2 ms           |
+| 10000x100   | 19.00      | 18.90      | 15,349     | 572        | 112 ms           | 112 ms           |
+| 10000x200   | 22.90      | 23.33      | 20,442     | 752        | 305 ms           | 312 ms           |
+| 100000x10   | 218.09     | 149.91     | 60,248     | 434        | 13.5 ms          | 6.6 ms           |
+| 100000x100  | 200.68     | 186.38     | 109,570    | 571        | 121 ms           | 107 ms           |
+| 100000x1    | 998 (1)    | 296.74     | none       | 267        | none             | 1.7 ms           |
+| 1000000x100 | 10 steps   | 10 steps   | 1,506,240  | 430        | 504 ms           | 136 ms           |
+
+(1) RFC 0035, run A6 of 2026-12-13. The old read did not run at 100000x1 in this run.
+
+- **The reads do not grow with D.** With the old read they grow with D: 15,000 at 10,000 rows,
+  60,000 to 110,000 at 100,000 rows and 1.5 million at 1,000,000 rows. With the new read they
+  stay from 267 to 754 at each D.
+- **The drain time:** with 10 and 100 consumers it is linear in D within 5 % (limit 9). With
+  one consumer, 100,000 rows drain in 297 s, against 998 s. That is 14 % above linear (limit
+  10: 1.14 against 1.15, with one repeat). With 10 consumers the drain takes 31 % less time.
+  With 100 consumers it takes 7 % less, because there the read was a small part of the step:
+  the step time fell from 121.9 s to 107.2 s.
+- **A small D² part remains with one consumer.** Inside the drain of 100000x1 the median step
+  rises from 1.39 ms to 1.80 ms. The read passes the index entries and pages of the rows that
+  the drain assigned, as "Limits that remain" says, and autovacuum is off in this benchmark.
+  This is about 34 s of the 297 s, against about 720 s with the old read. It grows with D. With
+  autovacuum on it is not measured.
+- **The lock hold:** the median step at 1,000,000 rows and 100 consumers is 136 ms, against
+  504 ms. The longest step of the new read in the run is 377 ms, at 10000x200.
+- **The predictions held:** 100000x10 0.69 (predicted 0.68), 100000x100 0.93 (0.89), 100000x1
+  297 s (290 s), the longest step at 1000000x100 205 ms (below 300 ms).
+- **Small cells:** at 1,000 rows the two reads take the same time, from 0.94 to 1.01.
+- The new read passes about 170 to 450 index entries for each step more than the rows that
+  it returns (100 for each read). These are entries of rows that the drain assigned. Their
+  count for each step does not grow with D.
+- The database was at its memory limit of 1 GiB, as in each run of RFC 0035.
+
+**Open, for the developer:** accept the result, and decide if the D² part that remains with
+one consumer needs work, for example a measurement with autovacuum on.

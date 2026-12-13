@@ -63,4 +63,4 @@
 | [0059](0059-make-target-tests.md)                  | Tests of the make targets and the config commands | 2026-12-09                     | Built; layer 1 passes, layer 2 passes 4 of 4 since 2026-12-11             |
 | [0060](0060-markdown-lint.md)                      | Markdown lint                                     | 2026-12-10                     | Built, all documents formatted                                            |
 | [0061](0061-isolated-benchmark-host.md)            | Isolated benchmark host                           | 2026-12-12                     | Open; one session on reserved CPUs done 2026-12-12, target state accepted |
-| [0062](0062-due-work-in-due-time-order.md)         | Due work in the order of the due times            | 2026-12-13                     | Accepted; built, benchmark open                                           |
+| [0062](0062-due-work-in-due-time-order.md)         | Due work in the order of the due times            | 2026-12-13                     | Built; measured 2026-12-14, each limit holds                              |
