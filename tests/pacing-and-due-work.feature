@@ -147,27 +147,42 @@ Feature: Pacing and due work
       Then the work due in 1 hour is assigned
 
     @pgtap:due-work
-    Scenario: The step assigns in event order within the pace
+    Scenario: The step assigns the older due work before newer work within the pace
       Given group "qa-due-paced" is paced at 1 event in 60 seconds, and its window is full
       And due work whose time has passed waits, and newer work without a due time waits
       When the step runs with a clock 61 seconds later
       Then the older due work is assigned, and the newer work waits
 
     @pgtap:due-work
-    Scenario: One step assigns many due rows in event order
+    Scenario: One step assigns many due rows in the order of their due times
       Given group "qa-due-many" has 4 free consumers and room for 4 assignments
-      And 4 due rows whose time has passed, in a due-time order that differs from the event order, between 2 waiting rows
+      And 4 due rows whose time has passed, in a due-time order that differs from the event order, between 2 waiting rows published after each due time
       When the step runs with the current clock
-      Then the 4 oldest rows in event order are assigned, due and waiting together
-      And the 2 newest rows wait
+      Then the 4 due rows are assigned, earliest due time first
+      And the 2 rows without a due time wait
+
+    @pgtap:due-work
+    Scenario: The step takes the work that became assignable first
+      Given group "qa-due-merge" has 3 free consumers and room for 3 assignments
+      And row A due 2 minutes ago, row W without a due time, row B due in 10 minutes and row C due in 5 minutes
+      When the step runs with a clock 30 minutes later
+      Then A, W and C are assigned, because W counts with the time of its event ID
+      And B waits
+
+    @pgtap:due-work
+    Scenario: Two due rows with the same due time are assigned in event order
+      Given group "qa-due-tie" has 1 free consumer and room for 1 assignment
+      And 2 due rows with the same due time, whose time has passed
+      When the step runs with a clock 61 seconds later
+      Then the row with the lower event ID is assigned, and the other waits
 
     @pgtap:due-work
     Scenario: The step reads the next due batch when a full batch is used up
       Given the assignment reads due rows in batches of 2 instead of 100, in the test's transaction only
       And group "qa-due-refill" has 5 free consumers and room for 5 assignments
-      And 6 due rows whose time has passed, in a due-time order that differs from the event order, a waiting row after the first 2, and a row that is not due
-      When the step runs with a clock 61 seconds later
-      Then the 2 oldest due rows, the waiting row and the next 2 due rows are assigned, in event order, from two batches
+      And 6 due rows, 2 whose time has passed and 4 that become due before the clock of the step, a waiting row between them, and a row that is not due
+      When the step runs with a clock 10 minutes later
+      Then the 2 oldest due rows, the waiting row and the next 2 due rows are assigned, in the order in which they became assignable, from two batches
       And the 2 newest due rows and the row that is not due wait
       And the step appends one "event assigned" for each of the 5 choices
 
@@ -177,7 +192,9 @@ Feature: Pacing and due work
       And nine quiet groups, and group "qa-plans-late" with work past its deadline
       When each query of the assignment, the step and the pacer's group list is planned for each group, with its values and generic
       Then the live and the step's waiting queries read consumer_queues_waiting
-      And the step's due query reads consumer_queues_due, and sorts only the due work whose time has passed
+      And the step's due query reads consumer_queues_due in its order, with no sort
+      And with a backlog of 20000 due rows, the step's due query takes only 100 rows from the index
+      And with the statistics of a drained queue, the step's due query still reads consumer_queues_due with no sort
       And the step's expiry query and the deadline probes read consumer_queues_deadline, and the due probes consumer_queues_due
       And no plan sorts otherwise, and no plan removes a row
 

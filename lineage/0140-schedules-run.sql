@@ -2,11 +2,11 @@
 -- name: schedules_run
 -- One run of a schedule whose due time has passed at the clock (RFC 0035). It publishes the
 -- stored event through the due publication, with the run's due time and its deadline, so the
--- step assigns it in event order, within the group's pace. Then it appends "schedule run",
--- whose projection queues the next run. The pacer calls it with clock_timestamp(), one run in
--- each transaction, and a test with a later clock. The decision is stored as events, so a
--- replay applies the runs and makes none (ADR B02). Returns the published event, or null when
--- no run is due. Private: only the owner's job runs it.
+-- step assigns it in the order of the due times, within the group's pace. Then it appends
+-- "schedule run", whose projection queues the next run. The pacer calls it with
+-- clock_timestamp(), one run in each transaction, and a test with a later clock. The decision
+-- is stored as events, so a replay applies the runs and makes none (ADR B02). Returns the
+-- published event, or null when no run is due. Private: only the owner's job runs it.
 -- A schedule of an idempotent event publishes it once for its root (RFC 0057, question 4). A
 -- run whose root already has the event is skipped: the append returns the event that exists
 -- and sets its flag `skipped`, and "schedule run" records the skip, so its projection compares

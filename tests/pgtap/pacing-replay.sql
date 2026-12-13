@@ -66,7 +66,9 @@ CALL log_insert ('system consumer coordination', 'qa-replay-paced', 'consumer gr
 CALL log_insert_and_queue ('qa-replay', '1', 'created', '1.0', '{"n":1}'::JSONB);
 CALL log_insert_and_queue ('qa-replay', '1', 'created', '1.0', '{"n":2}'::JSONB);
 CALL log_insert_and_queue ('qa-replay', '1', 'created', '1.0', '{"n":3}'::JSONB);
-CALL log_insert_and_queue_due ('qa-replay', '1', 'created', '1.0', '{"n":4}'::JSONB, pg_catalog.now() - INTERVAL '1 minute', pg_catalog.now() + INTERVAL '2 hours');
+-- Event 4 becomes due after event 3 was published, so the paced step takes event 3 first
+-- (RFC 0062).
+CALL log_insert_and_queue_due ('qa-replay', '1', 'created', '1.0', '{"n":4}'::JSONB, pg_catalog.now() + INTERVAL '1 minute', pg_catalog.now() + INTERVAL '2 hours');
 CALL log_insert_and_queue_due ('qa-replay', '1', 'created', '1.0', '{"n":5}'::JSONB, pg_catalog.now() - INTERVAL '1 minute', pg_catalog.now() + INTERVAL '1 minute');
 -- A schedule that missed three runs, each with a deadline of 10 minutes.
 CALL log_insert ('system consumer coordination', 'qa-replay', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-replay', 'aggregate', 'qa-replay', 'root', '1', 'event', 'created', 'version', '1.0', 'body', '{"n":6}'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() - INTERVAL '150 minutes'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'interval_seconds', 3600, 'deadline_seconds', 600));

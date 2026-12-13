@@ -68,7 +68,8 @@ first design where the two differ.
   path, so a replay applies the stored runs and creates no new ones.
 - **A due time is the earliest time** (developer, 2026-11-28). Work never runs before it,
   and runs as soon as possible after it. After downtime, the job assigns all due work in
-  event order, within the group's pace.
+  event order, within the group's pace. Replaced for the order and the read by RFC 0062:
+  due work goes in the order of the due times.
 - **An optional deadline** (developer, 2026-11-28) is the latest time work may be assigned.
   It is stored in "event queued" (`deadline_at`). Work assigned before it continues
   normally. At the deadline, the job appends the system event "event expired" in the live
@@ -509,7 +510,7 @@ Design (lineage 0057):
   free consumer the batch gains nothing. Work past its deadline that the step has not
   expired yet is removed by filter in the live query, for at most one pacer round.
   Measured 2026-12-12 and 2026-12-13: see "Result of the measured runs" and "Result of
-  part A after change 13" below.
+  part A after change 13" below. Replaced for the order and the read by RFC 0062.
 
 Result (2026-11-29):
 

@@ -146,7 +146,10 @@ Only the pacer assigns a queued event that has an assignment due time:
   it (see chapter 4, "Read from projections").
 - After the assignment due time, the pacer assigns the queued event together with the
   other unassigned queued events of the consumer group.
-  - These event assignments have the order of the event IDs.
+  - These event assignments have the order of the assignment due times, earliest first.
+    Two queued events with the same assignment due time have the order of their event IDs.
+  - A queued event with no assignment due time counts with the time of its event
+    publication.
 - The pacer stays within the consumer group pace.
 - If the queued event becomes unassigned again, only the pacer assigns it again.
 

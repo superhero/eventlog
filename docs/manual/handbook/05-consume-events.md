@@ -287,6 +287,7 @@ consumers.
 - **Selection of the queued event:** the assignment pass assigns the unassigned queued
   events in the order of their event IDs, lowest first.
   - The event ID of a queued event is the event ID of the published event.
+  - Chapter 6 gives the order for a queued event with an assignment due time.
 - **One unconfirmed queued event:** a consumer has at most one unconfirmed queued event in
   a consumer group.
 

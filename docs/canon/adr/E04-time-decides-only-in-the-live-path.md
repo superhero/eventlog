@@ -35,6 +35,6 @@ PS1–PS11).
 - A replay gives the same queue, and creates no runs, assignments or expiries.
 - A due time is a lower bound. Work runs as soon as possible after it, within the pace.
   After downtime, the job assigns all due work and runs all missed runs, limited by the
-  pace.
+  pace. Due work is assigned in the order of the due times (RFC 0062).
 - The job is one long-lived worker of the scheduler (SOP 0008).
 - Whether the pace holds under load is measured in RFC 0035.

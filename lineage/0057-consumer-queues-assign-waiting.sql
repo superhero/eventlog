@@ -36,13 +36,17 @@ DECLARE
   added BOOLEAN;
   other TEXT;
   waiting UUID;
-  -- The step's oldest due work whose time has passed, from a batch of the oldest, in event
-  -- order, read once for each visit of a group.
+  -- The step's due work whose time has passed, in the order of the due times, from a batch
+  -- of the oldest, read once for each visit of a group.
   due UUID;
+  due_at TIMESTAMPTZ;
   due_batch UUID[];
+  due_batch_at TIMESTAMPTZ[];
   due_batch_size CONSTANT INTEGER := 100;
   due_position INTEGER;
-  -- The last event ID of the previous batch: the next batch starts after it.
+  -- The due time and the event ID of the last row of the previous batch: the next batch
+  -- starts after them.
+  due_after_at TIMESTAMPTZ;
   due_after UUID;
   selected UUID;
   appended UUID;
@@ -76,8 +80,11 @@ BEGIN
     consumer_first := published_event_id IS NOT NULL AND NOT added;
     chosen_events := '{}';
     due := NULL;
+    due_at := NULL;
     due_batch := NULL;
+    due_batch_at := NULL;
     due_position := 1;
+    due_after_at := '-infinity';
     due_after := '00000000-0000-0000-0000-000000000000';
     -- Consumers whose connection closed get no work (RFC 0026).
     chosen_consumers := consumer_queues_release_closed (group_name);
@@ -151,50 +158,37 @@ BEGIN
           COALESCE(published_event_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff')
         END, pg_catalog.clock_timestamp());
       ELSE
-        -- The step takes the oldest eligible work: work without a due time, and due work
-        -- whose time has passed. Each part reads its own partial index. Work past its
-        -- deadline is not assigned: the step expires it, also work released since. The
-        -- first part reads the waiting index as the live path does.
+        -- The step takes the work that became assignable first: work without a due time at
+        -- the time of its event ID, and due work whose time has passed at its due time. Each
+        -- part reads its own partial index. Work past its deadline is not assigned: the step
+        -- expires it, also work released since. The first part reads the waiting index as the
+        -- live path does.
         waiting := consumer_queues_next_waiting (group_name, chosen_events, 'ffffffff-ffff-ffff-ffff-ffffffffffff', clock);
-        -- The due index is in due-time order, so the oldest due work is the smallest event ID
-        -- of the due work whose time has passed. That is the work that is ready, so the read
-        -- does not grow with work that is not due yet. OFFSET 0 keeps the order outside the
-        -- scan: otherwise PostgreSQL reads an index in event order and filters on the due
-        -- time, through all work that is not due yet (RFC 0035). The read takes the 100
-        -- oldest at once, so a backlog is read once for each 100 choices, not for each one.
-        -- It is read again only when a full batch is used up. Every passed due row that is
-        -- left is then after the batch's last event ID, so the next batch starts there.
+        -- The due index is in the order of the due times, and the step assigns due work in
+        -- that order (RFC 0062). So the read takes the first 100 rows of the index and stops:
+        -- it does not grow with the due work, and it reads no work that is not due yet. It is
+        -- read again only when a full batch is used up, after the last row of the batch.
         IF due_batch IS NULL OR (due_position > pg_catalog.cardinality(due_batch) AND pg_catalog.cardinality(due_batch) = due_batch_size) THEN
           SELECT
-            ARRAY
-            (
-              SELECT
-                ready.event_id
-              FROM
-              (
-                SELECT
-                  q.event_id
-                FROM
-                  consumer_queues AS q
-                WHERE
-                  q.consumer_group_name = group_name
-                  AND q.consumer_id IS NULL
-                  AND q.consumer_due_queued_event IS NOT NULL
-                  AND q.consumer_due_queued_event <= clock
-                  AND q.consumer_expired_queued_event IS NULL
-                  AND (q.consumer_deadline_queued_event IS NULL
-                    OR q.consumer_deadline_queued_event > clock)
-                  AND q.event_id > due_after OFFSET 0
-              ) AS ready
-              ORDER BY
-                ready.event_id
-              LIMIT due_batch_size
-            ) INTO due_batch;
+            COALESCE(pg_catalog.array_agg(batch.due_event_id ORDER BY batch.due_at, batch.due_event_id), '{}'::UUID[]),
+            COALESCE(pg_catalog.array_agg(batch.due_at ORDER BY batch.due_at, batch.due_event_id), '{}'::TIMESTAMPTZ[]) INTO due_batch,
+            due_batch_at
+          FROM
+            consumer_queues_next_due (group_name, clock, due_after_at, due_after, due_batch_size) AS batch;
           due_position := 1;
-          due_after := COALESCE(due_batch[pg_catalog.cardinality(due_batch)], due_after);
+          IF pg_catalog.cardinality(due_batch) > 0 THEN
+            due_after_at := due_batch_at[pg_catalog.cardinality(due_batch)];
+            due_after := due_batch[pg_catalog.cardinality(due_batch)];
+          END IF;
         END IF;
         due := due_batch[due_position];
-        waiting := LEAST (waiting, due);
+        due_at := due_batch_at[due_position];
+        -- The work that became assignable first goes first: due work at its due time, and
+        -- work without a due time at the time of its event ID. On the same time, the lower
+        -- event ID goes first.
+        IF due IS NOT NULL AND (waiting IS NULL OR due_at < pg_catalog.uuid_extract_timestamp (waiting) OR (due_at = pg_catalog.uuid_extract_timestamp (waiting) AND due < waiting)) THEN
+          waiting := due;
+        END IF;
       END IF;
       IF NOT added THEN
         waiting := COALESCE(waiting, published_event_id);

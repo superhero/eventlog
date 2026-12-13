@@ -3,8 +3,9 @@
 -- One step of the pacer for one group (RFC 0035). Under the group lock, it first expires the
 -- unassigned work whose deadline has passed, oldest deadline first, and then assigns the work
 -- that the group's pace allows at the clock: work without a due time, and due work whose time
--- has passed, in event order. The system job calls it with clock_timestamp(), and a test with
--- a later clock. The decisions are events, so a replay does not make them again (ADR B02).
+-- has passed, in the order in which it became assignable (RFC 0062). The system job calls it
+-- with clock_timestamp(), and a test with a later clock. The decisions are events, so a
+-- replay does not make them again (ADR B02).
 -- Private: only the owner's job runs it.
 CREATE PROCEDURE consumer_queues_step (group_name TEXT, clock TIMESTAMPTZ)
 LANGUAGE plpgsql
