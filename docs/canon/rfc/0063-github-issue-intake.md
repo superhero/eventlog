@@ -1,6 +1,6 @@
 # RFC 0063: GitHub issue intake
 
-2026-12-14 · Developer and Claude Code · Outcome: Open, decisions D1 to D5 wait for the developer
+2026-12-14 · Developer and Claude Code · Outcome: Accepted, SOP 0018
 
 ## Job
 
@@ -61,15 +61,14 @@ The three defaults stay with their names. Each type gets a description and its o
 
 ### Decision labels
 
-Each issue has one decision label at a time. The colors are those of a traffic light, and
-gray for an issue that waits.
+Each issue has one decision label at a time. The colors come from the practice below.
 
 | Label      | Color     | Description                                    |
 | ---------- | --------- | ---------------------------------------------- |
 | `review`   | `#FBCA04` | Waits for a decision, or is in review.         |
 | `accepted` | `#0E8A16` | Accepted. The RFC or the backlog has the work. |
 | `rejected` | `#B60205` | Rejected. The issue or the RFC gives why.      |
-| `deferred` | `#8B949E` | The decision waits for a later time.           |
+| `deferred` | `#D3E2F0` | The decision waits for a later time.           |
 
 - The names also show the meaning, so a reader who cannot see red and green does not need
   the colors.
@@ -95,7 +94,32 @@ work to new contributors. Keep `accessibility`, because it marks an area across 
    and the commands. AGENTS.md gets one line that names the SOP.
 6. Give issue #1 the type Methodology, and remove "Feature:" from its title.
 
-## Decisions for the developer
+## Practice
+
+There is no standard for the colors of types or decision labels. These are the common
+practices, applied above:
+
+- **Red is a bug.** The GitHub default label `bug` (`#d73a4a`) and the Kubernetes
+  `kind/bug` (`#e11d21`) are red. So is the type Bug.
+- **The default types keep the GitHub colors.** Users of GitHub know them.
+- **A decision label uses a status color.** Kubernetes uses gray for `needs-triage`, green
+  for `triage/accepted`, yellow for `priority/backlog` and pale blue for
+  `lifecycle/frozen` ([labels.yaml][k8s]). Here `review` is yellow, as GitHub shows work
+  that waits, and `deferred` is pale blue, as a frozen issue. `accepted` is green and
+  `rejected` is red.
+- **The types match the commit types where they can.** The commits use Conventional
+  Commits: Bug is `fix`, Feature is `feat`, Refactoring is `refactor`, Documentation is
+  `docs`. CPython has the type labels `type-bug`, `type-feature` and `type-refactor`
+  ([devguide][py]). Proposal, Research and Methodology are this project's own.
+- **Labels with a prefix** (`kind/`, `type::`, `C-`) are not necessary. Native types do
+  that work.
+
+[k8s]: https://github.com/kubernetes/test-infra/blob/master/label_sync/labels.yaml
+[py]: https://devguide.python.org/triage/labels/
+
+## Decisions
+
+The developer accepted D1 to D5 on 2026-12-14, with the colors of the practice above.
 
 - **D1: Account-wide types.** The five new types also show in all other repositories of
   the account. Recommendation: accept, because the names are general.

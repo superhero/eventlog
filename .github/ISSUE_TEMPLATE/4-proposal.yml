@@ -1,0 +1,12 @@
+name: Proposal
+description: A change to the behavior or to the design.
+type: Proposal
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The proposal
+      description: Tell what to change, why, and which ADR or RFC it touches.
+    validations:
+      required: true

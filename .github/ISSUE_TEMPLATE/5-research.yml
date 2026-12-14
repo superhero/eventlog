@@ -1,0 +1,12 @@
+name: Research
+description: An investigation, an experiment or a benchmark.
+type: Research
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The question
+      description: Tell what to find out, and how to measure it.
+    validations:
+      required: true

@@ -1,0 +1,12 @@
+name: Refactoring
+description: A change to the structure, with no change to the function.
+type: Refactoring
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The change
+      description: Tell what to change and why.
+    validations:
+      required: true

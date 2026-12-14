@@ -1,0 +1,12 @@
+name: Bug
+description: A defect that someone found or thinks there is.
+type: Bug
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What happens
+      description: Give the steps, what you expected, and what happened.
+    validations:
+      required: true

@@ -1,0 +1,12 @@
+name: Feature
+description: New functionality or a better function.
+type: Feature
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What you need
+      description: Give the user, the need and why it is necessary.
+    validations:
+      required: true

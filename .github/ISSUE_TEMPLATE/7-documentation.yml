@@ -1,0 +1,12 @@
+name: Documentation
+description: A change to the documentation.
+type: Documentation
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The change
+      description: Name the documents and tell what to change.
+    validations:
+      required: true

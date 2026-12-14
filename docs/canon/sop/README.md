@@ -19,3 +19,4 @@
 | [0015](0015-reviewing-a-handbook-chapter.md)     | Reviewing a handbook chapter                         | ADR A01                                    |
 | [0016](0016-adding-a-setting.md)                 | Adding a setting                                     | ADR A04, B01, B02, C04, D02                |
 | [0017](0017-adding-an-enum-value.md)             | Adding an enum or an enum value                      | ADR D02, D04, D05                          |
+| [0018](0018-handling-a-github-issue.md)          | Handling a GitHub issue                              | ADR A01                                    |

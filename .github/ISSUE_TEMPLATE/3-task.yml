@@ -1,0 +1,12 @@
+name: Task
+description: A specified item of work.
+type: Task
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The work
+      description: Tell what to do and when it is done.
+    validations:
+      required: true

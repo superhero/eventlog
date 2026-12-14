@@ -1,0 +1,12 @@
+name: Methodology
+description: A change to the process, the standards or the conventions.
+type: Methodology
+labels: [review]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: The change
+      description: Tell what to change, why, and which SOP or rule it touches.
+    validations:
+      required: true

@@ -15,6 +15,7 @@ remote is github.com/superhero/eventlog (public). No deployed database.
 - `docs/overview/`: an overview of the system.
 - `docs/backlog/`: the open work, one file for each item, sorted by priority. The
   `docs/backlog/README.md` tells how to write, sort and remove the items.
+- GitHub issues are an intake, not a second backlog. SOP 0018 tells how to handle them.
 - How to write each type: SOP 0001. Keep all three short and direct.
 - `.agents/` is git-ignored. It holds machine-local notes, and during development the
   benchmarks (`.agents/benchmarks/`), which will later feed the QA and test suite.

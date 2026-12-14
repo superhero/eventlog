@@ -64,4 +64,4 @@
 | [0060](0060-markdown-lint.md)                      | Markdown lint                                     | 2026-12-10                     | Built, all documents formatted                                            |
 | [0061](0061-isolated-benchmark-host.md)            | Isolated benchmark host                           | 2026-12-12                     | Open; one session on reserved CPUs done 2026-12-12, target state accepted |
 | [0062](0062-due-work-in-due-time-order.md)         | Due work in the order of the due times            | 2026-12-13                     | Built; measured 2026-12-14, each limit holds                              |
-| [0063](0063-github-issue-intake.md)                | GitHub issue intake                               | 2026-12-14                     | Open, decisions D1 to D5 wait for the developer                           |
+| [0063](0063-github-issue-intake.md)                | GitHub issue intake                               | 2026-12-14                     | Accepted, SOP 0018                                                        |
