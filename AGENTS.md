@@ -31,6 +31,7 @@ remote is github.com/superhero/eventlog (public). No deployed database.
   (ADR A02).
 - No migrations during development; change `sql/` and use a fresh database (ADR A03).
 - Before committing, follow SOP 0005: format, lint, check, and the conventions it lists.
+- Fix a confirmed, low-risk defect directly, with no backlog item (SOP 0005, "Defects").
 - Commit each finished step of the work. Do not ask before you commit. Amend the last commit
   when the change completes it.
 - Never push. Do not ask or suggest to push. The developer tells you when to push.

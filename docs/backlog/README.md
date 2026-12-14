@@ -16,7 +16,8 @@ The directories follow the Eisenhower matrix.
 | `3-urgent/`           | yes    | no        |
 | `4-neither/`          | no     | no        |
 
-- **`Urgent`:** something is broken now or blocks other work.
+- **`Urgent`:** something is broken now or blocks other work. A confirmed, low-risk defect gets no item:
+  fix it directly (SOP 0005, "Defects").
 - **`Important`:** the item makes an impactful improvement to the solution.
 - **`Neither`:** keeps deferred ideas for later with the lowest priority.
 

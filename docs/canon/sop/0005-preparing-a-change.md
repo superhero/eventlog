@@ -25,6 +25,24 @@ document updates that explain it.
    issue, add the line `Refs #N` to the body, so GitHub shows the commit on the issue. Do
    not use `Closes #N` (SOP 0018).
 
+## Defects
+
+The developer decided this on 2026-12-14
+([issue #7](https://github.com/superhero/eventlog/issues/7)), to reduce the review work.
+
+1. **Confirmed and low risk:** fix it directly. A defect is confirmed when it breaks an
+   ADR, an SOP, a specification or a test. It is low risk when the fix is clear and needs
+   no new design decision. Run the checks of step 3, and commit the fix alone as
+   `fix(scope): summary`. The body gives the evidence, the fix and the check. Do not make a
+   backlog item only because the defect is urgent.
+2. **Suspected:** get the evidence first. Do not change the intended behavior, relax a
+   limit or remove a failing test to make it pass.
+3. **A decision or a risk:** an architecture decision, a breaking change, a material risk
+   or trade-off, or work that cannot be done safely now. Make a backlog item with the
+   evidence and the decision or the blocker that it needs.
+4. **No separate log of fixes.** The git history and the linked documents are the record.
+5. The checks, the permissions and the approvals stay as they are.
+
 ## Conventions the checks enforce
 
 - SQL keywords in uppercase; identifiers unchanged.
