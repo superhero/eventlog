@@ -1,7 +1,8 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: steps 1 and 2 done,
-the developer decides on the build
+2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14 · Developer and Claude Code ·
+Outcome: steps 1 and 2 done, the NUMERIC option in measurement (issue #4), the developer decides
+on the build
 
 ## Proposal
 
@@ -433,6 +434,114 @@ run c gives 2.35 (2.22–2.47). The median time of each design, in each build:
   gain.
 - No rerun is planned. "Runs" permits three runs of a step, and a fourth run cannot decide
   the cell of the statistics of assignment.
+
+## NUMERIC event ID (issue #4)
+
+[Issue #4](https://github.com/superhero/eventlog/issues/4) of the developer (2026-12-14)
+proposes one more option for the build. The developer accepted the research on 2026-12-14.
+The developer approves or rejects the design after the results. Nothing is built before
+that approval.
+
+### The proposal
+
+- **Key.** One `NUMERIC` column, with no precision limit, is the primary key of the event.
+  No composite key, no second order column, and no floating point.
+- **Ordinary append.** A `BIGINT` sequence with a cache of 1 gives the next integer, as the
+  `nextval()` default of the column, after the aggregate lock. `NUMERIC` cannot be an
+  identity column. The sequence is limited by `BIGINT`. A fractional position does not
+  move the sequence.
+- **Time.** A separate `recorded_at` keeps the time of the record. It is not the commit
+  time.
+- **Why.** The order does not depend on the clock of the server, as with option B. Also, a
+  correction can go between two events at an exact fractional position, with no change to
+  the numbers or the references of the other events.
+
+### The rule for a position
+
+The rule is `between()` in `qa/backlog.js`, the same rule as the positions of the backlog
+(issue #5). A new position is the lowest position above its lower neighbor that has the
+fewest decimals and is below its upper neighbor. Each decimal level starts at 1.
+
+| Action                  | Order                                |
+| ----------------------- | ------------------------------------ |
+| Ordinary append         | 1, 2, 3, 4, 5                        |
+| First correction batch  | 1, 2, 3, 4, 4.1, 4.2, 4.3, 5         |
+| More of the batch       | 4, 4.1, 4.2, 4.3, 4.4, 5             |
+| Correction, 4.1 and 4.2 | 4, 4.1, 4.11, 4.12, 4.2, 4.3, 4.4, 5 |
+| Deeper correction       | 4.11, 4.111, 4.12                    |
+| Before 4.1              | 4, 4.01, 4.1                         |
+| After 1.9, before 2     | 1.91 to 1.99, then 1.991             |
+| Between 1.9 and 1.91    | 1.901                                |
+| Next ordinary append    | ... 5, 6                             |
+
+- Trailing zeroes are aliases: 1.10 is 1.1. All comparisons are exact `NUMERIC`
+  comparisons.
+- Two corrections at the same place must not get the same position. They run one after
+  the other under a lock, or the second one tries again after a uniqueness conflict.
+- A batch past 9 items goes one decimal deeper at each 9 items. A batch of 99 items after
+  one integer needs 11 decimals, and a batch of 999 items needs 111 decimals. The
+  benchmark measures the cost of this in size.
+
+### Open design items (not measured)
+
+These need the build, or a design that the developer approves first:
+
+- The entry points that may write a correction. An ordinary append never writes one.
+- How the projections and the state of the consumers handle an event at an earlier
+  position: the replay, the queues and the pacer.
+- Time ranges when a correction has a later `recorded_at` than its neighbors. The search
+  for the first position of a time (below) needs the times in the order of the positions.
+  A correction that is recorded later breaks that order, so a time range then needs an
+  index on `recorded_at`.
+- The order is not the order of the commits. A time range must be checked with a clock
+  step back and with corrections.
+- The value in JavaScript without `Number`, and the replay.
+- The full system (step 3 of "Benchmark plan"), on the build branch, before the merge.
+
+### Method (set 2026-12-14, before the first run)
+
+The steps of "Benchmark plan" get two designs more. The other designs stay in the same run,
+so each comparison is inside one run.
+
+- **Step 1** (`make bench-micro STEP=event-id`).
+  - Part a: `nextval_numeric`, the `nextval()` of a cache of 1, as `NUMERIC`.
+  - Part b: `numeric_int`, a `NUMERIC` key with the integers of a sequence, and
+    `numeric_frac`, the same key and appends on a log with fractional positions. The append
+    of both designs writes the next integer. Each table of the design has a `NUMERIC` key.
+- **Step 2** (`make bench-micro STEP=event-id-reads`). `numeric_int` and `numeric_frac`
+  read their own log, projection and queue. A time range uses the first position of the
+  time: the search of `bigint_search` on the integers, then the lowest position after the
+  integer before it. Each design must return the rows of `uuid`.
+- **Fractional positions** (`numeric_frac`). In each tenth block of 100 events, the 99
+  events after the first event of the block are a batch at fractional positions after it.
+  The 999 events after the middle event are one batch of 999. Thus about 10 % of the events
+  have a fractional position, with up to 11 decimals, and 999 have up to 111 decimals. The
+  times stay in the order of the positions. The other events have integers.
+- **Rounds of step 2.** 20 measured rounds, not 40, so that one run ends in the time of the
+  night. A read of more than 2 seconds keeps 10 rounds of 1 call.
+- **Sizes.** The size of each table with its indexes, at 1 and 10 million events. Step 2
+  also records the number of fractional positions, the most decimals, and the mean size of
+  the key of `numeric_frac`.
+- **Host.** sds-01, reserved CPUs 4 to 6 in `bench.slice` (RFC 0061), 1 GiB for the
+  database. The load gate is 8.
+
+### Limits (set 2026-12-14, before the first run)
+
+These limits are provisional (SOP 0006). They do not change after a run.
+
+- **Validity.** The control limits of "Limits" apply: the median ratio of `control` over
+  the reference is from 0.98 to 1.02. If not, the comparisons of that part or read are not
+  evidence. Each design returns the rows of `uuid`, and each copy has the same number of
+  rows. If not, the run fails.
+- **Comparison.** As in "Limits": only inside one run, and a design is cheaper or dearer
+  only when the p25 to p75 of its ratio does not include 1.00.
+- **No upper limit for the NUMERIC designs.** The issue sets no threshold of overhead. The
+  results give the time, the ratio to `uuid` and to `bigint_clock` or `bigint_search`, and
+  the sizes. The developer decides.
+- **Runs.** The run order is: a proof of step 2 with `SIZES=1` (not evidence), run a of step
+  1, run a of step 2, then run b of step 1. Run b of step 2 waits for a later session if the
+  time of the night is used. Each run is recorded, also a run that is not valid.
+- **Stop.** The session stops at 06:30 CET on 2026-12-15, and restores all CPUs of sds-01.
 
 ## Decision
 
