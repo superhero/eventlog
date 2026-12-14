@@ -1,7 +1,8 @@
 # RFC 0062: Due work in the order of the due times
 
 2026-12-13 · Developer and Claude Code · Outcome: the developer chose the order of the due
-times on 2026-12-13. Built and measured on 2026-12-14: each limit holds.
+times on 2026-12-13. Built and measured on 2026-12-14: each limit holds. The developer
+accepted the result on 2026-12-14.
 
 Follows RFC 0035 ("Result of the measured runs", "Result of part A after change 13") and
 RFC 0036 (OL4).
@@ -257,3 +258,39 @@ the assigned rows stay. A real server has autovacuum on, with its default settin
 - **Each other result:** autovacuum does not help in this drain, for example when it did not
   run before the end of the drain. The RFC records it.
 - No limit of RFC 0062 changes. Run 1 stays the result.
+
+### Result of the diagnostic (2026-12-14)
+
+Report `micro/due-read-vacuum-1.json`, sds-01, commit `a395fff`, reserved CPUs 4-6 in
+`bench.slice`. The CPUs were back at 0-15 after the run, read back. The run counts: exit 0,
+each self-check passed, `environment.problems` is `[]`, noise control 0.9914, drift 1.0255.
+
+| Measure                                         | Run 1, autovacuum off | Diagnostic, autovacuum on |
+| ----------------------------------------------- | --------------------- | ------------------------- |
+| Autovacuum runs on `consumer_queues` in the run | none                  | 3                         |
+| Median step, first tenth of the drain           | 1.39 ms               | 1.39 ms                   |
+| Median step, last tenth of the drain            | 1.80 ms               | 1.49 ms                   |
+| Ratio of the tenths                             | 1.29                  | 1.07                      |
+| Drain time                                      | 296.7 s               | 285.8 s                   |
+| Step time / consumer time                       | 175.4 s / 120.9 s     | 159.3 s / 125.9 s         |
+| Reads for each step                             | 267                   | 273                       |
+| Longest step                                    | 74.9 ms               | 33.4 ms                   |
+| Value of limit 10                               | 1.14                  | 1.10 (1)                  |
+
+(1) The diagnostic ran no cell of 1,000 rows, so the report gives no value for limit 10. This
+value uses cell 1000x1 of run 1 (2.60 s), so it compares two runs.
+
+**By the rule set before the run, the result is "each other result".** Autovacuum ran, and the
+ratio of the tenths is 1.07, at most 1.10. But the value of limit 10 is 1.10, above 1.05. So
+the result is not "removes". The rule for "reduces" needs a ratio above 1.10, so the result is
+not "reduces" either. The rule has a gap there. It does not change after the run.
+
+What the run shows, not judged:
+
+- With autovacuum on, the step time stays almost flat in the drain: 1.39 ms to 1.49 ms,
+  against 1.39 ms to 1.80 ms with autovacuum off. The step time of the drain fell by 16 s.
+- The drain time fell only by 11 s, because the consumer time rose by 5 s.
+- The rest of the gap to linear is in the consumer time (125.9 s against about 120 s for 100
+  times cell 1000x1) and in a step time of about 1.6 ms against 1.4 ms at 1,000 rows.
+- So with the default autovacuum, the D² part of the read is small. A server with autovacuum
+  on, as in production, sees about the diagnostic.
