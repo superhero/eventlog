@@ -2,6 +2,17 @@
 -- triggers in JavaScript (LANGUAGE plv8).
 CREATE EXTENSION plv8;
 
+-- Only the owner writes plv8 code. A login with the language could run a plv8 DO block, and in
+-- plv8 3.2.4 a plv8.prepare after a call of a SECURITY DEFINER plv8 routine stops the server
+-- process (RFC 0059, plv8 issue 606). The routines of the system need no USAGE to run.
+REVOKE USAGE ON
+LANGUAGE plv8
+FROM public;
+
+GRANT USAGE ON
+LANGUAGE plv8
+TO owner_log;
+
 -- Query statistics (calls, time, rows) per statement, to find slow queries.
 -- Requires shared_preload_libraries = 'pg_stat_statements'.
 CREATE EXTENSION pg_stat_statements;
@@ -57,6 +68,14 @@ $$;
 -- stops here if the access is not as intended.
 DO $$
 BEGIN
+  IF pg_catalog.has_language_privilege('public', 'plv8', 'USAGE') THEN
+    RAISE EXCEPTION 'PUBLIC can use the language plv8'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT pg_catalog.has_language_privilege('owner_log', 'plv8', 'USAGE') THEN
+    RAISE EXCEPTION 'owner_log cannot use the language plv8'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF pg_catalog.has_schema_privilege('public', 'cron', 'USAGE') THEN
     RAISE EXCEPTION 'PUBLIC can use the schema cron'
       USING ERRCODE = 'insufficient_privilege';

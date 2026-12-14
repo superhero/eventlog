@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (27);
+  plan (29);
 -- The logins of the feature, each with only its permission roles. SET LOCAL ROLE gives a login's
 -- rights, as a connection of that login has them.
 CREATE ROLE acl_none LOGIN;
@@ -147,6 +147,15 @@ SELECT
   IS (pg_temp.qa_executable ('acl_combined'),
     ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'event_read', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry', 'log_insert_and_queue_due_with_retry', 'log_insert_and_queue_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
     'acl_combined can execute the routines of its three roles');
+-- No login writes plv8 code. In plv8 3.2.4 a plv8.prepare after a call of a SECURITY DEFINER
+-- plv8 routine, in one DO block, stops the server process (RFC 0059).
+SELECT
+  ok (NOT pg_catalog.has_language_privilege('acl_combined', 'plv8', 'USAGE'),
+    'a login with all roles cannot use the language plv8');
+SET LOCAL ROLE acl_writer;
+SELECT
+  throws_ok ($$DO $do$ plv8.execute('CALL connections_identify (NULL)'); plv8.prepare('SELECT 1').free(); $do$ LANGUAGE plv8$$, '42501', NULL, 'a writer cannot run a plv8 DO block');
+RESET ROLE;
 -- A revocation
 REVOKE publisher_log FROM acl_combined;
 SET LOCAL ROLE acl_combined;
