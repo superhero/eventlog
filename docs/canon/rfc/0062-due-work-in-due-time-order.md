@@ -283,14 +283,17 @@ value uses cell 1000x1 of run 1 (2.60 s), so it compares two runs.
 **By the rule set before the run, the result is "each other result".** Autovacuum ran, and the
 ratio of the tenths is 1.07, at most 1.10. But the value of limit 10 is 1.10, above 1.05. So
 the result is not "removes". The rule for "reduces" needs a ratio above 1.10, so the result is
-not "reduces" either. The rule has a gap there. It does not change after the run.
+not "reduces" either. The rule has a gap there. It does not change after the run. The text
+of "each other result" says that autovacuum does not help. This run does not show that: the
+ratio of the tenths fell from 1.29 to 1.07.
 
 What the run shows, not judged:
 
 - With autovacuum on, the step time stays almost flat in the drain: 1.39 ms to 1.49 ms,
   against 1.39 ms to 1.80 ms with autovacuum off. The step time of the drain fell by 16 s.
 - The drain time fell only by 11 s, because the consumer time rose by 5 s.
-- The rest of the gap to linear is in the consumer time (125.9 s against about 120 s for 100
+- The rest of the gap to linear is in the consumer time (125.9 s against 118.1 s for 100
   times cell 1000x1) and in a step time of about 1.6 ms against 1.4 ms at 1,000 rows.
-- So with the default autovacuum, the D² part of the read is small. A server with autovacuum
-  on, as in production, sees about the diagnostic.
+- In this one drain, with the default autovacuum on `consumer_queues` only, the D² part of
+  the step time was small. One repeat of one cell does not show this for a server with
+  autovacuum on for all tables.

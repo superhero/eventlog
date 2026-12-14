@@ -614,10 +614,10 @@ ORDER BY
   // The pacer is paused and autovacuum is off for the tables of the drain, in part A and in
   // `due-read`.
   // The step due-read-vacuum keeps autovacuum on for consumer_queues (RFC 0062, diagnostic).
-  const quiet = async () =>
+  const quiet = async (vacuumQueues = false) =>
   {
     await pausePacer(client);
-    for (const table of quietTables.filter(name => !(readVacuum && name === 'consumer_queues'))) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    for (const table of quietTables.filter(name => !(vacuumQueues && name === 'consumer_queues'))) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
     autovacuumOff = true;
     await aggregatesAutovacuum('SET (autovacuum_enabled = OFF)');
   };
@@ -703,7 +703,7 @@ ORDER BY
   }
   if (partRead)
   {
-    await quiet();
+    await quiet(readVacuum);
     const noise = { reference: [], control: [] };
     const runs = [], skipped = [], drift = [];
     let stopped = null;
