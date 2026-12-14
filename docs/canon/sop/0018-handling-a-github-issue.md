@@ -27,14 +27,14 @@ estimates and the work. Each issue gets a recorded decision, then it closes.
 ## Issue types
 
 The types belong to the GitHub account, so all repositories of the account have them. Task,
-Bug and Feature are the GitHub defaults. The issue forms are in `.github/ISSUE_TEMPLATE/`,
+Bug and Feature are the GitHub defaults, with their GitHub descriptions. The issue forms are in `.github/ISSUE_TEMPLATE/`,
 one for each type.
 
 | Type          | Color  | Description                                                | Commit type |
 | ------------- | ------ | ---------------------------------------------------------- | ----------- |
-| Bug           | red    | A defect that someone found or thinks there is.            | `fix`       |
-| Feature       | blue   | New functionality or a better function.                    | `feat`      |
-| Task          | yellow | A specified item of work.                                  | —           |
+| Bug           | red    | An unexpected problem or behavior                          | `fix`       |
+| Feature       | blue   | A request, idea, or new functionality                      | `feat`      |
+| Task          | yellow | A specific piece of work                                   | —           |
 | Proposal      | purple | A change to the behavior or to the design.                 | —           |
 | Research      | pink   | An investigation, an experiment or a benchmark.            | —           |
 | Refactoring   | orange | A change to the structure, with no change to the function. | `refactor`  |

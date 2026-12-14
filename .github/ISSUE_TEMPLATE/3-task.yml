@@ -1,5 +1,5 @@
 name: Task
-description: A specified item of work.
+description: A specific piece of work
 type: Task
 labels: [review]
 body:

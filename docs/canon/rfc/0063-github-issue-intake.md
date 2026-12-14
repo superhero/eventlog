@@ -42,13 +42,14 @@ developer asked for a review of the types, the label descriptions and the label 
 
 ### Issue types
 
-The three defaults stay with their names. Each type gets a description and its own color.
+The three defaults stay as GitHub gives them. Each new type gets a description and its own
+color.
 
 | Type          | Color  | Description                                                |
 | ------------- | ------ | ---------------------------------------------------------- |
-| Bug           | red    | A defect that someone found or thinks there is.            |
-| Feature       | blue   | New functionality or a better function.                    |
-| Task          | yellow | A specified item of work.                                  |
+| Bug           | red    | An unexpected problem or behavior                          |
+| Feature       | blue   | A request, idea, or new functionality                      |
+| Task          | yellow | A specific piece of work                                   |
 | Proposal      | purple | A change to the behavior or to the design.                 |
 | Research      | pink   | An investigation, an experiment or a benchmark.            |
 | Refactoring   | orange | A change to the structure, with no change to the function. |
@@ -101,7 +102,8 @@ practices, applied above:
 
 - **Red is a bug.** The GitHub default label `bug` (`#d73a4a`) and the Kubernetes
   `kind/bug` (`#e11d21`) are red. So is the type Bug.
-- **The default types keep the GitHub colors.** Users of GitHub know them.
+- **The default types stay as GitHub gives them,** with their colors and descriptions.
+  Users of GitHub know them.
 - **A decision label uses a status color.** Kubernetes uses gray for `needs-triage`, green
   for `triage/accepted`, yellow for `priority/backlog` and pale blue for
   `lifecycle/frozen` ([labels.yaml][k8s]). Here `review` is yellow, as GitHub shows work
@@ -130,3 +132,9 @@ The developer accepted D1 to D5 on 2026-12-14, with the colors of the practice a
 - **D5: Where the setup lives.** A one-time setup with `gh` commands in SOP 0018, or a make
   target that applies a file of labels and types. Recommendation: the SOP. The types belong
   to the account, not to the project, and the setup runs once.
+
+## Setup (2026-12-14)
+
+The developer gave the token the `user` scope. The defaults were Task yellow, Bug red and
+Feature blue, as expected. The five types are created, and issue #1 has the type
+Methodology. The issue forms work after the next push.

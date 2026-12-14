@@ -1,5 +1,5 @@
 name: Bug
-description: A defect that someone found or thinks there is.
+description: An unexpected problem or behavior
 type: Bug
 labels: [review]
 body:
