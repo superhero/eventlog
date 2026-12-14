@@ -1,0 +1,108 @@
+# RFC 0063: GitHub issue intake
+
+2026-12-14 · Developer and Claude Code · Outcome: Open, decisions D1 to D5 wait for the developer
+
+## Job
+
+[Issue #1](https://github.com/superhero/eventlog/issues/1) proposes that GitHub issues are
+an intake for findings, proposals and review feedback. They are not a second backlog. Each
+issue goes through the usual process (an RFC where it helps), gets a recorded decision, and
+then closes. The issue asks for issue types, decision labels and a documented workflow. The
+developer asked for a review of the types, the label descriptions and the label colors.
+
+## Findings
+
+1. **Custom types are possible on a personal account.** GitHub supports issue types for
+   repositories that a user owns ([managing issue types][types]). The repository shows the
+   three default types: Task, Bug and Feature.
+2. **Types belong to the account, not to the repository.** All repositories of the account
+   get the same types. The docs show no override for each repository. A disabled type stays
+   on its issues, but nobody can select it.
+3. **Limits.** Up to 25 types. Each type has a name, a description and a color. The color
+   is one of 8 names: gray, blue, green, yellow, orange, red, pink, purple. Eight types
+   can each have a different color.
+4. **Setup.** In the UI: profile, Settings, Planning, Issue types, Create new type. With the
+   API: `POST /user/issue-types` ([REST][rest]). The API needs a token with the `user`
+   scope. The token of `gh` here does not have it (`repo`, `workflow`, `gist`, `read:org`,
+   `admin:public_key`).
+5. **Issue forms can set the type.** A form in `.github/ISSUE_TEMPLATE/` has a top-level
+   `type:` key and a `labels:` key ([form syntax][forms]). The issue forms are in public
+   preview. GitHub ignores a type that someone without push access sets through the API.
+6. **The decision labels exist** (`review`, `accepted`, `rejected`, `deferred`). They have
+   no description, and all have the default gray.
+7. **The default labels overlap.** `bug`, `enhancement` and `documentation` repeat types.
+   `wontfix` and `invalid` repeat `rejected`. GitHub can close an issue as a duplicate
+   without a label. Only issue #1 has a label now, so a removal loses nothing.
+
+[types]: https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/managing-issue-types
+[rest]: https://docs.github.com/en/rest/users/issue-types
+[forms]: https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
+
+## Proposal
+
+### Issue types
+
+The three defaults stay with their names. Each type gets a description and its own color.
+
+| Type          | Color  | Description                                                |
+| ------------- | ------ | ---------------------------------------------------------- |
+| Bug           | red    | A defect that someone found or thinks there is.            |
+| Feature       | blue   | New functionality or a better function.                    |
+| Task          | yellow | A specified item of work.                                  |
+| Proposal      | purple | A change to the behavior or to the design.                 |
+| Research      | pink   | An investigation, an experiment or a benchmark.            |
+| Refactoring   | orange | A change to the structure, with no change to the function. |
+| Documentation | gray   | A change to the documentation.                             |
+| Methodology   | green  | A change to the process, the standards or the conventions. |
+
+- Red marks a defect, as in the default type.
+- Issue #1 changes the process, so it gets the type Methodology. The type replaces the
+  "Feature:" prefix in its title.
+
+### Decision labels
+
+Each issue has one decision label at a time. The colors are those of a traffic light, and
+gray for an issue that waits.
+
+| Label      | Color     | Description                                    |
+| ---------- | --------- | ---------------------------------------------- |
+| `review`   | `#FBCA04` | Waits for a decision, or is in review.         |
+| `accepted` | `#0E8A16` | Accepted. The RFC or the backlog has the work. |
+| `rejected` | `#B60205` | Rejected. The issue or the RFC gives why.      |
+| `deferred` | `#8B949E` | The decision waits for a later time.           |
+
+- The names also show the meaning, so a reader who cannot see red and green does not need
+  the colors.
+- A close with `accepted` uses the GitHub reason "completed". A close with `rejected` uses
+  "not planned".
+
+### Default labels
+
+Remove `bug`, `enhancement`, `documentation`, `wontfix`, `invalid`, `duplicate` and
+`question`. Keep `good first issue` and `help wanted`, because GitHub uses them to show
+work to new contributors. Keep `accessibility`, because it marks an area across all types.
+
+### Setup
+
+1. The developer gives the token the `user` scope: `! gh auth refresh -h github.com -s user`.
+2. Create the five types and set the description and the color of each type, with
+   `gh api /user/issue-types`.
+3. Set the descriptions and the colors of the labels with `gh label edit`, and remove the
+   labels in the list above with `gh label delete`.
+4. Add one issue form for each type in `.github/ISSUE_TEMPLATE/`. Each form sets its type
+   and the label `review`. `config.yml` turns off blank issues.
+5. Write SOP 0018, "Handling a GitHub issue": the workflow of issue #1, the tables above,
+   and the commands. AGENTS.md gets one line that names the SOP.
+6. Give issue #1 the type Methodology, and remove "Feature:" from its title.
+
+## Decisions for the developer
+
+- **D1: Account-wide types.** The five new types also show in all other repositories of
+  the account. Recommendation: accept, because the names are general.
+- **D2: Colors and descriptions.** As in the two tables. Recommendation: accept.
+- **D3: Default labels.** Remove the seven labels in the list. Recommendation: accept.
+- **D4: Issue forms.** Add one form for each type, with the type and `review` set.
+  Recommendation: accept, so no issue starts without a type and a label.
+- **D5: Where the setup lives.** A one-time setup with `gh` commands in SOP 0018, or a make
+  target that applies a file of labels and types. Recommendation: the SOP. The types belong
+  to the account, not to the project, and the setup runs once.
