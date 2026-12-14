@@ -16,6 +16,7 @@
     "qa:capacity:compare": "node qa/capacity-compare.js",
     "qa:microbench": "node qa/microbench.js",
     "qa:latency": "node qa/latency.js",
+    "backlog": "node qa/backlog.js",
     "sdk:build": "tsc -p src/sdk",
     "test:sdk": "vitest run --config tests/sdk/vitest.config.ts",
     "test:sdk:types": "tsc -p tests/sdk",

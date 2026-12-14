@@ -8,6 +8,7 @@ The directories follow the Eisenhower matrix.
 
 > [!NOTE]
 > The number prefixes of the directories and the files give the priority, in ascending order.
+> The files sort by number, not as text (see "Files").
 
 | Directory             | Urgent | Important |
 | --------------------- | ------ | --------- |
@@ -16,21 +17,25 @@ The directories follow the Eisenhower matrix.
 | `3-urgent/`           | yes    | no        |
 | `4-neither/`          | no     | no        |
 
-- **`Urgent`:** something is broken now or blocks other work. A confirmed, low-risk defect gets no item:
-  fix it directly (SOP 0005, "Defects").
+- **`Urgent`:** something is broken now or blocks other work. A confirmed, low-risk defect
+  gets no item: fix it directly (SOP 0005, "Defects").
 - **`Important`:** the item makes an impactful improvement to the solution.
 - **`Neither`:** keeps deferred ideas for later with the lowest priority.
 
 ## Files
 
-- **Name:** `{NNN}-{short-title}.md`, for example `020-slow-dead-letter-read.md`.
-- **`NNN`:** the priority in the directory, with three digits, in steps of 10: `010`, `020`,
-  `030`. A new item fits between two items.
-- **Subtask:** `{NNN}.{SSS}-{short-title}.md`, for example
-  `020.010-research-sql-query-alternatives.md` and `020.020-benchmark-sql-alternatives.md`. A
-  subtask has the `NNN` of its item, and `SSS` gives the order of the subtasks, in the same
-  steps. It stays in the directory of its item.
-- **Short title:** stays the same when the item moves.
+- **Name:** the positions, joined with dashes, then the short title:
+  `{position}-{short-title}.md`, for example `2-slow-dead-letter-read.md`.
+- **Position:** an exact decimal number that gives the order in the directory: `1`, `2`,
+  `2.1`, `2.11`. Sort by number, not as text: `2` comes before `10`. A position has no
+  leading or trailing zero, because `1.10` is the same position as `1.1`.
+- **Subtask:** the positions of its parents, then its own position, for example
+  `2-1-research-sql-query-alternatives.md` and `2-2-benchmark-sql-alternatives.md` under
+  `2-slow-dead-letter-read.md`. A subtask can have subtasks: `2-1-1-...`. A subtask stays in
+  the directory of its item.
+- **Short title:** starts with a letter, and stays the same when the item moves.
+- **Order:** `make backlog` lists the items in their order. `make lint` checks the names:
+  the format, two items at one position, and a subtask with no parent.
 
 ---
 
@@ -80,16 +85,21 @@ Now the read takes 2 s, and the list stops with a timeout.
 
 > [!IMPORTANT]
 >
-> 1. Place a new or moved item at the middle of the numbers around it, rounded down:
->    - _**Example:** Between `010` and `020`: `015`._
->    - _**Example:** Between `010` and `015`: `012`._
->    - _**Example:** Before the first item `010`: `005`._
->    - _**Example:** After the last item `030`: `040`._
+> 1. Give a new or moved item the position with the fewest decimals between its neighbors.
+>    Start each decimal level at 1. Use the lowest free position on that level:
+>    - _**Example:** After the last item `5`: `6`._
+>    - _**Example:** Between `1` and `3`: `2`._
+>    - _**Example:** Between `4` and `5`: `4.1`. The next item after `4.1`: `4.2`._
+>    - _**Example:** Between `4.1` and `4.2`: `4.11`. Between `4.11` and `4.12`: `4.111`._
+>    - _**Example:** Before the first item `1`: `0.1`. Between `4` and `4.1`: `4.01`._
+>    - _**Example:** After `1.9`, before `2`: `1.91` to `1.99`, then `1.991`. Between `1.9`
+>      and `1.91`: `1.901`._
+>    - _**Example:** A subtask between `2-1` and `2-2`: `2-1.1`. Each level of subtasks uses
+>      the same rule._
 
 > [!IMPORTANT]
 >
-> 2. Move or reorder an item with `git mv`. When no number is free, renumber the directory in
->    steps of 10.
+> 2. Move or reorder an item with `git mv`. Do not rename the other items.
 
 > [!IMPORTANT]
 >

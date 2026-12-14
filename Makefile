@@ -20,7 +20,7 @@ SETTINGS = settings="$$(EVENTLOG_ENV=$(ENV) npm run --silent config -- env)" && 
 
 .PHONY: all build depend deps depend-update depend-audit sdk check check-deep test lint check-integration check-sdk check-config check-selftest check-make check-make-deep chaos \
 	config config-init qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
-	reset psql logs clean mostlyclean distclean cleandir realclean help
+	reset psql logs backlog clean mostlyclean distclean cleandir realclean help
 
 all: node_modules/.package-lock.json
 	EVENTLOG_ENV=$(ENV) npm run build
@@ -206,6 +206,9 @@ psql: node_modules/.package-lock.json
 logs: node_modules/.package-lock.json
 	$(SETTINGS) docker compose logs --tail 200 postgres
 
+backlog: node_modules/.package-lock.json
+	npm run backlog
+
 clean:
 	rm -rf build dist
 
@@ -387,6 +390,11 @@ QUALITY
   make format-check | fmt-check [sql] [js] [md]
       Runs the same formatters, but only reports the differences. It writes
       nothing.
+  make backlog
+      Lists the items of docs/backlog in their order. The positions in the
+      file names are decimal numbers, so ls shows 10 before 2. It also
+      reports each name that breaks the rules of docs/backlog/README.md.
+      When: before you add, move or remove an item.
 
 DATABASE (local development, Docker Compose)
   make up | start
