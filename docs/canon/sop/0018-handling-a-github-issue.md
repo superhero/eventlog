@@ -14,11 +14,14 @@ estimates and the work. Each issue gets a recorded decision, then it closes.
    set it (table below). If it has no decision label, add `review`.
 2. **Evaluate it.** Use the usual process: an RFC when the issue needs a review or a
    decision, or an existing RFC when it touches one. Link the issue in the RFC.
+   Each commit for the issue has the line `Refs #N` in its body, so GitHub shows the commit
+   on the issue (SOP 0005, step 6). Do not use `Closes #N`: the decision closes the issue,
+   not the push.
 3. **Record the decision.** Replace `review` with one decision label. An issue has one
    decision label at a time.
 4. **Hand it over.**
    - `accepted`: put the work in the RFC or in `docs/backlog/` (its README). Comment on the
-     issue with the links.
+     issue with what was done, the links to the RFC or the SOP, and the commits.
    - `rejected`: comment with the reason, or link the RFC that gives it.
    - `deferred`: comment with the reason. The issue can stay open.
 5. **Close it** when the comment of step 4 is there. Use the reason "completed" for

@@ -21,7 +21,9 @@ document updates that explain it.
    a decision changed, an RFC for the discussion behind it, and `make help` if a target
    changed.
 6. **Commit** with a conventional message, `type(scope): summary`, adding `!` and a
-   `BREAKING CHANGE:` line when an interface changes.
+   `BREAKING CHANGE:` line when an interface changes. When the change is for a GitHub
+   issue, add the line `Refs #N` to the body, so GitHub shows the commit on the issue. Do
+   not use `Closes #N` (SOP 0018).
 
 ## Conventions the checks enforce
 
