@@ -103,11 +103,12 @@ const STEPS = {
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
+  'due-read-vacuum': 'the new due read of due-read, with autovacuum on for consumer_queues, to show if it removes the cost of the assigned index entries (RFC 0062, diagnostic). Only when STEP names it',
   'event-id': 'the sequential event ID: uuidv7 () against nextval () with a cache of 1 and of 32, in 1 and in 8 sessions, and one append into copies of the log, the projection aggregates and the queues with a UUID key, a BIGINT key with the time of the clock or of the transaction, and a BIGINT key with a UUID too (RFC 0056)',
   'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (unknown.length || !requested.length)
@@ -5569,8 +5570,8 @@ WHERE
   }
   // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
   // when STEP names them.
-  const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read'), cells: CELLS, planSummary, budget: BUDGET, environment,
+  const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read') || selected.has('due-read-vacuum')
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read') || selected.has('due-read-vacuum'), readVacuum: selected.has('due-read-vacuum'), cells: CELLS, planSummary, budget: BUDGET, environment,
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {

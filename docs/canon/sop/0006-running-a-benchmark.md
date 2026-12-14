@@ -134,6 +134,8 @@ fails the validity checks is not evidence.
      1.02), a drift check of the same cell after the cells, and the spread of the repeats
      of a cell.
    - `due-read` runs only when `STEP` names it. It needs about 40 minutes on reserved CPUs.
+   - `due-read-vacuum` is `due-read` with autovacuum on for `consumer_queues` (RFC 0062,
+     diagnostic). It runs only when `STEP` names it.
      It compares the due read before RFC 0062 (`old`) with the read in the order of the due
      times (`new`), in the drain of `due-drain`. It has the cells, the validity checks and
      the limits of RFC 0062, "Benchmark". `CELLS` and `BUDGET` work as for `due-drain`.

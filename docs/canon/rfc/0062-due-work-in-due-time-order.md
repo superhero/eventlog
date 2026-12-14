@@ -231,5 +231,29 @@ step (median).
   count for each step does not grow with D.
 - The database was at its memory limit of 1 GiB, as in each run of RFC 0035.
 
-**Open, for the developer:** accept the result, and decide if the D² part that remains with
-one consumer needs work, for example a measurement with autovacuum on.
+**The developer accepted the result on 2026-12-14**, and asked for the diagnostic below.
+
+## Diagnostic: autovacuum and the D² part with one consumer (set 2026-12-14, before the run)
+
+The question: does autovacuum remove the D² part that remains with one consumer? The
+benchmark turns autovacuum off for the tables of the drain, so the dead index entries of
+the assigned rows stay. A real server has autovacuum on, with its default settings.
+
+- **Change, for this diagnostic only:** the step `due-read-vacuum` is `due-read` with
+  autovacuum on for `consumer_queues`. Each other table of the drain keeps autovacuum off.
+  The report records `autovacuum_count` of `consumer_queues` in each repeat.
+- **Run:** one run, `CELLS=100000x1` (new read only, 1 repeat), in the state of run 1
+  (reserved CPUs 4-6 in `bench.slice`), report `micro/due-read-vacuum-1.json`.
+- **A run counts** when it ends with exit 0, each self-check passes, `environment.problems` is
+  `[]`, and the noise control and the drift are in their limits. A run that does not count
+  runs again once.
+- **Measures**, from the step times of the drain: the median step of the last tenth of the
+  drain over the median step of the first tenth (run 1: 1.80 / 1.39 = 1.29), the drain time,
+  and the value of limit 10 (run 1: 1.14).
+- **Autovacuum removes the D² part** when autovacuum ran on `consumer_queues` in the drain, the
+  ratio of the tenths is at most 1.10, and the value of limit 10 is at most 1.05.
+- **Autovacuum reduces it** when autovacuum ran, and the ratio of the tenths is less than 1.29
+  but more than 1.10.
+- **Each other result:** autovacuum does not help in this drain, for example when it did not
+  run before the end of the drain. The RFC records it.
+- No limit of RFC 0062 changes. Run 1 stays the result.

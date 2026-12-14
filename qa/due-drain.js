@@ -358,7 +358,7 @@ export function readLimits(cells, planned = [])
   };
 }
 
-export async function dueDrain({ client, container, partA, partB, partRead, cells, planSummary, checkpoint, budget, environment })
+export async function dueDrain({ client, container, partA, partB, partRead, readVacuum = false, cells, planSummary, checkpoint, budget, environment })
 {
   // The budget (make bench-micro BUDGET=...) counts from the start of the due-drain steps. It
   // stops only the cells, not the noise control and not the drift check.
@@ -464,7 +464,7 @@ export async function dueDrain({ client, container, partA, partB, partRead, cell
   // The rows and the analyses of the small tables that the assignment reads (RFC 0035, change 12).
   const smallTables = async () =>
   {
-    const tables = Object.fromEntries((await client.query("SELECT\n  s.relname AS name,\n  s.n_live_tup,\n  s.autoanalyze_count,\n  s.autovacuum_count\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relname IN ('consumers', 'connections', 'connections_closed', 'consumer_group_paces');")).rows
+    const tables = Object.fromEntries((await client.query("SELECT\n  s.relname AS name,\n  s.n_live_tup,\n  s.autoanalyze_count,\n  s.autovacuum_count\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relname IN ('consumers', 'connections', 'connections_closed', 'consumer_group_paces', 'consumer_queues');")).rows
       .map(row => [row.name, { n_live_tup: Number(row.n_live_tup), autoanalyze_count: Number(row.autoanalyze_count), autovacuum_count: Number(row.autovacuum_count) }]));
     // An exact count: the statistics counter can lag behind the deletes of the last group.
     tables.consumers.rows = Number((await client.query("SELECT\n  pg_catalog.count(*) AS rows\nFROM\n  consumers;")).rows[0].rows);
@@ -613,10 +613,11 @@ ORDER BY
   };
   // The pacer is paused and autovacuum is off for the tables of the drain, in part A and in
   // `due-read`.
+  // The step due-read-vacuum keeps autovacuum on for consumer_queues (RFC 0062, diagnostic).
   const quiet = async () =>
   {
     await pausePacer(client);
-    for (const table of quietTables) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    for (const table of quietTables.filter(name => !(readVacuum && name === 'consumer_queues'))) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
     autovacuumOff = true;
     await aggregatesAutovacuum('SET (autovacuum_enabled = OFF)');
   };
@@ -723,7 +724,7 @@ ORDER BY
       // The noise control, the drift and the repeats judge the times only (RFC 0062).
       const timesValid = control.noise_control.valid && control.drift.end_over_start_median !== null && !control.drift.flagged &&
         Object.values(measured).every(cell => Object.values(cell.designs).every(design => design.repeats_valid));
-      return { ...control, times_valid: timesValid, cells: measured, limits: readLimits(measured, planned), skipped_cells: skippedCells(runs, skipped), stopped, facts };
+      return { ...control, autovacuum_consumer_queues: readVacuum, times_valid: timesValid, cells: measured, limits: readLimits(measured, planned), skipped_cells: skippedCells(runs, skipped), stopped, facts };
     };
     try
     {

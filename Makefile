@@ -587,6 +587,9 @@ PERFORMANCE
         due-read       the due read before RFC 0062 (old) against the read in
                        the order of the due times (new), in the drain of
                        due-drain (RFC 0062); only with STEP
+        due-read-vacuum
+                       due-read with autovacuum on for consumer_queues
+                       (RFC 0062, diagnostic); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 9 hours. Estimates for
       each step alone: validation about 1 minute, closed-check about 1,
