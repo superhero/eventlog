@@ -2,7 +2,8 @@
 
 2026-12-08 · Developer and Claude Code · Outcome: option A decided and built as
 recovery modes (see "Decision"); the chaos test is built (question 8); the connection
-watcher is a loop (run e, 2026-12-09); the other options are open
+watcher is a loop (run e, 2026-12-09); option E is E1, E2 rejected (question 5,
+2026-12-14); the other options are open
 
 ## Problem
 
@@ -113,8 +114,9 @@ the side effect. It does not find a second publication of the same item (option 
 - Where to keep the record:
   - E1: in the store of the consumer. No load on the log.
   - E2: an opt-in checkpoint event on the consumer's connection. One more append for each
-    item. Measured with stand-ins (run c): 9 to 11 % more server time for each item, 0.27 to
-    0.35 of a confirmation. The commit and the round trip of the checkpoint are not measured.
+    item. Rejected on 2026-12-14 (question 5). Measured with stand-ins (run c): 9 to 11 %
+    more server time for each item, 0.27 to 0.35 of a confirmation. The commit and the round
+    trip of the checkpoint are not measured.
 - With A and E, delivery stays at least once. The side effect is done at most once, or
   reported as unknown.
 
@@ -151,7 +153,7 @@ and a new connection with backoff after a loss, as a new consumer.
 2. SOP 0010: fix step 10 (R7), and state the trade-off of an early confirmation for a long
    side effect.
 3. Option A, with the attempt number in the notification, and the SDK change.
-4. Option E: document E1 in SOP 0010 and the guides. Decide E2 after a benchmark.
+4. Option E: document E1 in SOP 0010 and the guides. E2 is rejected (question 5).
 5. Option D, with the SDK option.
 6. Option G in the SDK.
 7. Options C, F and H, if the chaos test still shows a need.
@@ -204,6 +206,18 @@ and a new connection with backoff after a loss, as a new consumer.
    benchmark host, 9 to 11 % of an item, and one more log row of 382 bytes. No cost is found
    for consumers that do not use it. The commit and the round trip of each checkpoint are not
    measured. E1 puts no load on the log. The developer decides.
+   **Answer (developer, 2026-12-14, [issue #2](https://github.com/superhero/eventlog/issues/2)):**
+   E1. E2 is rejected. The log already takes ordinary application events, which can record
+   an attempt and its result. E2 gives no transactional guarantee for an external side
+   effect, so a system feature adds no value. No system event, queue column or SDK entry
+   point for E2. The benchmark results stay as a record.
+   - The application sets the limits of each atomic action, makes repeated actions safe
+     where it can, and selects the recovery mode of the subscription.
+   - With `ACK_RECOVERY`, confirm before an unsafe action starts. Confirmed work that does
+     not finish becomes a dead letter, which the application reconciles.
+   - When necessary, record the attempt before the action and the result after it, as
+     ordinary application events. An attempt without a result does not prove that the
+     action occurred.
 6. Option C: a group notification for dead letters, or the read at registration only?
    **Answer (developer, 2026-12-08):** neither. The recovery mode is the automatic handling.
    A dead letter stays for manual work, for example in the portal. Option C is rejected.
