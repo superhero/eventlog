@@ -14,7 +14,8 @@ downtime to reach me soon after a restart, so that my service recovers by itself
 work does not wait behind the backlog.
 
 Accepted when: the drain finishes without help, no pacer step holds the lock of its
-consumer group for more than 750 ms, and the drain time does not grow as D².
+consumer group for more than 750 ms, and the drain time does not grow as D². The 750 ms
+target does not apply to a mass expiry (see "Mass expiry").
 
 ## The problem
 
@@ -85,8 +86,23 @@ Limits that remain:
 
 - A read passes the index entries of rows that the drain assigned, until PostgreSQL marks
   them dead or VACUUM removes their pages. The benchmark measured it: see "Result".
-- A step still expires all rows past their deadline in one transaction. A backlog with
-  many passed deadlines can hold the lock for more than 750 ms. This is a backlog item.
+- A step still expires all rows past their deadline in one transaction. This is
+  intentional (see "Mass expiry").
+
+## Mass expiry
+
+The developer decided this on 2026-12-14 ([issue #6](https://github.com/superhero/eventlog/issues/6)):
+
+- A consumer group with thousands of expired queued events is an exceptional incident, not
+  ordinary pacer work.
+- The step expires all of them in one transaction, under the lock of the consumer group.
+  The longer lock is intentional: no new work of the group comes between parts of the
+  cleanup. The lock is on the consumer group, not on the system.
+- No batch limit, and no split of the expiry across transactions. A split adds
+  intermediate states, more locks and more concurrency, and no measured benefit.
+- The 750 ms target applies to the ordinary steps. It does not apply to a mass expiry. The
+  benchmark below did not measure an expiry, so its limits and results do not change.
+- Measure again only when operation shows a real problem.
 
 ## Benchmark (limits set 2026-12-13, before the run)
 
