@@ -66,3 +66,4 @@
 | [0062](0062-due-work-in-due-time-order.md)            | Due work in the order of the due times            | 2026-12-13                     | Built; measured 2026-12-14, each limit holds; mass expiry stays in one transaction              |
 | [0063](0063-github-issue-intake.md)                   | GitHub issue intake                               | 2026-12-14                     | Accepted, SOP 0018                                                                              |
 | [0064](0064-estimates-of-process-time-and-ai-work.md) | Estimates of process time and AI work             | 2026-12-15                     | Accepted, the `Estimate` rule of the backlog                                                    |
+| [0065](0065-sustainable-capacity.md)                  | Sustainable capacity                              | 2026-12-16                     | Accepted as a definition; steady-state criteria not set                                         |
