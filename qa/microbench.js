@@ -442,16 +442,16 @@ const registrationSchema = { type: 'object', required: ['order_id', 'customer'],
 // every size. The subscription is a new group with exact patterns for an event that no group
 // has yet: 1 route at every size. So the routes written do not grow, only the match does.
 const registrationKinds = {
-  contract: { aggregate: 'system contract', event: 'contract registered', body: { aggregate: 'area-0 topic-0', event: 'event-new', schema: registrationSchema },
+  contract: { aggregate: 'system contract', root: null, event: 'contract registered', body: { aggregate: 'area-0 topic-0', event: 'event-new', schema: registrationSchema },
     routes: "SELECT\n  COUNT(*) AS routes\nFROM\n  consumer_group_routes\nWHERE\n  aggregate = 'area-0 topic-0'\n  AND event = 'event-new';", expected: 2 },
-  subscription: { aggregate: 'system consumer coordination', event: 'consumer group subscription registered',
+  subscription: { aggregate: 'system consumer coordination', root: 'group-new', event: 'consumer group subscription registered',
     body: { consumer_group_name: 'group-new', aggregate: 'area-0 topic-0', event: 'event-9', version: '1.*' },
     routes: "SELECT\n  COUNT(*) AS routes\nFROM\n  consumer_group_routes\nWHERE\n  consumer_group_name = 'group-new';", expected: 1 },
 };
 // Each operation is one transaction of the entry point, rolled back, so every operation sees
 // the same seed, the same version allocation and the same validator name. The commit is the
 // same at every size, so it is left out.
-const registrationProcedure = `CREATE PROCEDURE qa_micro_registration (aggregate TEXT, registered_name TEXT, body JSONB, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
+const registrationProcedure = `CREATE PROCEDURE qa_micro_registration (aggregate TEXT, root TEXT, registered_name TEXT, body JSONB, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
@@ -459,7 +459,7 @@ DECLARE
   registered UUID;
 BEGIN
   FOR step IN 1 .. operations LOOP
-    CALL log_insert_with_retry (aggregate, NULL, registered_name, '1.0', body, registered);
+    CALL log_insert_with_retry (aggregate, root, registered_name, '1.0', body, registered);
     ROLLBACK;
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
@@ -486,7 +486,7 @@ SELECT
   i,
   i / 100 AS area,
   i / 10 % 10 AS topic,
-  i % 10 AS event,
+  i % 10 AS event_index,
   'area-' || i / 100 || ' topic-' || i / 10 % 10 AS aggregate,
   'event-' || i % 10 AS event
 FROM
@@ -496,7 +496,7 @@ SELECT
   i,
   area,
   topic,
-  event,
+  event_index,
   kind,
   CASE kind
   WHEN 'exact' THEN
@@ -512,7 +512,7 @@ SELECT
     'area-' || area || ' topic-' || topic
   END AS aggregate,
   CASE WHEN kind = 'exact' THEN
-    'event-' || event
+    'event-' || event_index
   ELSE
     '*'
   END AS event,
@@ -526,7 +526,7 @@ FROM (
     i,
     i / 100 AS area,
     i / 10 % 10 AS topic,
-    i % 10 AS event,
+    i % 10 AS event_index,
     CASE WHEN i % 10 < 9 THEN
       'exact'
     WHEN i / 10 % 10 < 9 THEN
@@ -541,7 +541,7 @@ FROM (
   ["INSERT INTO log (aggregate, root, event, version, event_body)\nSELECT\n  'system contract',\n  aggregate || '.' || event || '.1.0',\n  'contract registered',\n  '1.0',\n  pg_catalog.jsonb_build_object('aggregate', aggregate, 'event', event, 'version', '1.0', 'schema', $1::JSONB, 'format', 'json-schema')\nFROM\n  seed_contracts\nORDER BY\n  i;", [registrationSchema]],
   "INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  consumer_group_name,\n  consumer_group_pattern_normalize (aggregate),\n  consumer_group_pattern_normalize (event),\n  consumer_group_pattern_normalize (version)\nFROM\n  seed_subscriptions;",
   "INSERT INTO log (aggregate, root, event, version, event_body)\nSELECT\n  'system consumer coordination',\n  consumer_group_name,\n  'consumer group subscription registered',\n  '1.0',\n  pg_catalog.jsonb_build_object('consumer_group_name', consumer_group_name, 'aggregate', aggregate, 'event', event, 'version', version)\nFROM\n  seed_subscriptions\nORDER BY\n  i;",
-  "INSERT INTO consumer_group_routes (aggregate, event, version, consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  c.aggregate,\n  c.event,\n  '1.0',\n  s.consumer_group_name,\n  consumer_group_pattern_normalize (s.aggregate),\n  consumer_group_pattern_normalize (s.event),\n  consumer_group_pattern_normalize (s.version)\nFROM\n  seed_contracts AS c\n  JOIN seed_subscriptions AS s ON s.area = c.area\nWHERE\n  s.kind = 'area'\n  OR (s.topic = c.topic\n    AND (s.kind = 'topic'\n      OR s.event = c.event));",
+  "INSERT INTO consumer_group_routes (aggregate, event, version, consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  c.aggregate,\n  c.event,\n  '1.0',\n  s.consumer_group_name,\n  consumer_group_pattern_normalize (s.aggregate),\n  consumer_group_pattern_normalize (s.event),\n  consumer_group_pattern_normalize (s.version)\nFROM\n  seed_contracts AS c\n  JOIN seed_subscriptions AS s ON s.area = c.area\nWHERE\n  s.kind = 'area'\n  OR (s.topic = c.topic\n    AND (s.kind = 'topic'\n      OR s.event_index = c.event_index));",
   [`INSERT INTO consumer_group_routes_changes AS changes (routes_row, routes_change_count)\n  VALUES (TRUE, $1)\nON CONFLICT (routes_row)\n  DO UPDATE SET\n    routes_change_count = changes.routes_change_count + EXCLUDED.routes_change_count;`, [2 * n]],
   // project_aggregates is a trigger too. The rows of the seeded events go to the partitions of
   // the system aggregates, so these partitions are as large as in production (RFC 0055).
@@ -740,10 +740,10 @@ async function registrationStep()
       // The connection is registered and committed, so the measured transactions find it.
       await client.query("CALL connections_identify (NULL);");
       // One of each registration, to check that it writes the expected routes.
-      for (const [kind, { aggregate, event, body, routes: count, expected }] of Object.entries(registrationKinds))
+      for (const [kind, { aggregate, root, event, body, routes: count, expected }] of Object.entries(registrationKinds))
       {
         await client.query("BEGIN;");
-        await client.query("CALL log_insert_with_retry ($1, '1', $2, '1.0', $3, NULL);", [aggregate, event, body]);
+        await client.query("CALL log_insert_with_retry ($1, $2, $3, '1.0', $4, NULL);", [aggregate, root, event, body]);
         const written = Number((await client.query(count)).rows[0].routes);
         await client.query("ROLLBACK;");
         if (written !== expected) throw new Error(`registration: the ${kind} registration in ${design} wrote ${written} routes, not ${expected}`);
@@ -762,9 +762,9 @@ async function registrationStep()
         const [design, size] = registrationDesigns[(index + round) % registrationDesigns.length];
         for (const kind of round % 2 ? [...kinds].reverse() : kinds)
         {
-          const { aggregate, event, body } = registrationKinds[kind];
+          const { aggregate, root, event, body } = registrationKinds[kind];
           const count = counts[kind][size] ?? 1;
-          const { microseconds } = (await clients[design].query("CALL qa_micro_registration ($1, $2, $3, $4, NULL);", [aggregate, event, body, count])).rows[0];
+          const { microseconds } = (await clients[design].query("CALL qa_micro_registration ($1, $2, $3, $4, $5, NULL);", [aggregate, root, event, body, count])).rows[0];
           counts[kind][size] ??= Math.min(300, Math.max(2, Math.ceil(registrationRoundUs / microseconds)));
           if (round >= 5) rounds[kind][design].push(microseconds);
         }
