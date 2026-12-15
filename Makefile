@@ -533,11 +533,13 @@ PERFORMANCE
                        million events (RFC 0053)
         event-id       the sequential event ID: uuidv7 against nextval in 1
                        and 8 sessions, and one append into copies of the
-                       log, the projection and the queues with a UUID and a
-                       BIGINT key, alone and in a batch of 100 (RFC 0056)
+                       log, the projection and the queues with a UUID, a
+                       BIGINT and a NUMERIC key, alone and in a batch of 100
+                       (RFC 0056)
         event-id-reads the reads and the sizes of the sequential event ID:
                        a UUID key against a BIGINT key with a BRIN index on
-                       the time or a search on the number, at 1 and 10
+                       the time or a search on the number, and a NUMERIC key
+                       with integers or fractional positions, at 1 and 10
                        million events (RFC 0056)
         idempotent     idempotent events: a plain append with the check in
                        the validation trigger, in log_insert and before the
@@ -612,7 +614,7 @@ PERFORMANCE
       due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
       quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40
       (reserved CPUs, no CPU quota),
-      event-id about 53, and event-id-reads about 200 (estimate).
+      event-id about 70, and event-id-reads about 250 (estimate).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in

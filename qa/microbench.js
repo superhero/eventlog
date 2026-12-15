@@ -11,6 +11,7 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
+import { between } from './backlog.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
 import { atMemoryLimit, cpuList, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
 
@@ -104,8 +105,8 @@ const STEPS = {
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
   'due-read-vacuum': 'due-read with autovacuum on for consumer_queues, to show if it removes the cost of the assigned index entries (RFC 0062, diagnostic). Only when STEP names it',
-  'event-id': 'the sequential event ID: uuidv7 () against nextval () with a cache of 1 and of 32, in 1 and in 8 sessions, and one append into copies of the log, the projection aggregates and the queues with a UUID key, a BIGINT key with the time of the clock or of the transaction, and a BIGINT key with a UUID too (RFC 0056)',
-  'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
+  'event-id': 'the sequential event ID: uuidv7 () against nextval () with a cache of 1 and of 32, in 1 and in 8 sessions, and one append into copies of the log, the projection aggregates and the queues with a UUID key, a BIGINT key with the time of the clock or of the transaction, a BIGINT key with a UUID too, and a NUMERIC key with integers or with fractional positions (RFC 0056)',
+  'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, with a NUMERIC key with integers or with fractional positions, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
 const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum'];
@@ -2933,16 +2934,82 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
 // BIGINT with a UUID too (option C). The copies have no foreign keys and no triggers, the same
 // for each design. Each design starts with the same 1,000,000 events, and the tables are not
 // emptied between the rounds, so the keys are in indexes of a real depth.
-const eventIdMakeDesigns = ['uuidv7', 'control', 'nextval_1', 'nextval_32'];
+const eventIdMakeDesigns = ['uuidv7', 'control', 'nextval_1', 'nextval_32', 'nextval_numeric'];
 const eventIdMakeOperations = 1000000;
 const eventIdSessions = 8;
-const eventIdAppendDesigns = ['uuid', 'control', 'bigint_clock', 'bigint_xact', 'bigint_uuid'];
+const eventIdAppendDesigns = ['uuid', 'control', 'bigint_clock', 'bigint_xact', 'bigint_uuid', 'numeric_int', 'numeric_frac'];
 const eventIdKinds = { single: 1, batch: 100 };
 const eventIdAppendOperations = 10000;
 const eventIdSeed = 1000000;
 const eventIdGroup = 'qa-event-id';
 const eventIdConsumer = '00000000-0000-0000-0000-0000000000e1';
-const eventIdBigint = design => design.startsWith('bigint');
+// A design with a number key: BIGINT, or NUMERIC (issue #4 of GitHub, RFC 0056 "NUMERIC event
+// ID"). The NUMERIC key gets its integers from a BIGINT sequence too.
+const eventIdBigint = design => design.startsWith('bigint') || design.startsWith('numeric');
+const eventIdNumeric = design => design.startsWith('numeric');
+
+// The fractional positions of numeric_frac: a batch of `count` items after an integer, as the
+// rule of the backlog allocates them (qa/backlog.js). Only the digits after the point.
+const eventIdFractions = count =>
+{
+  const out = [];
+  let after = '0';
+  for (let index = 0; index < count; index++) out.push((after = between(after, '1')).slice(2));
+  return out;
+};
+
+// The positions of numeric_frac for the events of `numbers` (event_id, number in UUID order).
+// In each tenth block of 100 events, the events after the first of the block are a batch of 99
+// at fractional positions after it (4, 4.1 ... 4.9, 4.91 ... 4.99, 4.991 ...). The 999 events
+// after the middle event are one batch of 999, which goes to 111 decimals. About 10 % of the
+// events have a fractional position. The other events have integers, in order. The times stay in
+// the order of the positions.
+function eventIdPositions(numbers, target, events)
+{
+  const middle = events / 2 + 1;
+  return [`CREATE UNLOGGED TABLE ${target} WITH
+(
+  autovacuum_enabled = OFF
+) AS
+WITH kinds AS
+(
+  SELECT
+    n.event_id,
+    n.number,
+    CASE WHEN n.number > $3::BIGINT
+    AND n.number <= $3::BIGINT + 999 THEN
+      'large'
+    WHEN (n.number - 1) / 100 % 10 = 9
+    AND (n.number - 1) % 100 > 0 THEN
+      'small'
+    END AS kind
+  FROM
+    ${numbers} AS n
+),
+counted AS
+(
+  SELECT
+    k.event_id,
+    k.number,
+    k.kind,
+    pg_catalog.sum(CASE WHEN k.kind IS NULL THEN 1 ELSE 0 END) OVER (ORDER BY k.number) AS whole
+  FROM
+    kinds AS k
+)
+SELECT
+  c.event_id,
+  c.number,
+  CASE c.kind
+  WHEN 'small' THEN
+    (c.whole || '.' || ($1::TEXT[])[(c.number - 1) % 100])::NUMERIC
+  WHEN 'large' THEN
+    (c.whole || '.' || ($2::TEXT[])[c.number - $3::BIGINT])::NUMERIC
+  ELSE
+    c.whole::NUMERIC
+  END AS position
+FROM
+  counted AS c;`, [eventIdFractions(99), eventIdFractions(999), middle]];
+}
 
 const eventIdMakeProcedure = `CREATE PROCEDURE qa_micro_event_id_make (design TEXT, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
@@ -2951,6 +3018,7 @@ DECLARE
   started TIMESTAMPTZ;
   made_uuid UUID;
   made_number BIGINT;
+  made_numeric NUMERIC;
 BEGIN
   started := pg_catalog.clock_timestamp();
   IF design IN ('uuidv7', 'control') THEN
@@ -2964,6 +3032,10 @@ BEGIN
   ELSIF design = 'nextval_32' THEN
     FOR step IN 1 .. operations LOOP
       made_number := pg_catalog.nextval('qa_event_id_cache_32');
+    END LOOP;
+  ELSIF design = 'nextval_numeric' THEN
+    FOR step IN 1 .. operations LOOP
+      made_numeric := pg_catalog.nextval('qa_event_id_cache_1')::NUMERIC;
     END LOOP;
   ELSE
     RAISE EXCEPTION 'unknown design %', design;
@@ -2987,6 +3059,13 @@ function eventIdAppend(design)
         VALUES ('${eventIdGroup}', made_uuid, appended_aggregate);`;
   const time = design === 'bigint_xact' ? 'pg_catalog.transaction_timestamp()' : 'pg_catalog.clock_timestamp()';
   const uuid = design === 'bigint_uuid';
+  if (eventIdNumeric(design)) return `      made_numeric := pg_catalog.nextval('qa_event_id_sequence_${design}')::NUMERIC;
+      INSERT INTO qa_event_id_log_${design} (event_id, recorded_at, aggregate, root, event, version, event_body)
+        VALUES (made_numeric, ${time}, ${values});
+      INSERT INTO qa_event_id_aggregates_${design} (aggregate, root, event_id)
+        VALUES (appended_aggregate, appended_root, made_numeric);
+      INSERT INTO qa_event_id_queue_${design} (consumer_group_name, event_id, aggregate)
+        VALUES ('${eventIdGroup}', made_numeric, appended_aggregate);`;
   return `      made_number := pg_catalog.nextval('qa_event_id_sequence_${design}');
       INSERT INTO qa_event_id_log_${design} (event_id, recorded_at, ${uuid ? 'event_uuid, ' : ''}aggregate, root, event, version, event_body)
         VALUES (made_number, ${time}, ${uuid ? 'pg_catalog.uuidv7 (), ' : ''}${values});
@@ -3010,6 +3089,7 @@ DECLARE
   appended_root TEXT;
   made_uuid UUID;
   made_number BIGINT;
+  made_numeric NUMERIC;
   step INTEGER := first_step;
 BEGIN
   started := pg_catalog.clock_timestamp();
@@ -3066,7 +3146,7 @@ async function eventIdSizes(client, tables)
 // and indexes.
 async function eventIdTables(client, design)
 {
-  const key = eventIdBigint(design) ? 'BIGINT' : 'UUID';
+  const key = eventIdNumeric(design) ? 'NUMERIC' : eventIdBigint(design) ? 'BIGINT' : 'UUID';
   await client.query(`CREATE TABLE qa_event_id_log_${design}
 (
   LIKE log INCLUDING DEFAULTS INCLUDING CONSTRAINTS
@@ -3086,11 +3166,11 @@ PARTITION BY LIST (aggregate);`);
   if (!eventIdBigint(design)) return;
   await client.query(`ALTER TABLE qa_event_id_log_${design}
   ALTER COLUMN event_id DROP DEFAULT,
-  ALTER COLUMN event_id TYPE BIGINT
+  ALTER COLUMN event_id TYPE ${key}
   USING NULL,
   ADD COLUMN recorded_at TIMESTAMPTZ NOT NULL${design === 'bigint_uuid' ? ',\n  ADD COLUMN event_uuid UUID NOT NULL' : ''};`);
   await client.query(`ALTER TABLE qa_event_id_queue_${design}
-  ALTER COLUMN event_id TYPE BIGINT
+  ALTER COLUMN event_id TYPE ${key}
   USING NULL;`);
   await client.query(`CREATE SEQUENCE qa_event_id_sequence_${design}
   CACHE 1;`);
@@ -3115,7 +3195,37 @@ FROM
   pg_catalog.generate_series(1, $2::INTEGER) AS n;`, [rootsAggregates, eventIdSeed]);
   await client.query("INSERT INTO qa_event_id_log_control (event_id, aggregate, root, event, version, event_body)\nSELECT\n  event_id,\n  aggregate,\n  root,\n  event,\n  version,\n  event_body\nFROM\n  qa_event_id_log_uuid;");
   await client.query("CREATE UNLOGGED TABLE qa_event_id_numbers AS\nSELECT\n  l.event_id,\n  pg_catalog.row_number() OVER (ORDER BY l.event_id) AS number\nFROM\n  qa_event_id_log_uuid AS l;");
-  for (const design of eventIdAppendDesigns.filter(eventIdBigint))
+  await client.query(...eventIdPositions('qa_event_id_numbers', 'qa_event_id_positions', eventIdSeed));
+  for (const design of eventIdAppendDesigns.filter(eventIdNumeric))
+  {
+    const position = design === 'numeric_frac' ? 'p.position' : 'p.number::NUMERIC';
+    await client.query(`INSERT INTO qa_event_id_log_${design} (event_id, recorded_at, aggregate, root, event, version, event_body)
+SELECT
+  ${position},
+  pg_catalog.uuid_extract_timestamp (l.event_id),
+  l.aggregate,
+  l.root,
+  l.event,
+  l.version,
+  l.event_body
+FROM
+  qa_event_id_log_uuid AS l
+  INNER JOIN qa_event_id_positions AS p ON p.event_id = l.event_id
+ORDER BY
+  p.number;`);
+    // The next integer comes after the largest position.
+    await client.query(`SELECT
+  pg_catalog.setval
+  (
+    'qa_event_id_sequence_${design}',
+    (
+      SELECT
+        pg_catalog.floor(pg_catalog.max(l.event_id))::BIGINT FROM qa_event_id_log_${design} AS l
+    )
+  );`);
+  }
+  await client.query("DROP TABLE qa_event_id_positions;");
+  for (const design of eventIdAppendDesigns.filter(design => eventIdBigint(design) && !eventIdNumeric(design)))
   {
     const uuid = design === 'bigint_uuid';
     await client.query(`INSERT INTO qa_event_id_log_${design} (event_id, recorded_at, ${uuid ? 'event_uuid, ' : ''}aggregate, root, event, version, event_body)
@@ -3179,8 +3289,69 @@ FROM
 // has one group with each event and one with each tenth event, and 1 event in 1000 is a dead
 // letter. Option C is the BIGINT log with a UUID column too; only its size is measured.
 // bigint_brin was removed by its upper limit after runs a and b (RFC 0056); its statements stay.
-const eventIdReadDesigns = ['uuid', 'control', 'bigint_search'];
-const eventIdReadTables = ['qa_eid_read_log_uuid', 'qa_eid_read_log_bigint', 'qa_eid_read_log_c', 'qa_eid_read_aggregates_uuid', 'qa_eid_read_aggregates_bigint', 'qa_eid_read_queue_uuid', 'qa_eid_read_queue_bigint', 'qa_eid_read_numbers'];
+// numeric_int and numeric_frac are the NUMERIC key with integers only, and with the fractional
+// positions of eventIdPositions (issue #4 of GitHub). Each reads a time range through the first
+// position of the time.
+const eventIdReadDesigns = ['uuid', 'control', 'bigint_search', 'numeric_int', 'numeric_frac'];
+const eventIdReadKeys = ['uuid', 'bigint', 'numint', 'numfrac'];
+const eventIdReadKey = design => ({ uuid: 'uuid', control: 'uuid', bigint_brin: 'bigint', bigint_search: 'bigint', numeric_int: 'numint', numeric_frac: 'numfrac' })[design];
+const eventIdReadTables = ['qa_eid_read_log_uuid', 'qa_eid_read_log_bigint', 'qa_eid_read_log_c', 'qa_eid_read_log_numint', 'qa_eid_read_log_numfrac',
+  ...eventIdReadKeys.flatMap(key => [`qa_eid_read_aggregates_${key}`, `qa_eid_read_queue_${key}`]), 'qa_eid_read_numbers', 'qa_eid_read_positions'];
+const eventIdHelperTables = ['qa_eid_read_numbers', 'qa_eid_read_positions'];
+
+// The first NUMERIC position at or after a moment: the search of qa_eid_first_number on the
+// integers, then the lowest position from the integer before it, because a fractional position
+// can sit between two integers.
+const eventIdFirstPosition = key => `CREATE FUNCTION qa_eid_first_position_${key} (moment TIMESTAMPTZ)
+  RETURNS NUMERIC
+  LANGUAGE plpgsql
+  STABLE
+  AS $micro$
+DECLARE
+  low NUMERIC;
+  high NUMERIC;
+  middle NUMERIC;
+  found NUMERIC;
+  found_at TIMESTAMPTZ;
+  first_position NUMERIC;
+BEGIN
+  SELECT
+    pg_catalog.floor(pg_catalog.min(l.event_id)),
+    pg_catalog.floor(pg_catalog.max(l.event_id)) + 1 INTO low,
+    high
+  FROM
+    qa_eid_read_log_${key} AS l;
+  WHILE low < high LOOP
+    middle := low + pg_catalog.floor((high - low) / 2);
+    SELECT
+      l.event_id,
+      l.recorded_at INTO found,
+      found_at
+    FROM
+      qa_eid_read_log_${key} AS l
+    WHERE
+      l.event_id >= middle
+    ORDER BY
+      l.event_id
+    LIMIT 1;
+    IF found_at >= moment THEN
+      high := middle;
+    ELSE
+      low := pg_catalog.floor(found) + 1;
+    END IF;
+  END LOOP;
+  SELECT
+    pg_catalog.min(l.event_id) INTO first_position
+  FROM
+    qa_eid_read_log_${key} AS l
+  WHERE
+    l.event_id >= low - 1
+    AND l.event_id < low
+    AND l.recorded_at >= moment;
+  RETURN COALESCE (first_position, low);
+END;
+$micro$;
+REVOKE ALL ON FUNCTION qa_eid_first_position_${key} FROM PUBLIC;`;
 
 // The first number at or after a moment: a search on the primary key, because the time grows
 // with the number. A gap is no problem: each step reads the next number that exists.
@@ -3235,17 +3406,19 @@ REVOKE ALL ON FUNCTION qa_eid_first_number FROM PUBLIC;`;
 // reads the log row of the first event for its created time.
 function eventIdReadStatements(design, largest, typical, cursor)
 {
-  const key = eventIdBigint(design) ? 'bigint' : 'uuid';
+  const key = eventIdReadKey(design);
   const log = `qa_eid_read_log_${key}`, projection = `qa_eid_read_aggregates_${key}`, queue = `qa_eid_read_queue_${key}`;
   const range = design === 'control' ? 'uuid' : design;
   const time = alias => key === 'uuid' ? `pg_catalog.uuid_extract_timestamp (${alias}.event_id)` : `${alias}.recorded_at`;
   const since = days => `((pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 0, ${days - 1})) AT TIME ZONE 'UTC')`;
   const weeks = "((pg_catalog.date_trunc('week', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 7)) AT TIME ZONE 'UTC')";
   const logFrom = moment => ({ uuid: `l.event_id >= event_id_lower_bound (${moment})`, bigint_brin: `l.recorded_at >= ${moment}`,
-    bigint_search: `l.event_id >= qa_eid_first_number (${moment})` })[range];
+    bigint_search: `l.event_id >= qa_eid_first_number (${moment})`, numeric_int: `l.event_id >= qa_eid_first_position_numint (${moment})`,
+    numeric_frac: `l.event_id >= qa_eid_first_position_numfrac (${moment})` })[range];
   const queueFrom = moment => ({ uuid: `event_id_lower_bound (${moment})`,
     bigint_brin: `(\n      SELECT\n        pg_catalog.min(f.event_id)\n      FROM\n        ${log} AS f\n      WHERE\n        f.recorded_at >= ${moment}\n    )`,
-    bigint_search: `qa_eid_first_number (${moment})` })[range];
+    bigint_search: `qa_eid_first_number (${moment})`, numeric_int: `qa_eid_first_position_numint (${moment})`,
+    numeric_frac: `qa_eid_first_position_numfrac (${moment})` })[range];
   const timeline = root => `SELECT
   l.event_id,
   l.event,
@@ -3433,14 +3606,20 @@ async function eventIdReads(client, size, measuredRounds)
   const largest = rootsAggregates[0];
   const built = performance.now();
   await client.query(`DROP TABLE IF EXISTS ${eventIdReadTables.join(', ')};`);
-  await client.query("DROP FUNCTION IF EXISTS qa_eid_first_number;");
-  await client.query("SET work_mem = '256MB';");
+  await client.query("DROP FUNCTION IF EXISTS qa_eid_first_number, qa_eid_first_position_numint, qa_eid_first_position_numfrac;");
+  // The build of 5 logs of 10 million events stays below the 1 GiB of the container: a sort and
+  // a hash of 256 MB with the hash multiplier of 2 can pass it (RFC 0056, run b of issue #4).
+  await client.query("SET work_mem = '64MB';");
+  await client.query("SET hash_mem_multiplier = 1;");
   await client.query("SET maintenance_work_mem = '256MB';");
   await rootsReadLog(client, 'qa_eid_read_log_uuid', size);
   await client.query("CREATE UNLOGGED TABLE qa_eid_read_numbers WITH\n(\n  autovacuum_enabled = OFF\n) AS\nSELECT\n  l.event_id,\n  pg_catalog.row_number() OVER (ORDER BY l.event_id) AS number\nFROM\n  qa_eid_read_log_uuid AS l;");
   // The BIGINT log in number order, so the BRIN index of the time has ranges as in a real log.
-  for (const [table, uuid] of [['qa_eid_read_log_bigint', false], ['qa_eid_read_log_c', true]])
+  await client.query(...eventIdPositions('qa_eid_read_numbers', 'qa_eid_read_positions', size));
+  for (const [table, uuid, value] of [['qa_eid_read_log_bigint', false, 'n.number'], ['qa_eid_read_log_c', true, 'n.number'],
+    ['qa_eid_read_log_numint', false, 'n.number::NUMERIC'], ['qa_eid_read_log_numfrac', false, 'n.position']])
   {
+    const type = value === 'n.number' ? 'BIGINT' : 'NUMERIC';
     await client.query(`CREATE UNLOGGED TABLE ${table}
 (
   LIKE log INCLUDING DEFAULTS INCLUDING CONSTRAINTS
@@ -3448,12 +3627,12 @@ async function eventIdReads(client, size, measuredRounds)
 WITH ( autovacuum_enabled = OFF);`);
     await client.query(`ALTER TABLE ${table}
   ALTER COLUMN event_id DROP DEFAULT,
-  ALTER COLUMN event_id TYPE BIGINT
+  ALTER COLUMN event_id TYPE ${type}
   USING NULL,
   ADD COLUMN recorded_at TIMESTAMPTZ NOT NULL${uuid ? ',\n  ADD COLUMN event_uuid UUID NOT NULL' : ''};`);
     await client.query(`INSERT INTO ${table} (event_id, recorded_at, ${uuid ? 'event_uuid, ' : ''}aggregate, root, event, version, event_body, pg_session_user)
 SELECT
-  n.number,
+  ${value},
   pg_catalog.uuid_extract_timestamp (l.event_id),
   ${uuid ? '\n  l.event_id,' : ''} l.aggregate,
   l.root,
@@ -3463,7 +3642,7 @@ SELECT
   l.pg_session_user
 FROM
   qa_eid_read_log_uuid AS l
-  INNER JOIN qa_eid_read_numbers AS n ON n.event_id = l.event_id
+  INNER JOIN qa_eid_read_positions AS n ON n.event_id = l.event_id
 ORDER BY
   n.number;`);
     await client.query(`ALTER TABLE ${table}
@@ -3471,13 +3650,14 @@ ORDER BY
     await client.query(`CREATE INDEX ${table}_recorded ON ${table} USING BRIN (recorded_at);`);
     if (uuid) await client.query(`CREATE UNIQUE INDEX ${table}_uuid ON ${table} (event_uuid);`);
   }
-  for (const key of ['uuid', 'bigint'])
+  const keyType = key => ({ uuid: 'UUID', bigint: 'BIGINT', numint: 'NUMERIC', numfrac: 'NUMERIC' })[key];
+  for (const key of eventIdReadKeys)
   {
     await client.query(`CREATE TABLE qa_eid_read_aggregates_${key}
 (
   aggregate TEXT NOT NULL,
   root TEXT NOT NULL,
-  event_id ${key.toUpperCase()} NOT NULL
+  event_id ${keyType(key)} NOT NULL
 )
 PARTITION BY LIST (aggregate);`);
     for (const [index, aggregate] of rootsAggregates.entries()) await client.query(rootsPartition(`qa_eid_read_aggregates_${key}`, `p${index}`, aggregate, true));
@@ -3496,7 +3676,9 @@ FROM
 )
 WITH ( autovacuum_enabled = OFF);`);
   }
-  await client.query("ALTER TABLE qa_eid_read_queue_bigint\n  ALTER COLUMN event_id TYPE BIGINT\n  USING NULL;");
+  for (const key of eventIdReadKeys.slice(1)) await client.query(`ALTER TABLE qa_eid_read_queue_${key}
+  ALTER COLUMN event_id TYPE ${keyType(key)}
+  USING NULL;`);
   // Each event is assigned 40 ms after its time, confirmed after 50 ms and finalized after 60
   // ms, or a dead letter after 60 ms.
   await client.query(`INSERT INTO qa_eid_read_queue_uuid (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event, consumer_dead_lettered_queued_event)
@@ -3526,14 +3708,29 @@ FROM
     VALUES ('qa-eid-read-1', 1),
       ('qa-eid-read-2', 10)
   ) AS g (group_name, every) ON t.n % g.every = 0;`, [eventIdConsumer]);
-  await client.query("INSERT INTO qa_eid_read_queue_bigint (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event, consumer_dead_lettered_queued_event)\nSELECT\n  q.consumer_group_name,\n  n.number,\n  q.aggregate,\n  q.consumer_id,\n  q.consumer_assigned_queued_event,\n  q.consumer_confirmed_queued_event,\n  q.consumer_finalized_queued_event,\n  q.consumer_dead_lettered_queued_event\nFROM\n  qa_eid_read_queue_uuid AS q\n  INNER JOIN qa_eid_read_numbers AS n ON n.event_id = q.event_id;");
+  for (const [key, value] of [['bigint', 'n.number'], ['numint', 'n.number::NUMERIC'], ['numfrac', 'n.position']])
+    await client.query(`INSERT INTO qa_eid_read_queue_${key} (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event, consumer_dead_lettered_queued_event)
+SELECT
+  q.consumer_group_name,
+  ${value},
+  q.aggregate,
+  q.consumer_id,
+  q.consumer_assigned_queued_event,
+  q.consumer_confirmed_queued_event,
+  q.consumer_finalized_queued_event,
+  q.consumer_dead_lettered_queued_event
+FROM
+  qa_eid_read_queue_uuid AS q
+  INNER JOIN qa_eid_read_positions AS n ON n.event_id = q.event_id;`);
   const queueIndexes = await eventIdCopyIndexes(client, 'consumer_queues', 'qa_eid_read_queue_uuid', 'qa_eid_read_queue_uuid');
-  await eventIdCopyIndexes(client, 'consumer_queues', 'qa_eid_read_queue_bigint', 'qa_eid_read_queue_bigint');
+  for (const key of eventIdReadKeys.slice(1)) await eventIdCopyIndexes(client, 'consumer_queues', `qa_eid_read_queue_${key}`, `qa_eid_read_queue_${key}`);
   await rootsAutovacuumOff(client, 'qa\\_eid\\_read\\_%');
-  for (const table of eventIdReadTables.filter(table => table !== 'qa_eid_read_numbers')) await client.query(`VACUUM (FREEZE, ANALYZE) ${table};`);
+  for (const table of eventIdReadTables.filter(table => !eventIdHelperTables.includes(table))) await client.query(`VACUUM (FREEZE, ANALYZE) ${table};`);
   await client.query("RESET work_mem;");
+  await client.query("RESET hash_mem_multiplier;");
   await client.query("RESET maintenance_work_mem;");
   await client.query(eventIdFirstNumber);
+  for (const key of ['numint', 'numfrac']) await client.query(eventIdFirstPosition(key));
   const buildSeconds = (performance.now() - built) / 1000;
   // The roots of the largest aggregate, a typical root from the middle of the log, and the
   // cursor of page 100, as in the aggregates step.
@@ -3642,13 +3839,17 @@ FROM
       plans[read][design] = { ...planSummary(plan), workers_launched: workers(plan) };
     }
   }
-  const sizes = await eventIdSizes(client, eventIdReadTables.filter(table => table !== 'qa_eid_read_numbers'));
-  await client.query("DROP FUNCTION qa_eid_first_number;");
+  const sizes = await eventIdSizes(client, eventIdReadTables.filter(table => !eventIdHelperTables.includes(table)));
+  // The positions of numeric_frac: the number of fractional positions, the most decimals, and
+  // the mean size of the key.
+  const { rows: [positions] } = await client.query("SELECT\n  pg_catalog.count(*) FILTER (WHERE l.event_id <> pg_catalog.trunc(l.event_id)) AS fractional,\n  pg_catalog.max(pg_catalog.scale (l.event_id)) AS most_decimals,\n  pg_catalog.avg(pg_catalog.pg_column_size(l.event_id)) AS key_bytes\nFROM\n  qa_eid_read_log_numfrac AS l;");
+  await client.query("DROP FUNCTION qa_eid_first_number, qa_eid_first_position_numint, qa_eid_first_position_numfrac;");
   await client.query(`DROP TABLE ${eventIdReadTables.join(', ')};`);
   // The ratios of each design over uuid, round by round. The times are in milliseconds.
   const report = Object.fromEntries(reads.map(read => [read, Object.fromEntries(Object.entries(summaries(times[read])).map(([name, value]) => [name.replace(/_us$/u, '_ms'), value]))]));
   return { log_events: size, events_per_root: perRoot, roots_largest_aggregate: roots, typical_root: typical, page_100_after: cursor, build_seconds: buildSeconds,
-    measured_rounds: roundsOf, repetitions, queue_indexes: queueIndexes, sizes_mb: sizes, row_counts: rowCounts, rows_checked: checked, reads: report, plans,
+    measured_rounds: roundsOf, repetitions, queue_indexes: queueIndexes, sizes_mb: sizes,
+    numeric_frac_positions: { fractional: Number(positions.fractional), most_decimals: Number(positions.most_decimals), key_bytes: Number(positions.key_bytes) }, row_counts: rowCounts, rows_checked: checked, reads: report, plans,
     round_ms: Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, { min: Math.min(...roundMs[read][design]), median: at(roundMs[read][design], 0.5) }]))])),
     throttled_rounds: Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, throttledUs[read][design].some(value => value === null) ? null : throttledUs[read][design].filter(value => value > 0).length]))])),
     raw: { times, round_ms: roundMs, throttled_us: throttledUs } };
@@ -5708,7 +5909,7 @@ FROM
     {
       try
       {
-        eventIdReadsReport.event_id_reads[size * 1000000] = await eventIdReads(client, size * 1000000, 40);
+        eventIdReadsReport.event_id_reads[size * 1000000] = await eventIdReads(client, size * 1000000, 20);
       }
       catch (error)
       {

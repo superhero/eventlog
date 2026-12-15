@@ -1,7 +1,8 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11 · Developer and Claude Code · Outcome: steps 1 and 2 done,
-the developer decides on the build
+2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14 · Developer and Claude Code ·
+Outcome: steps 1 and 2 done, the NUMERIC option measured (issue #4), the developer decides
+on the build
 
 ## Proposal
 
@@ -434,10 +435,257 @@ run c gives 2.35 (2.22–2.47). The median time of each design, in each build:
 - No rerun is planned. "Runs" permits three runs of a step, and a fourth run cannot decide
   the cell of the statistics of assignment.
 
+## NUMERIC event ID (issue #4)
+
+[Issue #4](https://github.com/superhero/eventlog/issues/4) of the developer (2026-12-14)
+proposes one more option for the build. The developer accepted the research on 2026-12-14.
+The developer approves or rejects the design after the results. Nothing is built before
+that approval.
+
+### The proposal
+
+- **Key.** One `NUMERIC` column, with no precision limit, is the primary key of the event.
+  No composite key, no second order column, and no floating point.
+- **Ordinary append.** A `BIGINT` sequence with a cache of 1 gives the next integer, as the
+  `nextval()` default of the column, after the aggregate lock. `NUMERIC` cannot be an
+  identity column. The sequence is limited by `BIGINT`. A fractional position does not
+  move the sequence.
+- **Time.** A separate `recorded_at` keeps the time of the record. It is not the commit
+  time.
+- **Why.** The order does not depend on the clock of the server, as with option B. Also, a
+  correction can go between two events at an exact fractional position, with no change to
+  the numbers or the references of the other events.
+
+### The rule for a position
+
+The rule is `between()` in `qa/backlog.js`, the same rule as the positions of the backlog
+(issue #5). A new position is the lowest position above its lower neighbor that has the
+fewest decimals and is below its upper neighbor. Each decimal level starts at 1.
+
+| Action                  | Order                                |
+| ----------------------- | ------------------------------------ |
+| Ordinary append         | 1, 2, 3, 4, 5                        |
+| First correction batch  | 1, 2, 3, 4, 4.1, 4.2, 4.3, 5         |
+| More of the batch       | 4, 4.1, 4.2, 4.3, 4.4, 5             |
+| Correction, 4.1 and 4.2 | 4, 4.1, 4.11, 4.12, 4.2, 4.3, 4.4, 5 |
+| Deeper correction       | 4.11, 4.111, 4.12                    |
+| Before 4.1              | 4, 4.01, 4.1                         |
+| After 1.9, before 2     | 1.91 to 1.99, then 1.991             |
+| Between 1.9 and 1.91    | 1.901                                |
+| Next ordinary append    | ... 5, 6                             |
+
+- Trailing zeroes are aliases: 1.10 is 1.1. All comparisons are exact `NUMERIC`
+  comparisons.
+- Two corrections at the same place must not get the same position. They run one after
+  the other under a lock, or the second one tries again after a uniqueness conflict.
+- A batch past 9 items goes one decimal deeper at each 9 items. A batch of 99 items after
+  one integer needs 11 decimals, and a batch of 999 items needs 111 decimals. The
+  benchmark measures the cost of this in size.
+
+### Open design items (not measured)
+
+These need the build, or a design that the developer approves first:
+
+- The entry points that may write a correction. An ordinary append never writes one.
+- How the projections and the state of the consumers handle an event at an earlier
+  position: the replay, the queues and the pacer.
+- Time ranges when a correction has a later `recorded_at` than its neighbors. The search
+  for the first position of a time (below) needs the times in the order of the positions.
+  A correction that is recorded later breaks that order, so a time range then needs an
+  index on `recorded_at`.
+- The order is not the order of the commits. A time range must be checked with a clock
+  step back and with corrections.
+- The value in JavaScript without `Number`, and the replay.
+- The full system (step 3 of "Benchmark plan"), on the build branch, before the merge.
+
+### Method (set 2026-12-14, before the first run)
+
+The steps of "Benchmark plan" get two designs more. The other designs stay in the same run,
+so each comparison is inside one run.
+
+- **Step 1** (`make bench-micro STEP=event-id`).
+  - Part a: `nextval_numeric`, the `nextval()` of a cache of 1, as `NUMERIC`.
+  - Part b: `numeric_int`, a `NUMERIC` key with the integers of a sequence, and
+    `numeric_frac`, the same key and appends on a log with fractional positions. The append
+    of both designs writes the next integer. Each table of the design has a `NUMERIC` key.
+- **Step 2** (`make bench-micro STEP=event-id-reads`). `numeric_int` and `numeric_frac`
+  read their own log, projection and queue. A time range uses the first position of the
+  time: the search of `bigint_search` on the integers, then the lowest position after the
+  integer before it. Each design must return the rows of `uuid`.
+- **Fractional positions** (`numeric_frac`). In each tenth block of 100 events, the 99
+  events after the first event of the block are a batch at fractional positions after it.
+  The 999 events after the middle event are one batch of 999. Thus about 10 % of the events
+  have a fractional position, with up to 11 decimals, and 999 have up to 111 decimals. The
+  times stay in the order of the positions. The other events have integers.
+- **Rounds of step 2.** 20 measured rounds, not 40, so that one run ends in the time of the
+  night. A read of more than 2 seconds keeps 10 rounds of 1 call.
+- **Sizes.** The size of each table with its indexes, at 1 and 10 million events. Step 2
+  also records the number of fractional positions, the most decimals, and the mean size of
+  the key of `numeric_frac`.
+- **Host.** sds-01, reserved CPUs 4 to 6 in `bench.slice` (RFC 0061), 1 GiB for the
+  database. The load gate is 8.
+
+### Limits (set 2026-12-14, before the first run)
+
+These limits are provisional (SOP 0006). They do not change after a run.
+
+- **Validity.** The control limits of "Limits" apply: the median ratio of `control` over
+  the reference is from 0.98 to 1.02. If not, the comparisons of that part or read are not
+  evidence. Each design returns the rows of `uuid`, and each copy has the same number of
+  rows. If not, the run fails.
+- **Comparison.** As in "Limits": only inside one run, and a design is cheaper or dearer
+  only when the p25 to p75 of its ratio does not include 1.00.
+- **No upper limit for the NUMERIC designs.** The issue sets no threshold of overhead. The
+  results give the time, the ratio to `uuid` and to `bigint_clock` or `bigint_search`, and
+  the sizes. The developer decides.
+- **Runs.** The run order is: a proof of step 2 with `SIZES=1` (not evidence), run a of step
+  1, run a of step 2, then run b of step 1. Run b of step 2 waits for a later session if the
+  time of the night is used. Each run is recorded, also a run that is not valid.
+- **Stop.** The session stops at 06:30 CET on 2026-12-15, and restores all CPUs of sds-01.
+
+### Change before run c of step 2 (set 2026-12-15, before run c)
+
+Run b of step 2 stopped at 10 million events: the kernel stopped the server process (signal
+9) while it wrote the `numeric_int` log. The build of a log sorts and hashes 10 million rows,
+with `work_mem` of 256 MB and a hash multiplier of 2, in a container of 1 GiB. Run a of step 2
+ended with the same settings, so the margin is small. Run a has 2 controls outside the range,
+so "Runs" permits a third run.
+
+- **Build.** `work_mem` is 64 MB and `hash_mem_multiplier` is 1 while the tables are built.
+  Both return to the default before the reads. The reads do not change.
+- **Run c:** `node .agents/qa/swarm.js micro event-id-reads rfc0056-numeric-reads-c --cpuset
+  4-6 --cgroup-parent bench.slice --max-load 8`.
+
+### Results of the NUMERIC runs (2026-12-14 and 2026-12-15)
+
+All runs are on sds-01, on the reserved CPUs 4 to 6 with no CPU quota, and 1 GiB for the
+database. The method was set in commit 55571c7, before the proof. The raw reports are in
+`.agents/benchmarks/micro/`. The append times are lower than in run a of step 1 above,
+because that run had a quota of 0.5 CPU.
+
+| Run                                   | Commit  | Start (UTC)      | Minutes | Load at start, end | Valid controls |
+| ------------------------------------- | ------- | ---------------- | ------- | ------------------ | -------------- |
+| `rfc0056-numeric-reads-smoke` (proof) | 73ebefd | 2026-12-14 22:04 | 21      | 3.44, 8.92         | 8 of 8         |
+| `rfc0056-numeric-a` (step 1)          | 73ebefd | 2026-12-14 22:29 | 20      | 4.66, 8.64         | 3 of 4         |
+| `rfc0056-numeric-reads-a` (step 2)    | 73ebefd | 2026-12-14 22:54 | 61      | 5.32, 2.56         | 14 of 16       |
+| `rfc0056-numeric-b` (step 1)          | 73ebefd | 2026-12-14 23:55 | 21      | 1.58, 2.29         | 4 of 4         |
+| `rfc0056-numeric-reads-b` (step 2)    | 73ebefd | 2026-12-15 00:19 | 24      | 0.94, failed       | none, failed   |
+| `rfc0056-numeric-reads-c` (step 2)    | a875475 | 2026-12-15 00:50 | 66      | 0.36, 2.37         | 16 of 16       |
+
+- **Proof.** The step ends, and all controls are in the range. It is not evidence.
+- **Step 1, run a.** The control of the batch append is 1.020 (limit 1.02), so the batch
+  comparisons of run a are not evidence. Run b is their result.
+- **Step 2, run b.** The kernel stopped the server process at 10 million events, while it
+  built the `numeric_int` log. It wrote no report (see "Change before run c of step 2").
+- **Step 2, run c.** It is the result of the two reads at 10 million events whose controls
+  in run a are outside the range: log growth (1.05) and assignment (0.96). It repeats run a
+  in the other 14 reads: each median ratio differs by 0.04 at most, except the statistics of
+  assignment at 1 million events: the NUMERIC designs give 1.05 and 1.06 in run a, and 1.13
+  and 1.16 in run c.
+- **Rows.** Each design returns the rows of `uuid` in each read, and each copy has the same
+  number of rows.
+- **Positions of `numeric_frac`.** 99,900 of 1 million and 990,900 of 10 million events
+  have a fractional position. The most decimals are 111. The key takes 7.4 bytes on average.
+
+#### Step 1: the ID and the append
+
+Run a is the result, except the batch, where it is run b. Each ratio is to `uuidv7` or
+`uuid`, with its p25 to p75. The verdicts follow "Comparison".
+
+| Part                      | Reference | `bigint_clock`   | `numeric_int`    | `numeric_frac`   |
+| ------------------------- | --------- | ---------------- | ---------------- | ---------------- |
+| The ID, 1 session         | 0.95 µs   | 0.27 (0.26–0.27) | 0.36 (0.35–0.36) | as `numeric_int` |
+| The ID, 8 sessions, CPU   | 0.99 µs   | 0.39 (0.37–0.40) | 0.53 (0.52–0.55) | as `numeric_int` |
+| Append alone              | 91 µs     | 1.00 (0.93–1.09) | 1.05 (0.95–1.12) | 1.01 (0.92–1.09) |
+| Append in a batch (run b) | 91 µs     | 0.90 (0.85–0.99) | 0.93 (0.84–0.99) | 0.94 (0.87–1.02) |
+
+- In the rows of the ID, `bigint_clock` is `nextval_1` and `numeric_int` is
+  `nextval_numeric`: the same sequence with a cast to `NUMERIC`. The cast adds about 0.09
+  µs. One ID of `nextval_numeric` is 0.4 % of a single append.
+- **Append alone.** Each number key is equally fit with `uuid`, in runs a and b.
+- **Append in a batch.** `bigint_clock` and `numeric_int` are cheaper, and `numeric_frac`
+  is equally fit.
+
+#### Step 2: the reads
+
+Run a is the result, except the two reads marked c. Each ratio is to `uuid`, with its p25
+to p75. The last column is the median of `numeric_int` and of `numeric_frac` over
+`bigint_search`, in the same run.
+
+| Read                     | Events | `bigint_search`  | `numeric_int`    | `numeric_frac`   | Over `bigint_search` |
+| ------------------------ | ------ | ---------------- | ---------------- | ---------------- | -------------------- |
+| Timeline, short root     | 1M     | 0.98 (0.94–1.02) | 1.02 (0.99–1.03) | 1.07 (1.07–1.08) | 1.04, 1.09           |
+| Timeline, typical root   | 1M     | 0.98 (0.95–0.99) | 1.01 (0.98–1.02) | 1.05 (1.01–1.06) | 1.03, 1.07           |
+| Timeline, long root      | 1M     | 0.96 (0.96–0.96) | 1.06 (1.06–1.06) | 1.10 (1.10–1.11) | 1.11, 1.15           |
+| Roots, first page        | 1M     | 1.07 (1.07–1.07) | 1.15 (1.15–1.15) | 1.17 (1.17–1.17) | 1.07, 1.10           |
+| Roots, page 100          | 1M     | 1.10 (1.10–1.10) | 1.15 (1.14–1.15) | 1.18 (1.17–1.18) | 1.04, 1.07           |
+| Statistics of events     | 1M     | 1.02 (1.02–1.02) | 1.13 (1.13–1.13) | 1.15 (1.15–1.15) | 1.11, 1.13           |
+| Statistics of log growth | 1M     | 1.03 (1.03–1.04) | 1.02 (1.02–1.02) | 1.02 (1.02–1.03) | 0.99, 0.99           |
+| Statistics of assignment | 1M     | 1.08 (1.02–1.10) | 1.05 (0.98–1.08) | 1.06 (0.94–1.08) | 0.98, 0.97           |
+| Timeline, short root     | 10M    | 1.00 (0.98–1.00) | 1.04 (1.02–1.08) | 1.08 (1.08–1.08) | 1.04, 1.08           |
+| Timeline, typical root   | 10M    | 1.00 (1.00–1.01) | 1.11 (1.11–1.11) | 1.13 (1.13–1.14) | 1.11, 1.13           |
+| Timeline, long root      | 10M    | 1.00 (1.00–1.01) | 1.11 (1.11–1.11) | 1.12 (1.12–1.13) | 1.11, 1.12           |
+| Roots, first page        | 10M    | 1.11 (1.11–1.11) | 1.14 (1.14–1.14) | 1.19 (1.19–1.19) | 1.03, 1.07           |
+| Roots, page 100          | 10M    | 1.11 (1.11–1.11) | 1.16 (1.16–1.17) | 1.18 (1.18–1.19) | 1.05, 1.07           |
+| Statistics of events     | 10M    | 1.00 (0.98–1.01) | 1.10 (1.07–1.12) | 1.11 (1.07–1.14) | 1.09, 1.10           |
+| Statistics of log growth | 10M, c | 1.24 (1.07–1.35) | 1.20 (1.03–1.31) | 1.28 (1.15–1.47) | 0.97, 0.97           |
+| Statistics of assignment | 10M, c | 0.97 (0.81–1.04) | 0.97 (0.83–1.06) | 1.01 (0.88–1.05) | 1.00, 1.00           |
+
+- **`numeric_int`.** Dearer than `uuid` in 12 of 16 reads, by 2 to 20 %. Against
+  `bigint_search` it is dearer by 3 to 11 % in the timelines, the roots pages and the
+  statistics of events. In the other statistics the ratio is 0.97 to 1.00. A `NUMERIC`
+  key compares more slowly than a `BIGINT` or a `UUID` key.
+- **`numeric_frac`.** Dearer than `uuid` in 14 of 16 reads, by 2 to 28 %, and dearer than
+  `numeric_int` by 0 to 7 % more. The fractional positions cost a little more in each read.
+- **Statistics of log growth at 10 million events.** Each number key is dearer than `uuid`
+  in run c, by 20 to 28 %, and has a wide p25 to p75. This read takes 2.6 seconds and has 10
+  rounds of 1 call.
+- **No upper limit applies** to the NUMERIC designs (see "Limits" of this section).
+
+#### Sizes of the NUMERIC keys
+
+Each size is the table with its indexes, in MB, from step 2.
+
+| Table             | 10M, UUID | 10M, `BIGINT` | 10M, `numeric_int` | 10M, `numeric_frac` |
+| ----------------- | --------- | ------------- | ------------------ | ------------------- |
+| Log               | 3,426.6   | 3,340.3       | 3,340.3            | 3,349.0             |
+| `aggregates`      | 1,877.5   | 1,714.2       | 1,546.1            | 1,561.5             |
+| `consumer_queues` | 3,173.5   | 2,990.6       | 2,990.4            | 2,997.1             |
+| Sum               | 8,477.6   | 8,045.1       | 7,876.8            | 7,907.6             |
+| Change to UUID    |           | −5.1 %        | −7.1 %             | −6.7 %              |
+
+- At 1 million events the sums are 849.6, 806.6, 789.8 and 793.1 MB, the same changes.
+- A `NUMERIC` integer of up to 8 digits takes 5 to 7 bytes, less than the 8 bytes of a
+  `BIGINT`. This makes the projection 10 % smaller than with `BIGINT`. The log and the
+  queues have the same size, because the alignment of the rows uses the bytes that the key
+  does not use.
+- The fractional positions add 8.7 MB to the log and 15.4 MB to the projection at 10
+  million events.
+
+#### NUMERIC against uuid and bigint
+
+| Subject          | `numeric_int` against now (UUID)      | `numeric_int` against option B (`BIGINT`) | `numeric_frac` against `numeric_int` |
+| ---------------- | ------------------------------------- | ----------------------------------------- | ------------------------------------ |
+| Order            | Does not depend on the clock          | The same                                  | Corrections at exact positions       |
+| Cost of the ID   | Cheaper: 0.36, and 0.53 of the CPU    | Dearer by about 0.09 µs                   | The same                             |
+| Append           | Equally fit alone, cheaper in a batch | The same ratios to `uuid`                 | Equally fit                          |
+| Timelines        | Equally fit to dearer by 11 %         | Dearer by 3 to 11 %                       | Dearer by 1 to 5 %                   |
+| Roots pages      | Dearer by 14 to 16 %                  | Dearer by 3 to 7 %                        | Dearer by 2 to 4 %                   |
+| Statistics reads | Equally fit to dearer by 20 %         | The same, except events: dearer by 9-11 % | Dearer by 0 to 7 %                   |
+| Size             | 7.1 % smaller                         | 2.1 % smaller                             | 0.4 % larger                         |
+
+- Not measured: the full system, the correction entry points, the reconciliation of the
+  projections and the consumers, and time ranges with corrections recorded later or with a
+  clock step back (see "Open design items").
+- The developer decides between now, option B and the NUMERIC key.
+
 ## Decision
 
 Open. Steps 1 and 2 are done. The developer has not decided yet. The text below is a
 proposal, not a decision.
+
+The NUMERIC option (issue #4) is measured too (see "NUMERIC against uuid and bigint").
+The developer decides between now, option B and the NUMERIC key.
 
 ### Proposal (2026-12-12, not agreed)
 
