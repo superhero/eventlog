@@ -311,7 +311,7 @@ each 25 minutes.
 - A read of the `exec` events of Docker in a whole run, as the direct proof that no health
   check runs. A read of 30 s during smoke 1 showed no `exec` start of the database
   container. The container record shows the health check `NONE` in each run.
-- SOP 0018, the change of ADR A09, and the cause of the load of the Docker daemons.
+- The SOP of the procedure, the change of ADR A09, and the cause of the load of the Docker daemons.
 
 ### Method changes
 
@@ -470,6 +470,23 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 | M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).      |
 | M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?           | Open. Recommendation: mark a run from its I/O stall and its refaults, set before the next run. Keep 1 GiB until the capacity size is decided (M8). |
 
+## GitHub issues in review (2026-12-15)
+
+The developer opened these issues for this RFC. Each has the label `review` and a review
+comment: the source claims are verified, and the decision stays with the developer (SOP 0018).
+
+| Issue                                                  | Topic                                     | Question | Decision for the developer                                                |
+| ------------------------------------------------------ | ----------------------------------------- | -------- | ------------------------------------------------------------------------- |
+| [#8](https://github.com/superhero/eventlog/issues/8)   | Isolated scenarios, no old commits        | —        | Accept the convention for SOP 0006, and the new scope of backlog item 15. |
+| [#11](https://github.com/superhero/eventlog/issues/11) | Capacity across CPU and RAM profiles      | —        | The values of the pilot matrix.                                           |
+| [#12](https://github.com/superhero/eventlog/issues/12) | Reserved CPUs for capacity and latency    | M8       | The reference profile.                                                    |
+| [#13](https://github.com/superhero/eventlog/issues/13) | Sustainable capacity                      | —        | The steady-state criteria, before a run.                                  |
+| [#14](https://github.com/superhero/eventlog/issues/14) | Compatible reports in a comparison        | —        | The fields of the compatibility contract.                                 |
+| [#15](https://github.com/superhero/eventlog/issues/15) | A service for the reservation             | M10, M12 | A reservation for each session, and the install on sds-01.                |
+| [#16](https://github.com/superhero/eventlog/issues/16) | Memory size and resource estimates        | M6, M20  | The rule for the memory mark.                                             |
+| [#17](https://github.com/superhero/eventlog/issues/17) | The cost of the instruments               | —        | The evidence that each run must have.                                     |
+| [#18](https://github.com/superhero/eventlog/issues/18) | The start gate and the validity procedure | M2, M11  | SOP 0006 or a new SOP, and a smaller ladder.                              |
+
 ## Not measured
 
 - The level 3 commands.
@@ -491,5 +508,5 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 Open. The session of 2026-12-12 is complete: the target state is accepted for
 `make bench-micro` on sds-01, the host is restored, and the outcome is above. The developer
 decides if the next micro runs get a reservation for each session, or a permanent one
-(M12). The ladder, the capacity and latency targets, the rule for the memory mark, SOP 0018
-and the ADR A09 change come after that.
+(M12). The ladder, the capacity and latency targets, the rule for the memory mark, the SOP
+of the procedure and the ADR A09 change come after that.

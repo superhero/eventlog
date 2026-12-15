@@ -8,9 +8,10 @@ frequency for the measured span. The procedure is only in RFC 0061.
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Session of
   2026-12-12: outcome"
 - **Next step:** The developer answers questions M12 and M20 of RFC 0061.
-- **Done when:** SOP 0018 is in the repository, the memory mark and the start gate have a
-  rule that is set before a run, and ADR A09 names the environment record.
+- **Done when:** the benchmark procedure is an SOP (SOP 0006, or a new number) in the repository,
+  the memory mark and the start gate have a rule that is set before a run, and ADR A09 names the
+  environment record.
 - **Estimate:** 2 days.
   - 4 hours: the rule of the memory mark, the start gate from the busy share, and tests.
-  - 4 hours: SOP 0018 and the change of ADR A09.
+  - 4 hours: the SOP and the change of ADR A09.
   - 8 hours: the runs that show which change gives the gain, and the record.
