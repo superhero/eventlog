@@ -7,6 +7,34 @@ Serves: ADR A03, A06, A09
 Performance claims rest on measurements that can be repeated and trusted. A result that
 fails the validity checks is not evidence.
 
+## Scenarios
+
+Each benchmark measures an isolated scenario in the current code (issue #8).
+
+- **Measure the behavior under test** in the current repository and environment.
+- **Build a controlled reference.** To compare alternatives, make the reference in the
+  benchmark code, for example a copy of the current routine with one change. Change only the
+  behavior under test. Keep the other code, the schema, the workload and the environment the
+  same. An older version is not a valid reference only because it is older.
+- **Do not read code from an earlier Git commit** (`git show <commit>:...`), and do not build
+  an old implementation again only to repeat an old comparison. When no isolated question
+  stays, retire the comparison.
+- **Old results stay as records** in their RFCs. They are not current measurements. A
+  regression screen against an earlier report (`make bench-compare`) is not an isolated
+  experiment.
+
+Each report, or the RFC that records it, gives the data to run the scenario again:
+
+- the exact command, with each option;
+- the commit of the source;
+- the versions of PostgreSQL, plv8 and the dependencies (the image);
+- the configuration: the settings and the limits of the database;
+- the workload, the seed data and the random seeds;
+- the host, the CPU list, the quota, the memory and the other conditions (the `environment`
+  block, RFC 0061);
+- the order of the designs, the warm-up rounds and the reset between rounds;
+- the raw results, their spread, and the validity checks with their limits.
+
 ## Steps
 
 1. **Prepare.** `make images` if the images are missing or the Dockerfile changed.
