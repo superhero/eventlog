@@ -129,7 +129,7 @@ Feature: Event write latency and throughput
   @qa:microbench
   Rule: The validation step is compared in isolation
 
-    make bench-micro runs qa/microbench.js. It creates an isolated database limited to 0.5 CPU and
+    make bench-micro runs qa/microbench.js. It creates an isolated database limited by default to 0.5 CPU and
     1 GiB RAM, registers one object contract, and measures inside one database session.
     The cached design uses the validator kept in the session. The uncached design resolves the
     persisted validator through plv8.find_function on every call.

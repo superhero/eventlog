@@ -26,7 +26,29 @@ export function sliceName(value)
   return name;
 }
 
+// The CPU quota of the database container (CPU=...), from 0.1 to 8. Without a value, the quota
+// is the standard limit, or no quota (null) with a CPU list. A larger quota removes the quota
+// pauses from short rounds (RFC 0035, B1).
+export function cpuQuota(value, cpuset, standard)
+{
+  if (value === null || value === undefined) return cpuset === null || cpuset === undefined ? standard : null;
+  if (!/^\d+(\.\d+)?$/u.test(String(value).trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
+  return Number(value);
+}
+
+// The memory limit of the database container in GiB (MEMORY=...), from 0.25 to 64, or the
+// standard size. Docker sets the limit in bytes, so it must be a whole number of bytes.
+export function memorySize(value, standard)
+{
+  if (value === null || value === undefined) return standard;
+  const text = String(value).trim();
+  const size = Number(text);
+  if (!/^\d+(\.\d+)?$/u.test(text) || size < 0.25 || size > 64 || !Number.isInteger(size * 1024 ** 3)) throw new Error(`--memory: "${value}" is not a size in GiB from 0.25 to 64, such as 1 or 4`);
+  return size;
+}
+
 // The CPU numbers of a list, in ascending order, or null.
+
 export function expand(list)
 {
   if (list === null || list === undefined) return null;

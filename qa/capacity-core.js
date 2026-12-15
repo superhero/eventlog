@@ -1,5 +1,7 @@
 import { parseArgs } from 'node:util';
+import { cpuList, cpuQuota, expand, memorySize, sliceName } from './environment.js';
 
+// The limits of the database container without CPUSET, CPU or MEMORY.
 export const databaseLimits = { cpu: 0.5, memoryGiB: 1 };
 
 // Forced modes of a run, to find what switches a cell between two costs (RFC 0036, OL3).
@@ -13,6 +15,7 @@ export function capacityOptions(args)
     output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
     explain: { type: 'boolean' }, probe: { type: 'string' },
+    cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -45,10 +48,41 @@ export function capacityOptions(args)
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
   // Null keeps the server setting.
   const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
+  // The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is
+  // also set.
+  const cpuset = cpuList(values.cpuset ?? null);
+  const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
   return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null };
+    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null, limits };
 }
+
+// The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
+// no quota) and the logical CPUs of its list. A counter that is not known gives the value that
+// was asked.
+export function effectiveAllocation(counters, limits)
+{
+  const quota = counters?.cpu_max === undefined || counters?.cpu_max === null ? limits.cpu ?? null : counters.cpu_max === 'max' ? null : counters.cpu_max;
+  const cpus = expand(counters?.cpuset_effective ?? limits.cpuset ?? null);
+  return { cpu_quota: quota, cpus: cpus === null ? null : cpus.join(','), logical_cpus: cpus === null ? null : cpus.length };
+}
+
+// The CPU use of the database between two samples, each with its own time (at_ms) and the
+// CPU counters of its cgroup. CPU seconds per second count logical CPUs, not cores: the two
+// threads of one core do less work than two cores. The use of the quota, and its saturation
+// at 95 % or more, exist only with a quota; the share of the logical CPUs only with a list.
+export function cpuUse(before, after, allocation)
+{
+  if (!before || !after || !Number.isFinite(before.usage_usec) || !Number.isFinite(after.usage_usec) || !(after.at_ms > before.at_ms)) return null;
+  const seconds = (after.at_ms - before.at_ms) / 1000;
+  const perSecond = (after.usage_usec - before.usage_usec) / 1e6 / seconds;
+  const quota = typeof allocation?.cpu_quota === 'number' ? allocation.cpu_quota : null;
+  return { interval_seconds: seconds, cpu_seconds_per_second: perSecond, cpu_quota: quota,
+    cpu_quota_utilization_percent: quota === null ? null : perSecond / quota * 100, cpu_quota_saturated: quota !== null && perSecond / quota >= 0.95,
+    logical_cpus: allocation?.logical_cpus ?? null, logical_cpu_share_percent: allocation?.logical_cpus ? perSecond / allocation.logical_cpus * 100 : null,
+    throttled_usec_delta: Number.isFinite(after.throttled_usec) && Number.isFinite(before.throttled_usec) ? after.throttled_usec - before.throttled_usec : null };
+}
+
 
 // An opt-in workload runs only when ONLY names it, so the default runs keep their meaning.
 export function workloads(profile, only = null, optIn = false)

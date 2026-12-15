@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atMemoryLimit, containerProblems, cpuList, environmentProblems, expand, hostLimits, parseDatabaseCounters, sliceName } from './environment.js';
+import { atMemoryLimit, containerProblems, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memorySize, parseDatabaseCounters, sliceName } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -38,6 +38,22 @@ test('a slice name is checked', () =>
   assert.equal(sliceName(null), null);
   assert.equal(sliceName('bench.slice'), 'bench.slice');
   for (const wrong of ['bench', 'a-b.slice', '../x.slice', '']) assert.throws(() => sliceName(wrong), /is not a slice name, such as bench.slice/u);
+});
+
+test('the quota is the standard without a CPU list, none with one, or the number asked', () =>
+{
+  assert.equal(cpuQuota(null, null, 0.5), 0.5);
+  assert.equal(cpuQuota(null, '4,12', 0.5), null);
+  assert.equal(cpuQuota('2', '4,12', 0.5), 2);
+  for (const wrong of ['0.05', '9', 'two', '']) assert.throws(() => cpuQuota(wrong, null, 0.5), /is not a number from 0.1 to 8/u);
+});
+
+test('a memory size is whole bytes from 0.25 to 64 GiB', () =>
+{
+  assert.equal(memorySize(null, 1), 1);
+  assert.equal(memorySize('4', 1), 4);
+  assert.equal(memorySize('0.5', 1), 0.5);
+  for (const wrong of ['0.1', '65', '1.0000001', 'a', '']) assert.throws(() => memorySize(wrong, 1), /is not a size in GiB from 0.25 to 64/u);
 });
 
 test('a CPU list expands to its numbers', () =>

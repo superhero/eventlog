@@ -1,4 +1,3 @@
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
+import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
 // the Ajv and Avro engines under the same workloads (tests/schema-validation-latency.feature).
@@ -18,6 +19,10 @@ import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const output = option('--output') ?? `.agents/benchmarks/latency/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const baselineFile = option('--baseline');
+// The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is also
+// set. Without them, it has the project limits.
+const cpuset = cpuList(option('--cpuset'));
+const limits = { cpu: cpuQuota(option('--cpu'), cpuset, databaseLimits.cpu), memoryGiB: memorySize(option('--memory'), databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(option('--cgroup-parent')) };
 
 // The validity limits, recorded before the first measurement (SOP 0006). Provisional.
 const LIMITS = {
@@ -475,21 +480,27 @@ try
   if (baselineFile && resolve(baselineFile) === resolve(output)) throw new Error('the baseline is also the output file: give another OUTPUT');
   // The baseline is read once, and checked unchanged at the end.
   const baseline = baselineFile ? { file: baselineFile, sha256: hash(baselineFile), report: JSON.parse(readFileSync(baselineFile, 'utf8')) } : null;
-  container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+  container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'bench_base', username: 'bench_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'latency' })
-    .withDatabase('bench_base').withUsername('bench_admin').withPassword('qa-only')
     .withStartupTimeout(120000)
     // The setting on the command line would win over ALTER SYSTEM, so pg_cron moves with ALTER SYSTEM.
     .withCommand(['postgres'])
     .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
+  const containerRecord = await verifyDatabaseContainer(container.getId(), limits);
   await prepareTemplates();
+  // The environment at the start (RFC 0061). A run whose configuration differs from the limits
+  // stops before a measurement.
+  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(admin) });
+  const environmentStart = await environment();
+  const startProblems = environmentProblems(limits, environmentStart, environmentStart);
+  if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   report = {
     commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     source_sha256: { sql: sqlFiles('sql').concat(sqlFiles('lineage')).map(file => hash(file)).reduce((all, one) => createHash('sha256').update(all + one).digest('hex'), ''), ajv_bundle: hash('build/ajv.sql'), avro_bundle: hash('build/avro.sql') },
     packages: Object.fromEntries(['ajv', 'avro-js', 'pg'].map(name => [name, JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8')).version])),
     database: await versions(),
-    database_limits: databaseLimits,
+    database_limits: { ...limits, container: containerRecord },
+    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart },
     machine: { cpus: cpus().length, memory_gib: Math.round(totalmem() / 2 ** 30), load_start: loadavg() },
     validity_limits: LIMITS,
     workload: { window_ms: WINDOW_MS, drain_ms: DRAIN_MS, warmup_ms: WARMUP_MS, writer_statement_timeout_ms: 1000, writer_lock_timeout_ms: 750, conditions: CONDITIONS, pairs: PAIRS, engine_rounds: ROUNDS },
@@ -503,11 +514,18 @@ try
   if (baseline && hash(baseline.file) !== baseline.sha256) throw new Error('the baseline file changed during the run');
   report.machine.load_end = loadavg();
   report.duration_s = (performance.now() - startedAt) / 1000;
+  report.environment.end = await environment();
+  report.environment.problems = environmentProblems(limits, environmentStart, report.environment.end);
+  report.environment.at_memory_limit = atMemoryLimit(environmentStart, report.environment.end);
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
   console.log(`Report: ${output}`);
+  // The report stays, so the reader sees the cause of a problem.
+  for (const problem of report.environment.problems) console.error(`ENVIRONMENT PROBLEM: ${problem}`);
+  if (report.environment.problems.length) process.exitCode = 1;
 }
+
 catch (error)
 {
   console.error(`LATENCY FAIL: ${error.stack ?? error.message}`);

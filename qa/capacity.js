@@ -1,4 +1,3 @@
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import assert from 'node:assert/strict';
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
@@ -6,19 +5,18 @@ import { randomUUID, createHash } from 'node:crypto';
 import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { cpus, availableParallelism, loadavg, release } from 'node:os';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, databaseLimits, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { atMemoryLimit, databaseCounters, environmentProblems, hostCounters, hostSettings } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const deadline = Date.now() + options.maxSeconds * 1000;
-const execute = promisify(execFile);
 const structure = [...sqlFiles('sql'), ...sqlFiles('lineage'), ...sqlFiles('migrations'), ...readdirSync('src/plv8').filter(file => file.endsWith('.js')).map(file => `src/plv8/${file}`), 'Dockerfile', 'build.js', 'package-lock.json', 'config.schema.json', 'config.default.json', 'build/config.build.json'];
 const fingerprint = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 // The settings are part of the structure: build/config.build.json holds the values that the setup
@@ -31,9 +29,10 @@ if (options.printVolume)
   console.log(cacheVolume);
   process.exit(0);
 }
-const report = { format_version: 1, status: 'running', profile: options.profile, started_at: new Date().toISOString(),
+// Version 2 records the limits in effect and the environment of the database (RFC 0061).
+const report = { format_version: 2, status: 'running', profile: options.profile, started_at: new Date().toISOString(),
   scope: options.plansOnly ? 'plans of each list read filter, with no load' : 'closed-loop producer, assignment and notification capacity; no consumer acknowledgment or drain',
-  plans_only: options.plansOnly, random_page_cost: options.randomPageCost, sla: null, config: options, database_limits: databaseLimits, measurements: [], curves: [],
+  plans_only: options.plansOnly, random_page_cost: options.randomPageCost, sla: null, config: options, database_limits: options.limits, measurements: [], curves: [],
   environment: { cpu_model: cpus()[0]?.model, visible_cpus: availableParallelism(), kernel: release(), shared_host_load_start: loadavg() },
   source_sha256: Object.fromEntries([...structure, 'qa/capacity.js', 'qa/capacity-core.js'].map(file => [file, fingerprint(file)])), cache: { volume: cacheVolume, templates_built: [] } };
 let container, admin, client, context, readConsumers = [], stop = false;
@@ -120,10 +119,13 @@ function progress(id, eventId, group)
     }
   });
 }
+// Each sample has its own time, so the interval ends at the last sample.
 async function sampleResources()
 {
   const result = await container.exec(['cat', '/sys/fs/cgroup/cpu.stat', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.peak', '/sys/fs/cgroup/memory.max']);
-  return result.exitCode ? null : resourceCounters(result.output);
+  const at = performance.now();
+  const counters = result.exitCode ? null : resourceCounters(result.output);
+  return counters && { ...counters, at_ms: at };
 }
 // With distinct groups, each aggregate has its own group, so each event goes to one group.
 function groupsPerEvent(test)
@@ -698,7 +700,6 @@ async function measure(test, count, repetition, variant)
     await client.query("SELECT\n  pg_stat_statements_reset ();");
     const statsBefore = await queueStats();
     const resourcesBefore = await sampleResources();
-    const resourceStart = performance.now();
     context = newContext(test);
     const cpuBefore = process.cpuUsage();
     const loopDelay = monitorEventLoopDelay({ resolution: 10 });
@@ -736,7 +737,6 @@ async function measure(test, count, repetition, variant)
     const flushed = await Promise.allSettled(connections.map(connection => connection.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();")));
     const statsAfter = await queueStats();
     for (const connection of explainConnections) connection.off('notice', explained);
-    const resourceSeconds = (performance.now() - resourceStart) / 1000;
     const events = [...context.events.values()];
     const totals = measuredTotals(test.read ? context.reads : events.filter(event => !event.incomplete), end);
     const stored = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(DISTINCT event_body ->> 'token')::INTEGER AS tokens\nFROM\n  log\nWHERE\n  event_body ->> 'phase' = $1;", [context.id])).rows[0];
@@ -751,7 +751,11 @@ async function measure(test, count, repetition, variant)
     const inWindowNotices = events.flatMap(event => event.notices.filter(notice => notice.at <= end).map(notice => notice.at - event.started));
     const generatorCores = (cpu.user + cpu.system) / 1e6 / ((drained - start) / 1000);
     const flags = [];
+    // The event loop runs on one thread, so this flag keeps the denominator of one core. The
+    // second flag uses all the CPUs of the generator.
     if (generatorCores / (report.environment.generator_cpu_quota ?? 1) >= 0.9) flags.push('generator_limited');
+    const generatorCpus = report.environment.generator_allocation.cpu_quota ?? report.environment.generator_allocation.logical_cpus;
+    if (generatorCores / generatorCpus >= 0.9) flags.push('generator_allocation_limited');
     if (!resourcesBefore || !resourcesAfter) flags.push('database_resource_counters_unavailable');
     // The plans of an explain pass cost time, so its rates do not count.
     if (options.explain) flags.push('explain_pass');
@@ -764,7 +768,9 @@ async function measure(test, count, repetition, variant)
     if (paced?.some(group => group.above_pace)) flags.push('pace_window_exceeded');
     if (paced?.some(group => group.delivered_fraction < 0.9)) flags.push('pace_delivered_below_90_percent');
     // At the CPU quota, the latency shows the throttling of the container, not the database.
-    if (resourcesBefore && resourcesAfter && (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu >= 0.95) flags.push('cpu_quota_saturated');
+    // Without a quota, there is no such flag.
+    const databaseCpu = cpuUse(resourcesBefore, resourcesAfter, report.environment.allocation);
+    if (databaseCpu?.cpu_quota_saturated) flags.push('cpu_quota_saturated');
     const measurement = { workload: test, variant, writers: count, repetition, window_seconds: options.seconds, template, clone_seconds: cloneSeconds,
       attempts: context.attempts, body_bytes_min: Number.isFinite(context.body_bytes_min) ? context.body_bytes_min : null, body_bytes_max: context.body_bytes_max, handled_errors: context.handled_errors, sql_errors: context.sql_errors, error_examples: context.errors,
       consumer_errors: context.consumer_errors, ...totals, committed_events_per_second: totals.in_window_commits / options.seconds,
@@ -776,9 +782,7 @@ async function measure(test, count, repetition, variant)
       generator_cpu_cores: generatorCores, generator_event_loop_p99_ms: loopDelay.percentile(99) / 1e6,
       database_cpu_usec_per_event: cpuPerEvent(resourcesBefore, resourcesAfter, stored.count),
       ...projection,
-      database_resources: resourcesBefore && resourcesAfter ? { ...resourcesAfter,
-        interval_seconds: resourceSeconds, cpu_quota_utilization_percent: (resourcesAfter.usage_usec - resourcesBefore.usage_usec) / 1e6 / resourceSeconds / databaseLimits.cpu * 100,
-        throttled_usec_delta: (resourcesAfter.throttled_usec ?? 0) - (resourcesBefore.throttled_usec ?? 0) } : null, statements, flags,
+      database_resources: databaseCpu ? { ...resourcesAfter, ...databaseCpu } : null, statements, flags,
       ...paced ? { paced, pace_window_ms: windowEnd - windowStart } : {},
       diagnostics: { window_start: new Date(windowStart).toISOString(), window_end: new Date(windowEnd).toISOString(),
         stats_flushed_by_writers: flushed.every(result => result.status === 'fulfilled'),
@@ -904,33 +908,40 @@ async function measureRecovery(test, repetition, variant)
 }
 try
 {
+  // The CPUs of the load generator, from its own cgroup. generator_cpu_quota is at most one
+  // core, for the generator_limited flag. generator_allocation has the real quota, or no quota
+  // (null), and the logical CPUs that the process can use.
+  let ownQuota = null;
   try
   {
     const [quota, period] = readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim().split(' ');
-    report.environment.generator_cpu_quota = quota === 'max' ? null : Math.min(1, Number(quota) / Number(period));
+    ownQuota = quota === 'max' ? null : Number(quota) / Number(period);
   }
   catch
   {
-    report.environment.generator_cpu_quota = null;
+    ownQuota = null;
   }
-  container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
-    .withResourcesQuota({ memory: databaseLimits.memoryGiB, cpu: databaseLimits.cpu })
+  report.environment.generator_cpu_quota = ownQuota === null ? null : Math.min(1, ownQuota);
+  report.environment.generator_allocation = { cpu_quota: ownQuota, logical_cpus: availableParallelism() };
+  // The common database container (RFC 0061): no swap, 4096 PIDs, and no health check after the
+  // start. Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit
+  // must hold 100 connections on a host with many CPUs.
+  container = await databaseContainer('eventlog-qa-postgres:local', options.limits, { database: 'capacity', username: 'capacity_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'capacity' })
-    .withDatabase('capacity').withUsername('capacity_admin').withPassword('qa-only')
     .withStartupTimeout(120000)
     .withBindMounts([{ source: cacheVolume, target: '/var/lib/postgresql' }])
     .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
-  // Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit must
-  // hold 100 connections on a host with many CPUs. 128 stopped plv8 on a 16-thread host.
-  await execute('docker', ['update', '--memory', String(1024 ** 3), '--memory-swap', String(1024 ** 3), '--pids-limit', '4096', container.getId()], { timeout: 10000 });
-  const config = JSON.parse((await execute('docker', ['inspect', '--format', '{{json .HostConfig}}', container.getId()], { timeout: 10000 })).stdout);
-  const actualCpu = config.NanoCpus ? config.NanoCpus / 1e9 : config.CpuQuota / config.CpuPeriod;
-  assert.equal(actualCpu, databaseLimits.cpu);
-  assert.equal(config.Memory, 1024 ** 3);
-  assert.equal(config.MemorySwap, config.Memory);
-  report.database_limits = { cpu: actualCpu, memory_bytes: config.Memory, swap_bytes: 0, pids: config.PidsLimit };
+  report.database_limits = await verifyDatabaseContainer(container.getId(), options.limits);
   console.log(`Benchmark cache: volume ${cacheVolume}`);
   await connectAdmin();
+  // The environment at the start (RFC 0061). A run whose configuration differs from the limits
+  // stops before a measurement.
+  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(admin) });
+  report.environment.host_settings = hostSettings();
+  report.environment.start = await environment();
+  report.environment.allocation = effectiveAllocation(report.environment.start.database, options.limits);
+  const startProblems = environmentProblems(options.limits, report.environment.start, report.environment.start);
+  if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Copies from a stopped run.
   for (const { datname } of (await admin.query("SELECT\n  datname\nFROM\n  pg_database\nWHERE\n  datname LIKE 'run\\_%'\n  OR datname LIKE 'seed\\_%\\_partial';")).rows) await admin.query(`DROP DATABASE ${datname} WITH (FORCE);`);
   // Templates of an older seed are never used again.
@@ -1000,7 +1011,14 @@ try
       else for (const count of levels) for (const variant of variants) await measure(test, count, repetition, variant);
     }
   }
+  // The report stays, so the reader sees the cause of a problem. A run with a problem is not
+  // complete, so make bench-compare refuses it.
+  report.environment.end = await environment();
+  report.environment.problems = environmentProblems(options.limits, report.environment.start, report.environment.end);
+  report.environment.at_memory_limit = atMemoryLimit(report.environment.start, report.environment.end);
+  if (report.environment.problems.length) throw new Error(`the environment differs from the limits: ${report.environment.problems.join('; ')}`);
   report.status = 'complete';
+
 }
 catch (error)
 {

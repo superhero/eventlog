@@ -48,6 +48,10 @@ Feature: The plan of each make target
       | bench             | REPETITIONS=3                           | --repetitions 3                              |
       | bench             | EXPLAIN=1                               | --explain                                    |
       | bench             | PROBE=no-autovacuum                     | --probe no-autovacuum                        |
+      | bench             | CPUSET=4,12                             | --cpuset 4,12                                |
+      | bench             | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
+      | bench             | CPU=2                                   | --cpu 2                                      |
+      | bench             | MEMORY=4                                | --memory 4                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
@@ -62,6 +66,10 @@ Feature: The plan of each make target
       | bench-micro       | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench-latency     | OUTPUT=out.json                         | npm run qa:latency -- --output out.json      |
       | bench-latency     | BASELINE=base.json                      | --baseline base.json                         |
+      | bench-latency     | CPUSET=4,12                             | --cpuset 4,12                                |
+      | bench-latency     | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
+      | bench-latency     | CPU=2                                   | --cpu 2                                      |
+      | bench-latency     | MEMORY=4                                | --memory 4                                   |
       | chaos             | EVENTS=400                              | CHAOS_EVENTS=400 npm run test:chaos          |
       | chaos             | KILLS=40                                | CHAOS_KILLS=40 npm run test:chaos            |
       | chaos             | SEED=7                                  | CHAOS_SEED=7 npm run test:chaos              |
@@ -95,6 +103,10 @@ Feature: The plan of each make target
       | bench         |                                | --explain          |
       | bench         | EXPLAIN=0                      | --explain          |
       | bench         |                                | --probe            |
+      | bench         |                                | --cpuset           |
+      | bench         |                                | --cgroup-parent    |
+      | bench         |                                | --cpu              |
+      | bench         |                                | --memory           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-micro   |                                | --max-connections  |
@@ -107,6 +119,11 @@ Feature: The plan of each make target
       | bench-micro   |                                | --cgroup-parent    |
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
+      | bench-latency |                                | --cpuset           |
+      | bench-latency |                                | --cgroup-parent    |
+      | bench-latency |                                | --cpu              |
+      | bench-latency |                                | --memory           |
+
       | chaos         |                                | CHAOS_EVENTS       |
       | chaos         |                                | CHAOS_KILLS        |
       | chaos         |                                | CHAOS_SEED         |

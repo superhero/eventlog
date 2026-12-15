@@ -13,7 +13,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
+import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -28,16 +28,10 @@ const ROUNDS = 40;
 // CGROUP_PARENT=...), or null (RFC 0061).
 const CPUSET = cpuList(option('--cpuset'));
 const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
-// The CPU quota of the database container (make bench-micro CPU=...). The default is the
-// project limit. A larger quota removes the quota pauses from short rounds (RFC 0035, B1).
-// With a CPU list and no CPU, there is no quota (null).
-const cpuQuota = value =>
-{
-  if (value === null) return CPUSET === null ? databaseLimits.cpu : null;
-  if (!/^\d+(\.\d+)?$/.test(value.trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
-  return Number(value);
-};
-const CPU = cpuQuota(option('--cpu'));
+// The CPU quota of the database container (make bench-micro CPU=...): the project limit, or no
+// quota with a CPU list.
+const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
+
 const limits = { ...databaseLimits, cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its

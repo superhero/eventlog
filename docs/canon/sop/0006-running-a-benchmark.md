@@ -57,9 +57,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    minutes. Its report goes to `.agents/benchmarks/latency/` by default. `BASELINE` is an
    earlier report, read only, for the historical Ajv results. `make bench` (`@qa:capacity`)
    flags a window when the load generator uses 90 % of its CPU quota or more, when a
-   percentile has too few samples (p95 under 200, p99 under 1000), and when the database
-   uses 95 % of its CPU quota. Its writers use the timeouts below. `make bench-micro`
-   (`@qa:microbench`) has the control rule in step 6. The latency comparison uses, for
+   percentile has too few samples (p95 under 200, p99 under 1000), and, with a CPU quota,
+   when the database uses 95 % of it. Its writers use the timeouts below. `CPUSET`,
+   `CGROUP_PARENT`, `CPU` and `MEMORY` set the database container of `make bench` and
+   `make bench-latency`, as in `make bench-micro`. `make bench-micro` (`@qa:microbench`) has
+   the control rule in step 6. The latency comparison uses, for
    each workload and concurrency level:
    - an uncached baseline measured the same way as the implementation under test;
    - four pairs, alternating which side goes first, one three-second window per side;

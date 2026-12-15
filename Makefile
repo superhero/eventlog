@@ -163,7 +163,8 @@ bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
 		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
-		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE))
+		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -174,7 +175,8 @@ bench-micro: qa-build
 	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT))
 
 bench-latency: qa-build
-	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE))
+	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) \
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 # The filter of docker volume ls matches any part of a name, so the case keeps only the names
 # that start with the prefix. The quotes make a * or ? in the prefix a plain character. An empty
@@ -443,6 +445,7 @@ PERFORMANCE
                          [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
                          [RANDOM_PAGE_COST=n] [JOBS=1] [WRITERS=n[,n]]
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
+                         [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -471,6 +474,10 @@ PERFORMANCE
       of 1 statement in 20; its rates do not count. PROBE forces one mode:
       no-autovacuum, analyze-at-1s, force-generic-plan or force-custom-plan
       (RFC 0036, OL3).
+      The database has 0.5 CPU and 1 GiB by default. CPUSET, CGROUP_PARENT,
+      CPU and MEMORY set its CPUs, slice, quota and memory, as in make
+      bench-micro. The report records the limits in effect, and flags
+      cpu_quota_saturated only with a quota.
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
@@ -636,13 +643,15 @@ PERFORMANCE
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and
       load from other sessions moves them more than a small step changes.
-  make bench-latency [OUTPUT=file] [BASELINE=file]
+  make bench-latency [OUTPUT=file] [BASELINE=file] [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Compares whole writes in paired 3-second windows, in a disposable
       server: the cached validator against find_function on every append,
       then Ajv against Avro (event-latency.feature and
       schema-validation-latency.feature). Each measurement runs on a new copy
       of a template database. BASELINE is an earlier report, read only, as
-      the historical Ajv results. About 12 minutes.
+      the historical Ajv results. About 12 minutes. CPUSET, CGROUP_PARENT,
+      CPU and MEMORY set the database container, as in make bench.
+
       When: to compare validation designs, when no other load runs on the
       machine.
       Why: the microbenchmark measures the step alone; this target measures
