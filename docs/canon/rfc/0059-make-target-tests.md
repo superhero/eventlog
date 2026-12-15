@@ -285,3 +285,49 @@ fable review of the merge at high effort found no defects.
   `make check-make-deep` passes 4 of 4 scenarios on m3.
 - **Rule:** in a plv8 routine, do not call `plv8.prepare` after a call of a plv8 routine
   with `SECURITY DEFINER`.
+
+## Crash by a client login, and plv8 3.2.5 (2026-12-14, issue #3)
+
+[Issue #3](https://github.com/superhero/eventlog/issues/3) asks whether plv8 3.2.5 fixes the
+crash, and whether a client login can cause it.
+
+- **Upstream.** plv8 [issue 606](https://github.com/plv8/plv8/issues/606) has the same cause:
+  a cached plv8 function runs in the context of another user, after a `SECURITY DEFINER` call
+  or a `SET ROLE`. [PR 615](https://github.com/plv8/plv8/pull/615) fixes it in the branch
+  r3.2 (2026-09-14). The tag v3.2.5 (2026-09-21) has the fix: its `Changes` file says "fix
+  crash when a cached function is run as a different user via security definer or set role,
+  or after plv8_reset() (#606)". plv8 has no published security advisory.
+- **RDS.** The [extension matrix](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html)
+  gives plv8 3.2.4 for each RDS for PostgreSQL 18 version, 18.1 to 18.7. Only the preview of
+  19 has 3.2.5. Thus an upgrade cannot be the fix for this system now (ADR A02).
+- **A client login can stop a server process (3.2.4, proven).** In a disposable database of
+  the current sources, a login with only `writer_log` ran this `DO` block:
+  `plv8.execute('CALL connections_identify (NULL)'); plv8.prepare('SELECT 1')`. The server
+  process stopped with signal 11, and PostgreSQL restarted all connections. `PUBLIC` had
+  `USAGE` on the language plv8.
+- **Fix (built).** `sql/1-extensions.sql` revokes `USAGE` on plv8 from `PUBLIC` and grants it
+  to `owner_log`, which owns the plv8 routines. A routine needs no `USAGE` to run, and the
+  registration of a contract, which creates a validator, still works. The setup stops if
+  `PUBLIC` keeps `USAGE`, because on RDS a `REVOKE` without the privilege gives only a
+  warning. The same `DO` block now fails with 42501, and `role-capabilities.sql` tests it.
+  `make check` passes.
+- **Not verified on RDS.** On RDS, `rds_superuser` is not a superuser. If RDS makes another
+  role the owner of the language, the `REVOKE` has no effect there, and the setup stops with
+  "PUBLIC can use the language plv8". An RDS instance must prove it (backlog item
+  `rds-probes`).
+- **plv8 3.2.5 (tested).** Two disposable databases of the current sources, one with plv8
+  3.2.4 and one with 3.2.5, built from the `Dockerfile` with only the version changed. Each
+  gave `USAGE` on plv8 back to `PUBLIC`, so the test is the original one, without the fix.
+  - 3.2.4: the writer `DO` block stops the server process (signal 7 in this run, signal 11
+    in the first run).
+  - 3.2.5: the same `DO` block runs and returns its row. A second case, a function cached by
+    the setup login and then a `DO` block as the writer (the `SET ROLE` case of issue 606),
+    also runs.
+  - 3.2.5: `make check-integration` passes with the QA image on 3.2.5 (1081 tests).
+  - Not run: `STEP=validation` without its workaround. The `DO` block is the same pattern,
+    and 3.2.5 cannot be used on RDS for PostgreSQL 18 now.
+- **Upgrade later.** When RDS for PostgreSQL 18 offers plv8 3.2.5, move the pin to 3.2.5. The
+  `Dockerfile` then needs no other change. Keep the `REVOKE`: the version is not the
+  security boundary.
+- **The upgrade is not a security proof.** The fix keeps a client login out of plv8 code. It
+  does not depend on the version of plv8.
