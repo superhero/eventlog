@@ -1,0 +1,17 @@
+# The CPU reservation of eventlog-reservation (README.md). Install as the root-owned file
+# /etc/eventlog-reservation.conf, mode 0644. The values are for sds-01 (RFC 0061): the
+# threads of cores 4 to 7 for the benchmarks, the other cores for the host. Set the values
+# of each host from its topology: lscpu -e, and the thread_siblings_list of each CPU.
+
+# The slice of the benchmark containers, and its CPUs.
+RESERVED_UNIT=bench.slice
+RESERVED_CPUS=4-7,12-15
+
+# The units that keep the other CPUs, and these CPUs.
+HOST_UNITS=system.slice user.slice init.scope
+HOST_CPUS=0-3,8-11
+
+# The lease when the caller gives none, and the longest lease, in seconds. The adapter
+# renews the lease before it ends. The timer restores a lease that ended.
+LEASE_SECONDS=900
+MAX_LEASE_SECONDS=3600

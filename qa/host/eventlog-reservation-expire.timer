@@ -1,0 +1,11 @@
+# Starts the recover service each 30 seconds, so a lease ends at most 30 seconds late.
+[Unit]
+Description=Check the lease of the eventlog CPU reservation
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

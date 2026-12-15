@@ -1,0 +1,6 @@
+# Lets the members of the group eventlog-bench run the reservation entry point as root,
+# with no password. The entry point checks each argument. Install as the file
+# /etc/sudoers.d/eventlog-reservation (no dot in the name), mode 0440, after visudo -cf.
+Cmnd_Alias EVENTLOG_RESERVATION = /usr/local/sbin/eventlog-reservation
+Defaults!EVENTLOG_RESERVATION env_reset
+%eventlog-bench ALL=(root) NOPASSWD: EVENTLOG_RESERVATION

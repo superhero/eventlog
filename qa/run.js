@@ -45,7 +45,7 @@ try
     check(checkSettings);
     check(() => markdown());
     check(checkBacklog);
-    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js', 'qa/due-drain.test.js', 'qa/backlog.test.js']));
+    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js', 'qa/due-drain.test.js', 'qa/backlog.test.js', 'qa/reservation.test.js']));
     if (failed) throw new Error('Static checks failed');
   }
   if (stage !== 'static')
