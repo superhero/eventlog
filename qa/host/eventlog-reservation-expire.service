@@ -1,0 +1,8 @@
+# Restores a reservation with an expired lease, or an interrupted acquire or restore
+# (README.md). The timer starts it. It never makes a reservation.
+[Unit]
+Description=Restore an expired eventlog CPU reservation
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/eventlog-reservation recover
