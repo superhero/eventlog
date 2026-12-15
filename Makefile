@@ -505,21 +505,16 @@ PERFORMANCE
                        paces of 10, 100 and 1000 (RFC 0035)
         batch          the batch entry points against single calls, and the
                        shared checks against the inline checks (RFC 0052)
-        recovery-parts
-                       each part of the recovery modes alone: the six
-                       unconfirmed indexes and the trigger of the rare
-                       events, against the code before them (RFC 0057)
         registration   one contract and one subscription registered against
                        100, 10,000 and 100,000 existing ones, in a server of
                        its own (RFC 0038, audit B3); alone, the main server
                        does not start
         recovery-notify
-                       the notification with the attempt number against the
-                       code before it, and with its lookup (RFC 0057)
-        recovery       the recovery modes against the code before them: a
-                       publication, a confirmation and a finalization, and
-                       the closure of a connection with 1, 10 and 100
-                       confirmed events (RFC 0057)
+                       the notification without the attempt number against
+                       the notification after its lookup (RFC 0057)
+        recovery       the closure of a connection with 1, 10 and 100
+                       confirmed events: the dead letters of ACK_RECOVERY
+                       against the recoveries of DLQ_RECOVERY (RFC 0057)
         roots          the variants of the roots projection: the write cost
                        of each append, the wait that a new partition causes,
                        and the reads at 1 and 10 million events (RFC 0055)
@@ -541,11 +536,9 @@ PERFORMANCE
                        the time or a search on the number, and a NUMERIC key
                        with integers or fractional positions, at 1 and 10
                        million events (RFC 0056)
-        idempotent     idempotent events: a plain append with the check in
-                       the validation trigger, in log_insert and before the
-                       change; an idempotent hit and miss; and the lookup of
-                       the root through the projection, an index and a
-                       table (RFC 0057)
+        idempotent     the cost of an idempotent event: a hit, a miss on a
+                       new root and a miss on a root of 15 events, against
+                       an append that is not idempotent (RFC 0057)
         watcher        the connection watcher: the idle scan against a
                        lookup for each consumer at 10, 100 and 1000
                        consumers, the cleanup of the run log, and a whole
@@ -601,15 +594,15 @@ PERFORMANCE
                        due-read with autovacuum on for consumer_queues
                        (RFC 0062, diagnostic); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
-      valid ones. Without STEP, all steps take about 9 hours. Estimates for
-      each step alone: validation about 1 minute, closed-check about 1,
-      group-indexes about 10, live-waiting about 3, pace-window about 10,
-      batch about 20, recovery-notify about 1, recovery about 45,
-      recovery-parts about 8, registration about 10, roots about 45,
-      aggregates about 15, idempotent with watcher about 21, idempotent-lookup
-      about 30, watcher-idle about 20, schedule-skip about 4, watcher-lock
-      about 2, watcher-loop about 105, watcher-setting about 9, setting-read
-      about 22, setting-cache about 15, job-interval about 14, setting-retry
+      valid ones. Without STEP, all steps take more than 14 hours.
+      Estimates for each step alone: validation about 1 minute, closed-check
+      about 1, group-indexes about 10, live-waiting about 3, pace-window about
+      10, batch about 20, recovery-notify, recovery and idempotent together
+      about 58, registration about 10, roots about 45, aggregates about 15,
+      watcher unknown, idempotent-lookup about 30, watcher-idle about 20,
+      schedule-skip about 4, watcher-lock about 2, watcher-loop about 105,
+      watcher-setting about 9, setting-read about 22, setting-cache about 15,
+      job-interval about 14, setting-retry
       about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
       due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
       quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40

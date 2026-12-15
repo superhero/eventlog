@@ -80,10 +80,9 @@ const STEPS = {
   'live-waiting': 'the live waiting query against its earlier form (RFC 0035, A1)',
   'pace-window': 'the pace row against a count over a queue index (RFC 0035, B1)',
   'batch': 'the batch entry points against single calls, and the shared checks against the inline checks (RFC 0052)',
-  'recovery-notify': 'the notification of an assignment with the attempt number against the code before it, and with the lookup of the attempt number (RFC 0057)',
-  'recovery': 'the recovery modes: a publication, a confirmation and a finalization against the code before them, and the closure of a connection with 1, 10 and 100 confirmed events (RFC 0057)',
-  'recovery-parts': 'the parts of the recovery modes on the hot path, each alone in the queue lifecycle: the six unconfirmed indexes and the trigger of the rare events, against the code before them (RFC 0057)',
-  'idempotent': 'idempotent events: an append that is not idempotent with the check in the validation trigger, with the check in log_insert, and before the change; an idempotent hit and miss; and the lookup of the root through the projection, an index and a table (RFC 0057)',
+  'recovery-notify': 'the notification of an assignment without the attempt number against the notification after the lookup of the attempt number (RFC 0057)',
+  'recovery': 'the closure of a connection with 1, 10 and 100 confirmed events: the dead letters of ACK_RECOVERY against the recoveries of DLQ_RECOVERY (RFC 0057)',
+  'idempotent': 'the cost of an idempotent event: a hit, a miss on a new root and a miss on a root of 15 events, against an append that is not idempotent (RFC 0057)',
   'watcher': 'the connection watcher: the idle scan with one read of the activity against a lookup for each consumer, at 10, 100 and 1000 consumers; the cleanup of the run log; and a whole idle run (RFC 0057)',
   'idempotent-lookup': 'the lookup of the root again, in a balanced order: a whole idempotent append through the projection, an index and a table, at 1, 15 and 100 events, hit and miss; the probe alone; and the write of the index on each append (RFC 0057, run d)',
   'watcher-idle': 'the connection watcher again, in a balanced order: the idle scan at 10 and 100 consumers, and the CPU share of the job at 1 and 2 seconds, at 100 and 1000 consumers (RFC 0057, run d)',
@@ -862,23 +861,20 @@ END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_batch FROM PUBLIC;`;
 
-// The recovery modes (RFC 0057). The reference is the code at the commit before them: its
-// routines are installed in place of the lineage's before each round of that design, and its
-// renamed notification routines beside them. The column consumer_recoveries is in both designs.
-const recoveryBase = '45c8ffe';
-const recoveryBaseFile = file => execFileSync('git', ['show', `${recoveryBase}:lineage/${file}`], { encoding: 'utf8' });
-// The routines, the trigger and the indexes that the recovery modes changed on the live path.
+// The recovery modes (RFC 0057). The routines, the trigger and the indexes that the recovery
+// modes changed on the live path. The closure installs them again before each round of each
+// design, so each round has the same DDL.
 const recoveryRoutines = [
-  ['0027-consumer-queues-select-consumer.sql', 'consumer_queues_select_consumer(TEXT,UUID[])'],
-  ['0057-consumer-queues-assign-waiting.sql', 'consumer_queues_assign_waiting(TEXT[],UUID,TIMESTAMPTZ)'],
-  ['0073-consumer-queues-release-closed.sql', 'consumer_queues_release_closed(TEXT)'],
+  'consumer_queues_select_consumer(TEXT,UUID[])',
+  'consumer_queues_assign_waiting(TEXT[],UUID,TIMESTAMPTZ)',
+  'consumer_queues_release_closed(TEXT)',
 ];
 const recoveryIndexes = ['0049-consumer-queues-unconfirmed.sql', '0050-consumer-queues-unconfirmed-aggregate.sql', '0051-consumer-queues-unconfirmed-consumer.sql',
   '0076-consumer-queues-unconfirmed-event.sql', '0106-consumer-queues-unconfirmed-group.sql', '0110-consumer-queues-unconfirmed-aggregate-group.sql'];
 // The notifications of one event for one consumer, many times: the lineage without attempt
-// numbers, as a publication calls it; the code before it; the lineage after the lookup of the
-// attempt numbers, as an assignment of waiting work calls it; and a control, the lineage
-// again. No write, so the CPU quota of the server affects each design alike.
+// numbers, as a publication calls it; the lineage after the lookup of the attempt numbers, as
+// an assignment of waiting work calls it; and a control, the lineage again. No write, so the
+// CPU quota of the server affects each design alike.
 const recoveryNotifyProcedure = `CREATE PROCEDURE qa_micro_recovery_notify (design TEXT, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
@@ -891,85 +887,29 @@ DECLARE
 BEGIN
   started := pg_catalog.clock_timestamp();
   FOR operation IN 1 .. operations LOOP
-    IF design = 'base' THEN
+    IF design = 'lookup' THEN
       SELECT
-        pg_catalog.count(*) INTO payloads
+        pg_catalog.jsonb_object_agg(q.consumer_group_name, q.consumer_recoveries + 1) INTO attempts
       FROM
-        qa_old_notifications (queued, 'qa-micro-notify', '1', 'created', '1.0', '{"n":1}'::JSONB, choices);
-    ELSE
-      IF design = 'lookup' THEN
-        SELECT
-          pg_catalog.jsonb_object_agg(q.consumer_group_name, q.consumer_recoveries + 1) INTO attempts
-        FROM
-          pg_catalog.jsonb_object_keys(choices) AS chosen (consumer_group_name)
-          JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
-            AND q.event_id = queued
-        WHERE
-          q.consumer_recoveries > 0;
-      END IF;
-      SELECT
-        pg_catalog.count(*) INTO payloads
-      FROM
-        consumer_queues_notifications (queued, 'qa-micro-notify', '1', 'created', '1.0', '{"n":1}'::JSONB, choices, attempts);
+        pg_catalog.jsonb_object_keys(choices) AS chosen (consumer_group_name)
+        JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
+          AND q.event_id = queued
+      WHERE
+        q.consumer_recoveries > 0;
     END IF;
+    SELECT
+      pg_catalog.count(*) INTO payloads
+    FROM
+      consumer_queues_notifications (queued, 'qa-micro-notify', '1', 'created', '1.0', '{"n":1}'::JSONB, choices, attempts);
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_recovery_notify FROM PUBLIC;`;
-const orReplace = text => text.replace(/^CREATE (FUNCTION|PROCEDURE) /mu, 'CREATE OR REPLACE $1 ');
-const oldNotify = text => text.replaceAll('CALL consumer_queues_notify (', 'CALL qa_old_notify (');
-// One cycle: two publications to a group with one consumer, so the second waits, the two
-// confirmations, of which the first assigns the waiting event, and the two finalizations. Each
-// cycle rolls back, so each round sees the same tables. The three times are for each call.
-// The DDL before a round invalidates the plans, so the first cycles of a round are not timed.
-const recoveryCycleProcedure = `CREATE PROCEDURE qa_micro_recovery_cycle (group_name TEXT, consumer UUID, warmup INTEGER, operations INTEGER, INOUT publish_us DOUBLE PRECISION DEFAULT NULL, INOUT confirm_us DOUBLE PRECISION DEFAULT NULL, INOUT finalize_us DOUBLE PRECISION DEFAULT NULL)
-LANGUAGE plpgsql
-AS $micro$
-DECLARE
-  started TIMESTAMPTZ;
-  first_event UUID;
-  second_event UUID;
-  appended UUID;
-  publishing INTERVAL := INTERVAL '0';
-  confirming INTERVAL := INTERVAL '0';
-  finalizing INTERVAL := INTERVAL '0';
-BEGIN
-  FOR operation IN 1 .. warmup + operations LOOP
-    IF operation = warmup + 1 THEN
-      publishing := INTERVAL '0';
-      confirming := INTERVAL '0';
-      finalizing := INTERVAL '0';
-    END IF;
-    first_event := NULL;
-    second_event := NULL;
-    started := pg_catalog.clock_timestamp();
-    CALL log_insert_and_queue (group_name, '1', 'created', '1.0', '{}'::JSONB, first_event);
-    CALL log_insert_and_queue (group_name, '2', 'created', '1.0', '{}'::JSONB, second_event);
-    publishing := publishing + (pg_catalog.clock_timestamp() - started);
-    started := pg_catalog.clock_timestamp();
-    appended := NULL;
-    CALL consumers_confirm (group_name, consumer, first_event, appended);
-    appended := NULL;
-    CALL consumers_confirm (group_name, consumer, second_event, appended);
-    confirming := confirming + (pg_catalog.clock_timestamp() - started);
-    started := pg_catalog.clock_timestamp();
-    appended := NULL;
-    CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', consumer, 'event_id', first_event), appended, consumer);
-    appended := NULL;
-    CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', consumer, 'event_id', second_event), appended, consumer);
-    finalizing := finalizing + (pg_catalog.clock_timestamp() - started);
-    ROLLBACK;
-  END LOOP;
-  publish_us := EXTRACT(EPOCH FROM publishing) * 1000000 / (operations * 2);
-  confirm_us := EXTRACT(EPOCH FROM confirming) * 1000000 / (operations * 2);
-  finalize_us := EXTRACT(EPOCH FROM finalizing) * 1000000 / (operations * 2);
-END;
-$micro$;
-REVOKE ALL ON PROCEDURE qa_micro_recovery_cycle FROM PUBLIC;`;
 // The closure: the consumer confirms \`size\` events, its connection closes, and the time is that
 // of the check alone, which records the closure and decides for each event. Each operation
-// rolls back. The first operations of a round are not timed, as in the cycle.
+// rolls back. The DDL before a round invalidates the plans, so the first operations of a round
+// are not timed.
 const recoveryCloseProcedure = `CREATE PROCEDURE qa_micro_recovery_close (group_name TEXT, consumer UUID, size INTEGER, warmup INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
@@ -1015,7 +955,7 @@ REVOKE ALL ON PROCEDURE qa_micro_recovery_close FROM PUBLIC;`;
 // the confirmation, the checkpoint of the design, and the finalization. `none` makes no
 // checkpoint. `append` appends one client event. `project` appends one event that a QA
 // trigger projects into a column of the queue row, with the checks of on_event_progressed.
-// The round is one transaction, with no ROLLBACK, as in the parts of the recovery modes. The
+// The round is one transaction, with no ROLLBACK, as in the queue lifecycle of group-indexes. The
 // timers around the confirmation and the checkpoint give the checkpoint against a
 // confirmation of the same items.
 const attemptCheckpointProcedure = `CREATE PROCEDURE qa_micro_attempt_checkpoint (design TEXT, group_name TEXT, consumer UUID, operations INTEGER, INOUT item_us DOUBLE PRECISION DEFAULT NULL, INOUT confirm_us DOUBLE PRECISION DEFAULT NULL, INOUT checkpoint_us DOUBLE PRECISION DEFAULT NULL)
@@ -1088,22 +1028,14 @@ END;
 $micro$;`;
 const attemptCheckpointTriggerCreate = "CREATE TRIGGER qa_micro_on_attempt\n  AFTER INSERT ON log\n  FOR EACH ROW\n  WHEN (NEW.aggregate = 'qa-micro-attempt' AND NEW.event = 'attempt started')\n  EXECUTE FUNCTION qa_micro_on_attempt ();";
 
-// Idempotent events (RFC 0057, question 4). The reference is the code of commit 45c8ffe: its
-// validation procedure, under another name, with the trigger function that called it, and its
-// single append. The appends of a round roll back at its end, so each round sees the same
-// tables. The DDL before a round invalidates the plans, so the first appends are not timed.
-const idempotentBase = '45c8ffe';
-const idempotentBaseFile = path => execFileSync('git', ['show', `${idempotentBase}:${path}`], { encoding: 'utf8' });
+// Idempotent events (RFC 0057, question 4). The appends of a round roll back at its end, so
+// each round sees the same tables. The first appends of a round are not timed.
 const idempotentAppendProcedure = `CREATE PROCEDURE qa_micro_idempotent_append (kind TEXT, warmup INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
   started TIMESTAMPTZ;
   appended UUID;
-  appended_ids UUID[];
-  roots TEXT[] := ARRAY(SELECT 'b' || n FROM pg_catalog.generate_series(1, 100) AS n);
-  bodies JSONB[] := ARRAY(SELECT '{}'::JSONB FROM pg_catalog.generate_series(1, 100));
-  per_operation INTEGER := CASE WHEN kind = 'batch' THEN 100 ELSE 1 END;
 BEGIN
   FOR operation IN 1 .. warmup + operations LOOP
     IF operation = warmup + 1 THEN
@@ -1113,8 +1045,6 @@ BEGIN
     CASE kind
     WHEN 'single' THEN
       CALL log_insert_with_retry ('qa-idem-bench', 'n' || operation, 'plain', '1.0', '{}'::JSONB, appended);
-    WHEN 'batch' THEN
-      CALL log_insert_batch_with_retry ('qa-idem-bench', roots, 'plain', '1.0', bodies, appended_ids);
     WHEN 'hit' THEN
       CALL log_insert_with_retry ('qa-idem-bench', 'p-hit-15', 'once', '1.0', '{}'::JSONB, appended);
     WHEN 'miss_new' THEN
@@ -1123,14 +1053,15 @@ BEGIN
       CALL log_insert_with_retry ('qa-idem-bench', 'w-' || operation, 'once', '1.0', '{}'::JSONB, appended);
     END CASE;
   END LOOP;
-  microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / (operations * per_operation);
+  microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
   ROLLBACK;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_idempotent_append FROM PUBLIC;`;
 // The probe alone, for a root of a size, with the event (hit) or without it (miss): the
 // projection aggregates with the event table (as built), an index of the event table on the
-// aggregate, the root and the event, and a table with one row for each idempotent event.
+// aggregate, the root and the event, and a table with one row for each idempotent event. The
+// idempotent-lookup step installs a copy under its own names.
 const idempotentProbeProcedure = `CREATE PROCEDURE qa_micro_idempotent_probe (design TEXT, root TEXT, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
@@ -1169,22 +1100,6 @@ BEGIN
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_idempotent_probe FROM PUBLIC;`;
-// The write of the table design for each idempotent append that is not skipped: one row.
-const idempotentTableInsertProcedure = `CREATE PROCEDURE qa_micro_idempotent_table_insert (operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL)
-LANGUAGE plpgsql
-AS $micro$
-DECLARE
-  started TIMESTAMPTZ := pg_catalog.clock_timestamp();
-BEGIN
-  FOR operation IN 1 .. operations LOOP
-    INSERT INTO qa_idempotent_roots (aggregate, root, event, event_id)
-      VALUES ('qa-idem-bench', 'insert-' || operation, 'once', pg_catalog.uuidv7 ());
-  END LOOP;
-  microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
-  ROLLBACK;
-END;
-$micro$;
-REVOKE ALL ON PROCEDURE qa_micro_idempotent_table_insert FROM PUBLIC;`;
 
 // The connection watcher (RFC 0057, question 7). The scan of the lineage against a lookup of
 // the activity for each consumer. Both read the same candidates and the same unconfirmed work.
@@ -3896,7 +3811,7 @@ try
   // qa.release names, or none. The lifecycle of the group indexes runs with none, so this
   // setup also runs for it, and it measures the same alone as in a full run.
   const consumers = Array.from({ length: 8 }, (_, index) => `00000000-0000-0000-0000-00000000000${index + 1}`);
-  const releases = selected.has('closed-check') || selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts') || selected.has('attempt-checkpoint');
+  const releases = selected.has('closed-check') || selected.has('group-indexes') || selected.has('live-waiting') || selected.has('attempt-checkpoint');
   if (releases) await standInConnections(client, consumers);
   for (const size of releases ? [1, 4, 8] : [])
   {
@@ -3945,7 +3860,7 @@ ${measure}$micro$;`);
   // capacity seed. Triggers are skipped, so the seed does not depend on the projections. The
   // seed writes the rows of the projection aggregates itself (RFC 0055).
   const lifecycleGroup = 'qa-micro-lifecycle';
-  if (selected.has('group-indexes') || selected.has('live-waiting') || selected.has('recovery-parts') || selected.has('attempt-checkpoint'))
+  if (selected.has('group-indexes') || selected.has('live-waiting') || selected.has('attempt-checkpoint'))
   {
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [lifecycleGroup]);
     await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [lifecycleGroup]);
@@ -4151,71 +4066,55 @@ ${measure}$micro$;`);
     }
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
   }
-  // The notification alone (RFC 0057): the lineage, the code before it, the lineage with the
-  // lookup of the attempt numbers, and a control.
+  // The notification alone (RFC 0057): the lineage without the attempt numbers, the lineage
+  // with the lookup of the attempt numbers, and a control, in a balanced order.
   if (selected.has('recovery-notify'))
   {
-    await client.query(orReplace(recoveryBaseFile('0044-event-notification-form.sql')));
-    await client.query(orReplace(recoveryBaseFile('0075-consumer-queues-notifications.sql').replace('CREATE FUNCTION consumer_queues_notifications (', 'CREATE FUNCTION qa_old_notifications (')));
     await client.query(recoveryNotifyProcedure);
-    const names = ['lineage', 'base', 'lookup', 'control'];
+    const names = ['lineage', 'lookup', 'control'];
     rounds.recovery_notify = Object.fromEntries(names.map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
-      for (let index = 0; index < names.length; index++)
+      for (const name of balanced(names, round))
       {
-        const name = names[(index + round) % names.length];
         const { microseconds } = (await client.query("CALL qa_micro_recovery_notify ($1, 5000, NULL);", [name === 'control' ? 'lineage' : name])).rows[0];
         if (round >= 5) rounds.recovery_notify[name].push(microseconds);
       }
     }
   }
-  // The recovery modes (RFC 0057). The cycle: the lineage, the code before it, and a control,
-  // the lineage again. The closure, with 1, 10 and 100 confirmed events: the dead letters of
-  // ACK_RECOVERY, the recoveries of DLQ_RECOVERY, the dead letters of the code before, and a
-  // control. Each design installs its code and indexes before its round, so each round has the
-  // same DDL and plan invalidation.
+  // The recovery modes (RFC 0057): the closure, with 1, 10 and 100 confirmed events. The dead
+  // letters of ACK_RECOVERY, the recoveries of DLQ_RECOVERY, and a control, in a balanced
+  // order. Before each round, the routines, the trigger and the indexes of the lineage are
+  // installed again, so each round has the same DDL and plan invalidation.
   const recovery = {};
   if (selected.has('recovery'))
   {
     // A full run replaced the check with a choice of designs, so the lineage check comes back.
     await client.query(lineage);
     await standInConnections(client, consumers);
-    const groups = { cycle: ['qa-micro-recovery', {}], ack: ['qa-micro-close-ack', {}], dlq: ['qa-micro-close-dlq', { recovery_mode: 'DLQ_RECOVERY', recovery_limit: 3 }] };
+    const groups = { ack: ['qa-micro-close-ack', {}], dlq: ['qa-micro-close-dlq', { recovery_mode: 'DLQ_RECOVERY', recovery_limit: 3 }] };
     for (const [name, mode] of Object.values(groups))
     {
       await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [name]);
       await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0') || $2::JSONB);", [name, mode]);
       await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::UUID);", [name, consumers[7]]);
     }
-    // The renamed notification routines of the code before, beside the lineage's.
-    await client.query(orReplace(recoveryBaseFile('0044-event-notification-form.sql')));
-    await client.query(orReplace(recoveryBaseFile('0075-consumer-queues-notifications.sql').replace('CREATE FUNCTION consumer_queues_notifications (', 'CREATE FUNCTION qa_old_notifications (')));
-    await client.query(recoveryBaseFile('0062-consumer-queues-notify.sql').replace('CREATE PROCEDURE consumer_queues_notify (', 'CREATE PROCEDURE qa_old_notify (').replace('consumer_queues_notifications (', 'qa_old_notifications ('));
-    const definition = async signature => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition,\n  COALESCE(p.proconfig, '{}') AS config\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = $1::REGPROCEDURE;", [signature])).rows[0];
-    const publication = await definition('log_insert_and_queue(TEXT,TEXT,TEXT,TEXT,JSONB,UUID,TEXT[])');
-    if (!publication.definition.includes('CALL consumer_queues_notify (')) throw new Error('log_insert_and_queue changed: update the recovery step');
-    const code = { lineage: [publication.definition], base: [oldNotify(publication.definition)] };
-    for (const [file, signature] of recoveryRoutines)
-    {
-      const current = await definition(signature);
-      code.lineage.push(current.definition);
-      code.base.push(oldNotify(orReplace(recoveryBaseFile(file))), ...current.config.map(setting => `ALTER ROUTINE ${signature} SET ${setting.replace('=', ' = ')};`));
-    }
+    const definition = async signature => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [signature])).rows[0].definition;
+    const code = [await definition('log_insert_and_queue(TEXT,TEXT,TEXT,TEXT,JSONB,UUID,TEXT[])')];
+    for (const signature of recoveryRoutines) code.push(await definition(signature));
     const trigger = (await client.query("SELECT\n  pg_catalog.pg_get_triggerdef(t.oid) AS definition\nFROM\n  pg_catalog.pg_trigger AS t\nWHERE\n  t.tgname = 'on_time_work_event';")).rows[0].definition;
-    const indexes = { lineage: [], base: [] };
+    const indexes = [];
     for (const file of recoveryIndexes)
     {
       const name = file.slice(5, -4).replaceAll('-', '_');
-      indexes.lineage.push([name, (await client.query("SELECT\n  pg_catalog.pg_get_indexdef($1::REGCLASS) AS definition;", [name])).rows[0].definition]);
-      indexes.base.push([name, recoveryBaseFile(file)]);
+      indexes.push([name, (await client.query("SELECT\n  pg_catalog.pg_get_indexdef($1::REGCLASS) AS definition;", [name])).rows[0].definition]);
     }
-    const install = async version =>
+    const install = async () =>
     {
-      for (const statement of code[version]) await client.query(statement);
+      for (const statement of code) await client.query(statement);
       await client.query("DROP TRIGGER on_time_work_event ON log;");
-      await client.query(version === 'lineage' ? trigger : recoveryBaseFile('0145-on-time-work-event-trigger.sql'));
-      for (const [name, create] of indexes[version])
+      await client.query(trigger);
+      for (const [name, create] of indexes)
       {
         await client.query(`DROP INDEX ${name};`);
         await client.query(create);
@@ -4223,117 +4122,39 @@ ${measure}$micro$;`);
       await client.query("VACUUM log,\nconsumer_queues;");
       await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
     };
-    await client.query(recoveryCycleProcedure);
     await client.query(recoveryCloseProcedure);
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
-    const cycleDesigns = { lineage: 'lineage', base: 'base', control: 'lineage' };
-    const closeDesigns = { dead_letter: ['ack', 'lineage'], recovery: ['dlq', 'lineage'], base: ['ack', 'base'], control: ['ack', 'lineage'] };
+    const closeDesigns = { dead_letter: 'ack', recovery: 'dlq', control: 'ack' };
     const closeSizes = { 1: 40, 10: 10, 100: 3 };
-    for (const call of ['publish', 'confirm', 'finalize']) rounds[`recovery_${call}`] = Object.fromEntries(Object.keys(cycleDesigns).map(name => [name, []]));
     for (const size of Object.keys(closeSizes)) rounds[`recovery_close_${size}`] = Object.fromEntries(Object.keys(closeDesigns).map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
-      const names = Object.keys(cycleDesigns);
-      for (let index = 0; index < names.length; index++)
-      {
-        const name = names[(index + round) % names.length];
-        await install(cycleDesigns[name]);
-        const times = (await client.query("CALL qa_micro_recovery_cycle ($1, $2, 20, 300, NULL, NULL, NULL);", [groups.cycle[0], consumers[7]])).rows[0];
-        if (round >= 5) for (const call of ['publish', 'confirm', 'finalize']) rounds[`recovery_${call}`][name].push(times[`${call}_us`]);
-      }
       for (const [size, operations] of Object.entries(closeSizes))
       {
-        const closeNames = Object.keys(closeDesigns);
-        for (let index = 0; index < closeNames.length; index++)
+        for (const name of balanced(Object.keys(closeDesigns), round))
         {
-          const name = closeNames[(index + round) % closeNames.length];
-          const [group, version] = closeDesigns[name];
-          await install(version);
-          const { microseconds } = (await client.query("CALL qa_micro_recovery_close ($1, $2, $3, 1, $4, NULL);", [groups[group][0], consumers[7], Number(size), operations])).rows[0];
+          await install();
+          const { microseconds } = (await client.query("CALL qa_micro_recovery_close ($1, $2, $3, 1, $4, NULL);", [groups[closeDesigns[name]][0], consumers[7], Number(size), operations])).rows[0];
           if (round >= 5) rounds[`recovery_close_${size}`][name].push(microseconds);
         }
       }
     }
-    await install('lineage');
     for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
-    for (const key of Object.keys(rounds).filter(name => name.startsWith('recovery_'))) recovery[key] = summaries(rounds[key]);
+    for (const key of Object.keys(rounds).filter(name => name.startsWith('recovery_close_'))) recovery[key] = summaries(rounds[key]);
   }
-  // The parts of the recovery modes on the hot path (RFC 0057, review R1), each alone: the six
-  // unconfirmed indexes with the extra predicate against the code before them, and the trigger
-  // of the rare events with the extra value in its WHEN list against the trigger before it. The
-  // queue lifecycle of the group indexes measures each part, so the rest of the code is the
-  // same in each design. The control is the lineage again. Each design runs the same DDL, and
-  // a pause lets the CPU quota recover before the timed round, as in the group indexes step.
-  const recoveryParts = {};
-  if (selected.has('recovery-parts'))
-  {
-    await client.query("SELECT\n  pg_catalog.set_config('qa.release', 'none', FALSE);");
-    const lineageIndexes = [];
-    const baseIndexes = [];
-    for (const file of recoveryIndexes)
-    {
-      const name = file.slice(5, -4).replaceAll('-', '_');
-      lineageIndexes.push([name, (await client.query("SELECT\n  pg_catalog.pg_get_indexdef($1::REGCLASS) AS definition;", [name])).rows[0].definition]);
-      baseIndexes.push([name, recoveryBaseFile(file)]);
-    }
-    const lineageTrigger = (await client.query("SELECT\n  pg_catalog.pg_get_triggerdef(t.oid) AS definition\nFROM\n  pg_catalog.pg_trigger AS t\nWHERE\n  t.tgname = 'on_time_work_event';")).rows[0].definition;
-    const baseTrigger = recoveryBaseFile('0145-on-time-work-event-trigger.sql');
-    const createIndexes = async indexes =>
-    {
-      for (const [name, create] of indexes)
-      {
-        await client.query(`DROP INDEX ${name};`);
-        await client.query(create);
-      }
-    };
-    const createTrigger = async create =>
-    {
-      await client.query("DROP TRIGGER on_time_work_event ON log;");
-      await client.query(create);
-    };
-    const parts = {
-      recovery_parts_indexes: { lineage: () => createIndexes(lineageIndexes), base: () => createIndexes(baseIndexes) },
-      recovery_parts_trigger: { lineage: () => createTrigger(lineageTrigger), base: () => createTrigger(baseTrigger) },
-    };
-    const designs = { lineage: 'lineage', base: 'base', control: 'lineage' };
-    for (const key of Object.keys(parts)) rounds[key] = Object.fromEntries(Object.keys(designs).map(name => [name, []]));
-    for (let round = 0; round < 5 + ROUNDS; round++)
-    {
-      for (const [key, install] of Object.entries(parts))
-      {
-        const names = Object.keys(designs);
-        for (let index = 0; index < names.length; index++)
-        {
-          const name = names[(index + round) % names.length];
-          await install[designs[name]]();
-          await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-          const { each } = (await client.query("SELECT\n  qa_micro_lifecycle ($1, $2, $3, $4) AS each;", [lifecycleGroup, consumers[0], 'event finalized', 600])).rows[0];
-          if (round >= 5) rounds[key][name].push(each);
-        }
-      }
-    }
-    await parts.recovery_parts_indexes.lineage();
-    await parts.recovery_parts_trigger.lineage();
-    for (const key of Object.keys(parts)) recoveryParts[key] = summaries(rounds[key]);
-    // The column consumer_recoveries is in each row of both designs, so it is not timed. Its
-    // size is a fact: the mean row of the lifecycle group with it and without its 4 bytes.
-    recoveryParts.recovery_parts_row_bytes = (await client.query("SELECT\n  pg_catalog.avg(pg_catalog.pg_column_size(q.*))::DOUBLE PRECISION AS with_column,\n  pg_catalog.avg(pg_catalog.pg_column_size(q.*) - pg_catalog.pg_column_size(q.consumer_recoveries))::DOUBLE PRECISION AS without_column\nFROM\n  consumer_queues AS q\nWHERE\n  q.consumer_group_name = $1;", [lifecycleGroup])).rows[0];
-  }
-  // Idempotent events (RFC 0057, question 4), with the limits of RFC 0057, "Benchmark plan",
-  // set before the run. Where the check runs, for an append that is not idempotent: the
-  // reference (45c8ffe), the lineage (the flag from the validator cache, the check in the
-  // validation trigger), a check in log_insert with a lookup of the contract, and a control.
-  // Then the cost of an idempotent append, a hit and a miss, against an append that is not
-  // idempotent. Then the probe alone, for each design of the lookup and root size, and the
-  // write that each design adds.
+  // Idempotent events (RFC 0057, question 4): the cost of an idempotent append, a hit, a miss
+  // on a new root and a miss on a root of 15 events, against an append that is not idempotent,
+  // and a control, that append again, in a balanced order.
   const idempotent = {};
   if (selected.has('idempotent'))
   {
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-idem-bench\",\"event\":\"plain\",\"schema\":{\"type\":\"object\"}}'::JSONB);");
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-idem-bench\",\"event\":\"once\",\"idempotent\":true,\"schema\":{\"type\":\"object\"}}'::JSONB);");
-    // 100,000 events in 10,000 roots of 10 events, the roots of the probes, and 400 roots of 15
-    // events for the misses on a root with history. The seed skips the triggers and writes the
-    // rows of the projection aggregates itself, as the lifecycle seed does.
+    // 100,000 events in 10,000 roots of 10 events, the roots of 1, 15 and 100 events with and
+    // without the event (the hit appends to the root of 15), and 2,100 roots of 15 events for the
+    // misses on a root with history. The seed of RFC 0057 stays, so the tables have the same
+    // size. The seed skips the triggers and writes the rows of the projection aggregates itself,
+    // as the lifecycle seed does.
     await client.query("BEGIN;");
     await client.query("SET LOCAL session_replication_role = REPLICA;");
     const seed = (roots, sql) => client.query(`WITH seeded AS
@@ -4369,124 +4190,25 @@ ${measure}$micro$;`);
       await seed([], `SELECT\n  'p-miss-${size}',\n  'plain',\n  n\nFROM\n  pg_catalog.generate_series(0, ${size - 1}) AS n`);
     }
     await client.query("COMMIT;");
-    await client.query("CREATE TABLE qa_idempotent_roots\n(\n  aggregate TEXT NOT NULL,\n  root TEXT NOT NULL,\n  event TEXT NOT NULL,\n  event_id UUID NOT NULL,\n  PRIMARY KEY (aggregate, root, event)\n);");
-    await client.query("INSERT INTO qa_idempotent_roots (aggregate, root, event, event_id)\nSELECT\n  aggregate,\n  root,\n  event,\n  event_id\nFROM\n  log\nWHERE\n  aggregate = 'qa-idem-bench'\n  AND event = 'once';");
     await client.query("VACUUM ANALYZE log;");
     await client.query("VACUUM ANALYZE aggregates;");
-    await client.query("VACUUM ANALYZE qa_idempotent_roots;");
     // The connection of this session is committed, so each round identifies it from the cache.
     await client.query("CALL connections_identify (NULL);");
-    const definition = async signature => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition,\n  COALESCE(p.proconfig, '{}') AS config\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = $1::REGPROCEDURE;", [signature])).rows[0];
-    const lineageTrigger = (await definition('contract_validate_trigger()')).definition;
-    const lineageInsert = (await definition('log_insert(TEXT,TEXT,TEXT,TEXT,JSONB,UUID,UUID)')).definition;
-    const entry = await definition('log_insert_with_retry(TEXT,TEXT,TEXT,TEXT,JSONB)');
-    const entryConfig = entry.config.map(setting => `ALTER ROUTINE log_insert_with_retry(TEXT,TEXT,TEXT,TEXT,JSONB) SET ${setting.replace('=', ' = ')};`);
-    const baseProcedures = idempotentBaseFile('sql/5-procedure.sql');
-    const baseValidate = baseProcedures.slice(baseProcedures.indexOf('CREATE PROCEDURE contract_validate ('), baseProcedures.indexOf('$$;', baseProcedures.indexOf('CREATE PROCEDURE contract_validate (')) + 3).replace('CREATE PROCEDURE contract_validate (', 'CREATE OR REPLACE PROCEDURE qa_old_contract_validate (');
-    await client.query(baseValidate);
-    const baseTrigger = "CREATE OR REPLACE FUNCTION contract_validate_trigger ()\n  RETURNS TRIGGER\n  LANGUAGE plpgsql\n  AS $trigger$\nBEGIN\n  CALL qa_old_contract_validate (NEW.aggregate, NEW.event, NEW.version, NEW.event_body);\n  RETURN NEW;\nEND;\n$trigger$;";
-    const insertAnchor = '  INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id)';
-    if (lineageInsert.split(insertAnchor).length !== 2) throw new Error('log_insert changed: update the idempotent step');
-    const checkedInsert = lineageInsert.replace(insertAnchor, `  IF EXISTS
-  (
-    SELECT
-    FROM
-      contract AS c
-    WHERE
-      c.aggregate = log_insert.aggregate
-      AND c.event = log_insert.event
-      AND c.version = log_insert.version
-      AND c.idempotent
-  ) THEN
-    IF aggregate_root_event_id (log_insert.aggregate, log_insert.root, log_insert.event) IS NOT NULL THEN
-      RETURN;
-    END IF;
-  END IF;
-${insertAnchor}`);
-    const designs = {
-      lineage: [lineageTrigger, lineageInsert, entry.definition, ...entryConfig],
-      base: [baseTrigger, lineageInsert, orReplace(idempotentBaseFile('lineage/0008-log-insert-with-retry.sql')), ...entryConfig],
-      check_in_insert: [baseTrigger, checkedInsert, entry.definition, ...entryConfig],
-    };
-    const install = async version =>
-    {
-      for (const statement of designs[version]) await client.query(statement);
-      await client.query("SELECT\n  pg_catalog.pg_sleep(0.2);");
-    };
     await client.query(idempotentAppendProcedure);
-    await client.query(idempotentProbeProcedure);
-    await client.query(idempotentTableInsertProcedure);
     await client.query("ALTER TABLE log SET (autovacuum_enabled = OFF);");
-    const placeDesigns = { base: 'base', lineage: 'lineage', check_in_insert: 'check_in_insert', control: 'base' };
-    const costDesigns = ['plain', 'hit', 'miss_new', 'miss_15'];
-    const probeDesigns = ['aggregates', 'index', 'table', 'control'];
-    const indexDesigns = { none: false, index: true, control: false };
-    rounds.idempotent_place_single = Object.fromEntries(Object.keys(placeDesigns).map(name => [name, []]));
-    rounds.idempotent_place_batch = Object.fromEntries(Object.keys(placeDesigns).map(name => [name, []]));
-    rounds.idempotent_cost = Object.fromEntries(costDesigns.map(name => [name, []]));
-    rounds.idempotent_index_write = Object.fromEntries(Object.keys(indexDesigns).map(name => [name, []]));
-    rounds.idempotent_table_insert = { insert: [] };
-    for (const size of [1, 15, 100]) for (const found of ['hit', 'miss']) rounds[`idempotent_probe_${size}_${found}`] = Object.fromEntries(probeDesigns.map(name => [name, []]));
+    const costDesigns = { plain: 'single', hit: 'hit', miss_new: 'miss_new', miss_15: 'miss_15', control: 'single' };
+    rounds.idempotent_cost = Object.fromEntries(Object.keys(costDesigns).map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
-      const names = Object.keys(placeDesigns);
-      for (let index = 0; index < names.length; index++)
+      for (const name of balanced(Object.keys(costDesigns), round))
       {
-        const name = names[(index + round) % names.length];
-        await install(placeDesigns[name]);
-        const single = (await client.query("CALL qa_micro_idempotent_append ('single', 50, 2000, NULL);")).rows[0].microseconds;
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-        const batch = (await client.query("CALL qa_micro_idempotent_append ('batch', 2, 20, NULL);")).rows[0].microseconds;
-        if (round >= 5)
-        {
-          rounds.idempotent_place_single[name].push(single);
-          rounds.idempotent_place_batch[name].push(batch);
-        }
-      }
-      await install('lineage');
-      for (let index = 0; index < costDesigns.length; index++)
-      {
-        const name = costDesigns[(index + round) % costDesigns.length];
-        await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-        const { microseconds } = (await client.query("CALL qa_micro_idempotent_append ($1, 50, 2000, NULL);", [name === 'plain' ? 'single' : name])).rows[0];
+        const { microseconds } = (await client.query("CALL qa_micro_idempotent_append ($1, 50, 2000, NULL);", [costDesigns[name]])).rows[0];
         if (round >= 5) rounds.idempotent_cost[name].push(microseconds);
       }
-      // The index design needs its index for the probe. It is built for the probes and the
-      // writes of the round, and dropped after them, so the other parts do not pay for it.
-      const indexNames = Object.keys(indexDesigns);
-      for (let index = 0; index < indexNames.length; index++)
-      {
-        const name = indexNames[(index + round) % indexNames.length];
-        await client.query("DROP INDEX IF EXISTS qa_log_root_event;");
-        if (indexDesigns[name]) await client.query("CREATE INDEX qa_log_root_event ON log (aggregate, root, event, event_id);");
-        await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-        const { microseconds } = (await client.query("CALL qa_micro_idempotent_append ('single', 50, 2000, NULL);")).rows[0];
-        if (round >= 5) rounds.idempotent_index_write[name].push(microseconds);
-      }
-      await client.query("DROP INDEX IF EXISTS qa_log_root_event;");
-      await client.query("CREATE INDEX qa_log_root_event ON log (aggregate, root, event, event_id);");
-      await client.query("ANALYZE log;");
-      for (const size of [1, 15, 100])
-      {
-        for (const found of ['hit', 'miss'])
-        {
-          for (let index = 0; index < probeDesigns.length; index++)
-          {
-            const name = probeDesigns[(index + round) % probeDesigns.length];
-            await client.query("SELECT\n  pg_catalog.pg_sleep(0.1);");
-            const { microseconds } = (await client.query("CALL qa_micro_idempotent_probe ($1, $2, $3, NULL);", [name === 'control' ? 'aggregates' : name, `p-${found}-${size}`, size === 100 ? 4000 : 20000])).rows[0];
-            if (round >= 5) rounds[`idempotent_probe_${size}_${found}`][name].push(microseconds);
-          }
-        }
-      }
-      await client.query("DROP INDEX qa_log_root_event;");
-      const { microseconds } = (await client.query("CALL qa_micro_idempotent_table_insert (300, NULL);")).rows[0];
-      if (round >= 5) rounds.idempotent_table_insert.insert.push(microseconds);
     }
-    await install('lineage');
     await client.query("ALTER TABLE log RESET (autovacuum_enabled);");
-    for (const key of Object.keys(rounds).filter(name => name.startsWith('idempotent_') && name !== 'idempotent_table_insert')) idempotent[key] = summaries(rounds[key]);
-    idempotent.idempotent_table_insert = { insert_median_us: at(rounds.idempotent_table_insert.insert, 0.5) };
+    idempotent.idempotent_cost = summaries(rounds.idempotent_cost);
   }
   // The connection watcher (RFC 0057, question 7), with the limits of RFC 0057, "Benchmark
   // plan", set before the run. The job is paused, so only the timed runs read the tables. The
@@ -5942,7 +5664,7 @@ FROM
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...recoveryParts, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];

@@ -318,6 +318,29 @@ and a new connection with backoff after a loss, as a new consumer.
 
 ## Benchmark plan (SOP 0006, ADR A09)
 
+> [!NOTE]
+> **2026-12-15 (issue #8).** Commit `45c8ffe` is not in the new repository, so the
+> references of this plan cannot run. The steps now measure only the current code (SOP 0006,
+> "Scenarios"). The plan and the results below stay as records.
+>
+> - `recovery-notify`: the lineage against the lookup of the attempt numbers, with a control.
+>   The comparison with the reference is retired.
+> - `recovery`: the closure only, the dead letters against the recoveries, with a control.
+>   The cycle is retired: without the reference, it compares the lineage with itself.
+> - `recovery-parts`: retired. Each part compares only with the reference. The row size of
+>   `consumer_recoveries` is retired with it; "The parts alone" keeps its value.
+> - `idempotent`: the cost of an idempotent append, with a new control. The place of the
+>   check is retired, because it needs the reference. Run d (`idempotent-lookup`) replaced
+>   the probe and the index write; the table insert is retired with them.
+> - **Run of 2026-12-15:** `make bench-micro STEP=recovery,recovery-notify,idempotent` on the
+>   workstation, at 0.5 CPU, host load 2 to 8, report
+>   `.agents/benchmarks/micro/recovery-idempotent-2026-12-15a.json`. It ends with a report,
+>   with no environment problem, in 58 minutes. It proves the mechanics only. Controls:
+>   `recovery_notify` 1.01 and `recovery_close_100` 0.98 are valid; `recovery_close_1` 0.96,
+>   `recovery_close_10` 1.08 and `idempotent_cost` 0.979 are not. No decision depends on it.
+>   The report gives the commit `9441f13`, but the run used the code of the next commit, which
+>   was not yet committed.
+
 `make bench-micro STEP=recovery`, `STEP=recovery-notify` and `STEP=recovery-parts`. The
 reference is the code of commit `45c8ffe`, installed in place of the changed routines,
 trigger and indexes before each round of that design. The column `consumer_recoveries` is in

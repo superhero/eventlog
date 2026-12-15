@@ -124,13 +124,13 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
 
    - `make bench-micro` runs the designs in one session, alternating in short rounds after
      warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in
-     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 9
-     hours. Estimates for each step alone: `validation` about 1 minute, `closed-check` about
-     1, `group-indexes` about 10, `live-waiting` about 3, `pace-window` about 10, `batch`
-     about 20, `recovery-notify` about 1, `recovery` about 45, `recovery-parts` about 8,
-     `registration` about 10, `roots` about 45, `aggregates` about 15, `idempotent` with
-     `watcher` about 21, `idempotent-lookup` about 30, `watcher-idle` about 20,
-     `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
+     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take more than 14
+     hours, the sum of the estimates. Estimates for each step alone: `validation` about 1
+     minute, `closed-check` about 1, `group-indexes` about 10, `live-waiting` about 3,
+     `pace-window` about 10, `batch` about 20, `recovery-notify`, `recovery` and `idempotent`
+     together about 58 (2026-12-15, at 0.5 CPU), `registration` about 10, `roots` about 45,
+     `aggregates` about 15, `watcher` unknown, `idempotent-lookup` about 30, `watcher-idle`
+     about 20, `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
      about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
      15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
      `dead-letter-sort` about 180 (about 120 with `SIZES=10`), `event-id` about 53 and
@@ -183,7 +183,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      (`balanced` in `qa/microbench.js`). In a cycle, the control always runs after the same
      design, and its time includes the cleanup of that design (RFC 0057, run d). Only the
      `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`, `recovery`,
-     `recovery-parts`, `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
+     `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
      `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
      `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
      `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and
