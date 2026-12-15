@@ -543,6 +543,19 @@ These limits are provisional (SOP 0006). They do not change after a run.
   time of the night is used. Each run is recorded, also a run that is not valid.
 - **Stop.** The session stops at 06:30 CET on 2026-12-15, and restores all CPUs of sds-01.
 
+### Change before run c of step 2 (set 2026-12-15, before run c)
+
+Run b of step 2 stopped at 10 million events: the kernel stopped the server process (signal
+9) while it wrote the `numeric_int` log. The build of a log sorts and hashes 10 million rows,
+with `work_mem` of 256 MB and a hash multiplier of 2, in a container of 1 GiB. Run a of step 2
+ended with the same settings, so the margin is small. Run a has 2 controls outside the range,
+so "Runs" permits a third run.
+
+- **Build.** `work_mem` is 64 MB and `hash_mem_multiplier` is 1 while the tables are built.
+  Both return to the default before the reads. The reads do not change.
+- **Run c:** `node .agents/qa/swarm.js micro event-id-reads rfc0056-numeric-reads-c --cpuset
+  4-6 --cgroup-parent bench.slice --max-load 8`.
+
 ## Decision
 
 Open. Steps 1 and 2 are done. The developer has not decided yet. The text below is a

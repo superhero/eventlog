@@ -3607,7 +3607,10 @@ async function eventIdReads(client, size, measuredRounds)
   const built = performance.now();
   await client.query(`DROP TABLE IF EXISTS ${eventIdReadTables.join(', ')};`);
   await client.query("DROP FUNCTION IF EXISTS qa_eid_first_number, qa_eid_first_position_numint, qa_eid_first_position_numfrac;");
-  await client.query("SET work_mem = '256MB';");
+  // The build of 5 logs of 10 million events stays below the 1 GiB of the container: a sort and
+  // a hash of 256 MB with the hash multiplier of 2 can pass it (RFC 0056, run b of issue #4).
+  await client.query("SET work_mem = '64MB';");
+  await client.query("SET hash_mem_multiplier = 1;");
   await client.query("SET maintenance_work_mem = '256MB';");
   await rootsReadLog(client, 'qa_eid_read_log_uuid', size);
   await client.query("CREATE UNLOGGED TABLE qa_eid_read_numbers WITH\n(\n  autovacuum_enabled = OFF\n) AS\nSELECT\n  l.event_id,\n  pg_catalog.row_number() OVER (ORDER BY l.event_id) AS number\nFROM\n  qa_eid_read_log_uuid AS l;");
@@ -3724,6 +3727,7 @@ FROM
   await rootsAutovacuumOff(client, 'qa\\_eid\\_read\\_%');
   for (const table of eventIdReadTables.filter(table => !eventIdHelperTables.includes(table))) await client.query(`VACUUM (FREEZE, ANALYZE) ${table};`);
   await client.query("RESET work_mem;");
+  await client.query("RESET hash_mem_multiplier;");
   await client.query("RESET maintenance_work_mem;");
   await client.query(eventIdFirstNumber);
   for (const key of ['numint', 'numfrac']) await client.query(eventIdFirstPosition(key));
