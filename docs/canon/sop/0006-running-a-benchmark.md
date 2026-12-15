@@ -203,4 +203,6 @@ fails the validity checks is not evidence.
    drain completions and failed calls reported separately. Give the environment of each
    run: the host, the CPU list, the quota, and the `environment` block of the report
    (RFC 0061). Raw reports stay in
-   `.agents/benchmarks/` during development.
+   `.agents/benchmarks/` during development. Record the runtime and the observed use of each
+   resource in the backlog item or the RFC, so the next estimate has a measured basis (RFC
+   0064).

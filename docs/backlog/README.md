@@ -60,10 +60,19 @@ Now the read takes 2 s, and the list stops with a timeout.
 - **Source:** [RFC 0000](../../canon/rfc/0000-example.md)
 - **Next step:** Measure the read with 10,000 and 100,000 dead letters.
 - **Done when:** the read takes less than 200 ms with 100,000 dead letters.
-- **Estimate:** 4 hours.
-  - 1 hour: fill a test database with 10,000 and 100,000 dead letters.
-  - 2 hours: run the benchmark, 5 runs of each size.
-  - 1 hour: compare the query plans, and record the results.
+- **Estimate:**
+  - Process time: 20 minutes, and one run that is unknown.
+    - `make check`: about 10 minutes (RFC 0064), 2 runs.
+    - `make bench-micro STEP=dead-letter-sort SIZES=1`: unknown, 1 run.
+  - AI work: 60k to 120k tokens.
+
+| Resource | Configured limit | Expected peak | Observed use |
+| -------- | ---------------- | ------------- | ------------ |
+| CPU      | 0.5 CPU          | 0.5 CPU       | unknown      |
+| RAM      | 1 GiB            | 1 GiB         | unknown      |
+| Storage  | none             | 5 GiB         | unknown      |
+| Time     | none             | unknown       | unknown      |
+| I/O      | none             | unknown       | unknown      |
 ```
 
 > [!TIP]
@@ -73,7 +82,12 @@ Now the read takes 2 s, and the list stops with a timeout.
 - **First paragraph:** the story, `As a <role>, I want <goal>, so that <reason>.`
 - **Second paragraph:** what is wrong now.
 - **`Next step`, `Done when` and `Estimate`:** always necessary. `Done when` gives the
-  measure. `Estimate` gives the total time, and one line for each part of the work.
+  measure.
+- **`Estimate`** (RFC 0064) has two parts. **Process time:** the runtime of each command,
+  measured where possible, with its source. **AI work:** a token range. A value with no
+  record is "unknown". An item that plans benchmark runs adds the resource table, as in the
+  example, with the smallest allocation that is sufficient. An older item changes to this
+  form when someone works on it.
 - **`Source`, `Blocked by`, `Blocks` and `Approval`:** only when they apply. `Source`
   links to the files or resources that hold more about the item.
 - **`Blocked by` and `Blocks`:** a list of short titles, one on each line. `Blocked by` names
