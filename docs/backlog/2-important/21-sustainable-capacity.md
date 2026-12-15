@@ -7,6 +7,8 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
 
 - **Source:** [RFC 0065](../../canon/rfc/0065-sustainable-capacity.md),
   [issue #13](https://github.com/superhero/eventlog/issues/13)
+- **Blocks:**
+  - `cpu-and-ram-profiles`
 - **Next step:** Add the open-loop workload to `qa/capacity.js`, run a pilot, and propose a
   value for each steady-state criterion.
 - **Done when:** each criterion has a value that is committed before the first measured run,

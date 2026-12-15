@@ -7,6 +7,8 @@ about 12 % of one core. `make bench-latency` also permits swap. The capacity ref
 are from the earlier host.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
+- **Blocks:**
+  - `cpu-and-ram-profiles`
 - **Approval:** the developer answers question M8 of RFC 0061, the size of the database.
 - **Next step:** Use `qa/database-container.js` in `qa/capacity.js` and `qa/latency.js`.
 - **Done when:** a smoke of each target passes with no health check, no swap and the CPU
