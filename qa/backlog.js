@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 // The positions of the backlog (docs/backlog/README.md): exact decimals, with no float. A file
@@ -83,7 +83,9 @@ export function readBacklog(root = "docs/backlog")
   const directories = DIRECTORIES.map(directory =>
   {
     const items = [];
-    for (const name of readdirSync(join(root, directory)))
+    // Git keeps no empty directory, so a directory with no item is missing.
+    const names = existsSync(join(root, directory)) ? readdirSync(join(root, directory)) : [];
+    for (const name of names)
     {
       const item = parse(name);
       if (!item)

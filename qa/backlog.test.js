@@ -65,6 +65,7 @@ test('the check sorts by number and reports bad names', () =>
   const { directories, errors } = readBacklog(root);
   assert.deepEqual(errors, []);
   assert.deepEqual(directories[1].items.map(i => i.name), ['1-one.md', '2-two.md', '2-1-child.md', '2-1-1-grandchild.md', '2-2-second.md', '2.1-between.md', '10-ten.md']);
+  assert.deepEqual(readBacklog(join(root, 'missing')).errors, [], 'a missing directory has no items');
   ['3-1-orphan.md', '1.10-alias.md', '2.0-zero.md', '01-leading.md'].forEach(write);
   const names = readBacklog(root).errors.join('\n');
   assert.match(names, /3-1-orphan\.md: no parent/u);
