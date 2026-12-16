@@ -12,9 +12,11 @@ Now `make check-deep` did not run on main after the merge of RFC 0058 and RFC 00
 - **Next step:** Run `make check-portal` and `make chaos` on main.
 - **Done when:** `make check-deep` passes on main, with all 4 scenarios of
   `make check-make-deep`.
-- **Estimate:** 2 hours, without fixes.
-  - 1 hour: run `make check-deep`. One run takes about 40 minutes.
-  - 1 hour: read each failure, and record the result in RFC 0059.
+- **Estimate:**
+  - Process time: about 40 minutes for one run, without fixes. No report records it.
+    - `make check-deep`: about 40 minutes (no record), 1 run. It includes `make check`,
+      about 10 minutes (RFC 0064).
+  - AI work: 30k to 80k tokens: read each failure, and record the result in RFC 0059.
 
 `make check-deep` runs `check`, `check-portal`, `chaos` and `check-make-deep`. It needs a
 quiet machine.

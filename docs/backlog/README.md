@@ -84,10 +84,12 @@ Now the read takes 2 s, and the list stops with a timeout.
 - **`Next step`, `Done when` and `Estimate`:** always necessary. `Done when` gives the
   measure.
 - **`Estimate`** (RFC 0064) has two parts. **Process time:** the runtime of each command,
-  measured where possible, with its source. **AI work:** a token range. A value with no
-  record is "unknown". An item that plans benchmark runs adds the resource table, as in the
-  example, with the smallest allocation that is sufficient. An older item changes to this
-  form when someone works on it.
+  measured where possible, with its source. For runs at the same time, give the serial time
+  and the elapsed time apart. **AI work:** a token range. Record the real token use in the
+  RFC or the commit that finishes the item. A value with no record is "unknown". An item
+  that plans benchmark runs adds the resource table, as in the example, with the smallest
+  allocation that is sufficient. An older item changes to this form when someone works on
+  it.
 - **`Source`, `Blocked by`, `Blocks` and `Approval`:** only when they apply. `Source`
   links to the files or resources that hold more about the item.
 - **`Blocked by` and `Blocks`:** a list of short titles, one on each line. `Blocked by` names

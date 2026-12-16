@@ -37,6 +37,18 @@ The developer accepted the direction on issue #10.
 3. **Migration.** An item changes to the new form when someone works on it. Measured process
    times stay.
 
+## Additions (2026-12-16)
+
+A review of the work for issues #8 and #10 to #18 found two gaps.
+
+1. **Parallel runs.** Give the serial time (the sum of the runtimes) and the elapsed time
+   (the wall time from the first start to the last end) apart. Name the number of runs at
+   the same time. Runs at the same time share the CPUs, so a runtime from a parallel run is
+   not a reference for a run alone.
+2. **Real token use.** When an item is done, record the tokens that the work used, from the
+   usage record of the session, in the RFC or the commit that finishes the item. A value
+   with no record is "unknown".
+
 ## First observed references (2026-12-15)
 
 Clean `main` at `d48c637`, on the workstation (4 CPUs, Intel Core i5-4670, 30 GiB RAM), run
