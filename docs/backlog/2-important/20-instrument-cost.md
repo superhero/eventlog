@@ -15,7 +15,8 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 - One helper reads `cpu.stat` with `docker exec` at the edges of a measured span, and other
   steps read `cpu.stat` with `pg_read_file` in the measured database.
 
-- **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured"
+- **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
+  "What stays open"
 - **Next step:** Write the stages, the materiality limit and the cells in an RFC: first the
   `host` collector against `sql` and `exec` in one CPU-bound and one idle step, then
   `perf stat` for the frequency only if the counters are not sufficient.
@@ -26,6 +27,9 @@ Two parts of `qa/microbench.js` do not follow the method yet:
     and the OOM rule of the other steps, alone and in a full run.
   - Each read at the edge of a measured span uses that collector, or the RFC shows that its
     cost is below the limit.
+  - The record gives the frequency and the thermal counters in the measured span, not only
+    at its edges.
+  - The record gives the other work on the database cores as a computed difference.
 - **Estimate:**
   - Process time: unknown. A pilot of each cell gives the first value.
     - `make bench-micro STEP=job-interval`: about 14 minutes (SOP 0006), 3 runs.

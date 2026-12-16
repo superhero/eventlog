@@ -12,17 +12,22 @@ no effect, and then the setup stops.
   - [RFC 0024](../../canon/rfc/0024-consumers-online-after-a-restart.md)
   - [RFC 0028](../../canon/rfc/0028-clients-on-failed-hosts.md)
   - [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
+  - [RFC 0049](../../canon/rfc/0049-owner-without-cluster-rights.md), "Not done" and "RDS
+    documentation"
   - [RFC 0059](../../canon/rfc/0059-make-target-tests.md), "Crash by a client login"
 - **Next step:** Get an Amazon RDS instance with more CPU than the load uses.
 - **Done when:** RFC 0036 (OL8) records the lock waits of one shared group and of distinct
   groups on RDS, RFC 0024 records the grant of `pg_read_all_stats` on a live instance, and
   RFC 0028 records the keepalive values of a client session on RDS, and RFC 0059 records
-  that the setup on RDS revokes `USAGE` on plv8 from `PUBLIC`.
-- **Estimate:** 2 days and 1 hour.
+  that the setup on RDS revokes `USAGE` on plv8 from `PUBLIC`. RFC 0049 records that the
+  main user passes the check in `sql/1-activity.sql`, the value of
+  `SHOW cron.use_background_workers`, and the value of `createrole_self_grant`.
+- **Estimate:** 2 days and 1.5 hours.
   - 4 hours: set up the RDS instance and the setup of the log.
   - 6 hours: run the group lock workloads at 1, 2 and 4 writers.
   - 1.5 hours: check the grant of `pg_read_all_stats`.
   - 30 minutes: `SHOW` each keepalive value in a client session.
+  - 30 minutes: the checks of RFC 0049.
   - 1 hour: the setup with the `REVOKE` on plv8, and the writer `DO` block of RFC 0059.
-  - 4 hours: record the results in RFC 0019, RFC 0024, RFC 0028 and RFC 0036.
+  - 4 hours: record the results in RFC 0019, RFC 0024, RFC 0028, RFC 0036 and RFC 0049.
 - **Approval:** needed, because an RDS instance costs money.
