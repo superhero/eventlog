@@ -3,6 +3,8 @@ merge of RFC 0058 and RFC 0059 breaks no portal, chaos or make target test.
 
 Now `make check-deep` did not run on main after the merge of RFC 0058 and RFC 0059.
 `make check` and `make check-make-deep` (4 of 4 scenarios) pass on m3 (2026-12-11).
+`make check-make-deep` passed 4 of 4 on main on 2026-12-16. An earlier failure of its two
+`make up` scenarios in a worktree did not repeat on main.
 
 - **Source:**
   - [RFC 0058](../../canon/rfc/0058-central-configuration.md)

@@ -1,7 +1,7 @@
 # RFC 0061: Isolated benchmark host
 
-2026-12-12 · Developer and Claude Code · Outcome: open. Levels 0 and 2 are built for
-`make bench-micro`, and used for one session from 2026-12-12.
+2026-12-12 to 2026-12-16 · Developer and Claude Code · Outcome: accepted (2026-12-16). SOP 0019,
+ADR A09, a reservation for each session, and levels 0 and 2 for each benchmark target.
 
 ## Job
 
@@ -70,8 +70,9 @@ review. The tables of each RFC stay the record of its runs.
    autovacuum and the pg_cron jobs also use the quota.
 4. **Memory and disk.** A database container of a micro run was at its 1 GiB, had swapped,
    and waited for I/O for 17 % of its life. A log of 10 million events does not fit in
-   1 GiB, so those times are disk times of the host. The write step keeps a wide spread
-   without the quota.
+   1 GiB, so those times can include disk reads of the host. A memory limit event alone does
+   not prove disk reads (correction of 2026-12-16, issue #16). The write step keeps a wide
+   spread without the quota.
 5. **The order of the designs.** Solved by the balanced order (RFC 0057, run d).
 6. **Other work on the host.** The two Docker daemons of sds-01 use about 0.75 of a core
    each, also with no benchmark container (samples of 70 s in a run and 45 s between two
@@ -161,8 +162,9 @@ three cores, no CPU quota, 1 GiB, no swap, no health check after the start.
 5. Each acceptance run gets a row below, also a run that is not valid.
 
 **What a run of the night records.** The `environment` block of its report and the host
-snapshots of its receipt. A run whose database had a new memory limit event is marked: its
-times are disk times of this host.
+snapshots of its receipt. A run whose database had a new memory limit event is marked.
+(Correction of 2026-12-16, issue #16: the mark does not show that the times are disk times.
+See the outcome, point 6.)
 
 **Not in this session.** `make bench` and `make bench-latency` have no CPU list yet. No
 capacity or latency run uses reserved CPUs.
@@ -294,24 +296,27 @@ tick at 300 Hz), which fits work that runs each second. The cause is not proven.
 gate at 8 refused no run in this session, but it can refuse a start for about 3 minutes in
 each 25 minutes.
 
-**What stays open.**
+**What stays open.** The list of 2026-12-12, with its state on 2026-12-16:
 
-- `make bench` and `make bench-latency` on reserved CPUs: the CPU list for the two targets,
-  the runner on its own core, the size of the database (question M8), and a new capacity
-  reference of main.
-- A permanent reservation (question M12). The facts for the decision: all other work then
-  has 8 of 16 threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session
-  needs root two times.
-- The memory limit of 1 GiB. 25 of 28 runs reached it. Open: a rule for the mark, and the
-  size for the cells with 100,000 rows and more, where the refaults are 0.2 to 3.9 million
-  pages in a run.
-- Which change gave the gain (the ladder).
-- A start gate from the busy share of the reserved CPUs, in place of the load gate.
-- The frequency and the thermal counters in the measured span.
+- `make bench` and `make bench-latency` on reserved CPUs: the CPU list is done (M8), and the
+  `make bench` smoke passed on sds-01 ("Session of 2026-12-16"). Open: the `make bench-latency`
+  smoke, which stopped after one canceled write; the runner on its own core; and a new
+  capacity reference of main in report format 2.
+- A permanent reservation (M12): no, a reservation for each session. Open: the install of the
+  service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
+  threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
+  two times.
+- The memory limit of 1 GiB: the mark has a narrow meaning (M20). Open: the size for the
+  cells with 100,000 rows and more, where the refaults are 0.2 to 3.9 million pages in a run.
+- Which change gave the gain (the ladder): only when it changes a decision (M2).
+- A start gate from the busy share of the reserved CPUs: done, with a limit of 5 %.
+- The frequency and the thermal counters in the measured span: open.
 - A read of the `exec` events of Docker in a whole run, as the direct proof that no health
-  check runs. A read of 30 s during smoke 1 showed no `exec` start of the database
+  check runs: open. A read of 30 s during smoke 1 showed no `exec` start of the database
   container. The container record shows the health check `NONE` in each run.
-- The SOP of the procedure, the change of ADR A09, and the cause of the load of the Docker daemons.
+- The SOP of the procedure and the change of ADR A09: done (SOP 0019). The cause of the load
+  of the Docker daemons: open (M13).
+- The cost of each instrument (issue #17): open.
 
 ### Method changes
 
@@ -338,17 +343,17 @@ Three checks have a limit now. The other records get a limit only after the cali
 runs, and before the first measured run. A limit that fails with no other work on the host
 is not useful: on 3 CPUs a session waits for its own parallel workers.
 
-| Record                                                        | When                                     | Limit                                                                          |
-| ------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
-| CPU list of the database, asked and in effect                 | Start, end                               | The same, or the step fails.                                                   |
-| Swap limit of the database                                    | Start                                    | 0, or the step fails.                                                          |
-| Quota pause of the database                                   | Start, end (each repeat in `due-drain`)  | 0 when no quota is asked, or the run fails.                                    |
-| Other work on the database cores, both threads                | Start, end                               | Recorded, as the CPU counters of the host. The difference is not computed yet. |
-| CPU, I/O and memory pressure of the database                  | Start, end (each repeat in `due-drain`)  | Recorded.                                                                      |
-| CPU frequency of the database CPUs                            | Start, end (each repeat in `due-drain`)  | Recorded.                                                                      |
-| Governor, turbo, huge pages, kernel, host, load               | Start                                    | Recorded.                                                                      |
-| Memory limit events and refaults of the database              | Start, end                               | Recorded. A run with a new limit event is marked: its times are disk times.    |
-| Thermal throttle counters and package temperature of the host | Before and after the run, by the adapter | Recorded.                                                                      |
+| Record                                                        | When                                     | Limit                                                                                                                               |
+| ------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| CPU list of the database, asked and in effect                 | Start, end                               | The same, or the step fails.                                                                                                        |
+| Swap limit of the database                                    | Start                                    | 0, or the step fails.                                                                                                               |
+| Quota pause of the database                                   | Start, end (each repeat in `due-drain`)  | 0 when no quota is asked, or the run fails.                                                                                         |
+| Other work on the database cores, both threads                | Start, end                               | Recorded, as the CPU counters of the host. The difference is not computed yet.                                                      |
+| CPU, I/O and memory pressure of the database                  | Start, end (each repeat in `due-drain`)  | Recorded.                                                                                                                           |
+| CPU frequency of the database CPUs                            | Start, end (each repeat in `due-drain`)  | Recorded.                                                                                                                           |
+| Governor, turbo, huge pages, kernel, host, load               | Start                                    | Recorded.                                                                                                                           |
+| Memory limit events and refaults of the database              | Start, end                               | Recorded. A new limit event gives the mark `at_memory_limit`: not a proof of disk times (2026-12-16). A new OOM kill fails the run. |
+| Thermal throttle counters and package temperature of the host | Before and after the run, by the adapter | Recorded.                                                                                                                           |
 
 The throttle rule of RFC 0053 stays the only rule for each round.
 
@@ -392,6 +397,66 @@ them only to check that the gate can tell the two states apart.
 - **Effect:** a run on `4,12` with no reservation now fails the gate on sds-01. A pinned run
   needs a host whose CPUs are idle.
 - The raw samples are machine-local: `.agents/benchmarks/gate-pilot/`.
+
+### Smokes on reserved CPUs (issues #12, #16, #17, #18)
+
+Commit `375ed2b`, through the adapter, with the reservation of "Host commands" from 03:25 to
+03:53 (CET). The adapter now mounts the cgroup tree of the host read-only in the runner and
+sets `QA_CGROUP_ROOT`. The runner stays a swarm service in `system.slice` with a quota of 2
+CPUs: the database is reserved, the load generator is not. Each command had
+`CPUSET=4,12 CGROUP_PARENT=bench.slice` and the load gate at 8.
+
+| Target                             | Time (CET)     | Report                                                        | Result                                                   |
+| ---------------------------------- | -------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
+| `make bench-micro STEP=validation` | 03:39, 11 s    | `micro/p2-smoke-validation-reserved-2026-12-16.json`          | Passed.                                                  |
+| `make bench` (smoke profile)       | 03:40, 40 s    | `capacity/p2-smoke-bench-reserved-2026-12-16.json`            | Passed, status `complete`, report format 2.              |
+| `make bench-latency`               | 03:41 to 03:53 | `latency/p2-smoke-latency-reserved-2026-12-16.json` (partial) | Failed in the last engine condition: one write canceled. |
+
+The records of the three runs:
+
+| Check                           | Result                                                                                                                |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Collector                       | `host`, 0.2 to 0.5 ms for each read. The latency run has the start record only.                                       |
+| Isolation label                 | `reserved`, with no reason.                                                                                           |
+| Start gate                      | Passed at the first try, with the limit of 5 %. CPUs 4 and 12 were 0 % busy.                                          |
+| CPU list in effect              | `4,12`, with no quota, at the start and the end. The ancestor `bench.slice` has `4-7,12-15`.                          |
+| Swap, memory                    | Swap limit 0, `memory.max` 1 GiB. No limit event, no OOM kill.                                                        |
+| Health check                    | `none` in each container record.                                                                                      |
+| Environment problems            | None.                                                                                                                 |
+| Slices in the adapter snapshots | `system.slice`, `user.slice` and `init.scope` on `0-3,8-11`, `bench.slice` on `4-7,12-15`, before and after each run. |
+
+- **The latency failure.** All 7 whole-write comparisons were conclusive. In the last engine
+  condition (4 writers, held lock), one write of the uncached Ajv design passed the statement
+  timeout of 1000 ms (SQLSTATE 57014), and `checkMeasurement` stopped the run. All 4 writers
+  lost about 1 s together: 2,574 writes against about 4,120 in the other windows. So the
+  database or the host stopped for about 1 s. The cause is not known, and this session
+  cannot find it: the end record of a stopped run is not written. The run is recorded as
+  failed. The timeout and the limits do not change.
+- **Restore.** At 03:53, with no benchmark container. The read-back of `cpuset.cpus` gave
+  `0-15` for `system.slice`, `user.slice`, `init.scope` and `bench.slice`, and a new
+  container saw the CPUs 0-15.
+- A pinned test run before the reservation (`micro/phase2-adapter-pinned-2026-12-16.json`)
+  had the `host` collector and the label `pinned`, with the reasons that the three slices can
+  use the CPUs 4 and 12.
+
+### Method changes (2026-12-16)
+
+1. **The CPU interval of the capacity run** (issue #12, `f82ed3c`). Each sample has its own
+   time, so the interval ends at the last sample. `cpu_quota_utilization_percent` changes a
+   little against format 1. With a CPU list and no quota, the quota fields are null, and the
+   report gives `cpu_seconds_per_second` and `logical_cpu_share_percent`.
+2. **Capacity report format 2** (issues #12, #16, #17). The report has the `environment`
+   block, and `database_limits` gives the limits in effect. In `database_resources`, three
+   memory keys have new names: `memory_current_bytes` is `memory_current`,
+   `container_lifetime_peak_bytes` is `memory_peak`, and `memory_limit_bytes` is
+   `memory_max`. `user_usec`, `system_usec`, `nice_usec`, `nr_periods`, `nr_bursts` and
+   `burst_usec` are not in it. The memory events, the sizes, the refaults, the reclaim,
+   the I/O and the pressure are new. `make bench-compare` gives "inconclusive" for a
+   format 1 report (issue #14).
+3. **The memory mark** (issue #16, `0546b46`). `at_memory_limit` says only that the database
+   tried to go above `memory.max`. A new OOM kill fails a run.
+4. **The start gate** (issue #18, `375ed2b`). A run on a CPU list fails after three tries
+   above 5 %.
 
 ## Host commands
 
@@ -476,45 +541,48 @@ container and of the Docker daemons.
 
 A question with no answer in 30 minutes takes its recommendation (rule of 2026-12-11).
 
-| #   | Question                                                                                                     | Answer                                                                                                                                             |
-| --- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M1  | Reserve cores 4 to 7 of sds-01 for one session?                                                              | Yes, with `--runtime` only. Claude Code runs the `sudo` lines on sds-01, with the approval of the developer (2026-12-12).                          |
-| M2  | One acceptance set tonight, and the ladder of all levels later?                                              | Yes (2026-12-12).                                                                                                                                  |
-| M3  | Let `eidr-c`, `r55-run1` and `r55-run2` end with the method of before, and take `main-ref` out of the queue? | Yes. `main-ref` leaves the queue (2026-12-12).                                                                                                     |
-| M4  | Step comparisons with no CPU quota, on `CPUSET=4-6`?                                                         | Yes (2026-12-12).                                                                                                                                  |
-| M5  | Stop the health check after the start?                                                                       | Yes (2026-12-12).                                                                                                                                  |
-| M6  | Keep 1 GiB where the data is larger?                                                                         | Yes. A run at its memory limit is marked: its times are disk times (2026-12-12). The mark is too wide: 25 of 28 runs have it (see the outcome).    |
-| M7  | Turbo off for the night?                                                                                     | No. Turbo stays on. The thermal counters and the frequency are recorded (2026-12-12). The session had no thermal throttle event.                   |
-| M8  | The database size in capacity and latency runs: 0.5 CPU, one core (`4,12`), or two cores?                    | Later. Recommendation: `4,12`, no quota.                                                                                                           |
-| M9  | The adapter runs `make`, and RFCs give `make` commands?                                                      | Later. Recommendation: yes.                                                                                                                        |
-| M10 | Root for the adapter?                                                                                        | Later. Recommendation: no.                                                                                                                         |
-| M11 | Change ADR A09 to require an environment record?                                                             | Later. Recommendation: yes, after the limits are set.                                                                                              |
-| M12 | Make the reservation permanent?                                                                              | Later. Recommendation: decide after the ladder.                                                                                                    |
-| M13 | Find what the Docker daemons do with 1.5 cores?                                                              | Later. Recommendation: yes, apart from this work.                                                                                                  |
-| M14 | RFC 0057: a method 3 for `attempt-checkpoint` on reserved CPUs, with smoke 3 and then run c?                 | Yes (2026-12-12). The acceptance run of this step is smoke 3, with the gate numbers of method 2.                                                   |
-| M15 | RFC 0035: `due-drain` on `CPUSET=4-6` with no quota?                                                         | Yes (2026-12-12). The limit of 750 ms stays. "0.5 CPU" moves to "Not measured".                                                                    |
-| M16 | RFC 0056: a fourth run of `event-id-reads` with the new method?                                              | No answer in 30 minutes, so the recommendation applies: decide after run c, and no fourth run tonight.                                             |
-| M17 | RFC 0053: is run c necessary?                                                                                | Open. The planner of backlog 2/080 answers. If yes: `CPU=8` on the reserved CPUs, with the deviation recorded in RFC 0053.                         |
-| M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                         |
-| M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).      |
-| M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?           | Open. Recommendation: mark a run from its I/O stall and its refaults, set before the next run. Keep 1 GiB until the capacity size is decided (M8). |
+| #   | Question                                                                                                     | Answer                                                                                                                                                                                                                                                                                                |
+| --- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Reserve cores 4 to 7 of sds-01 for one session?                                                              | Yes, with `--runtime` only. Claude Code runs the `sudo` lines on sds-01, with the approval of the developer (2026-12-12).                                                                                                                                                                             |
+| M2  | One acceptance set tonight, and the ladder of all levels later?                                              | Yes (2026-12-12). Changed on 2026-12-16 (issue #18): a comparison of the levels runs only when its result changes a decision or the trust in a validity rule (SOP 0019).                                                                                                                              |
+| M3  | Let `eidr-c`, `r55-run1` and `r55-run2` end with the method of before, and take `main-ref` out of the queue? | Yes. `main-ref` leaves the queue (2026-12-12).                                                                                                                                                                                                                                                        |
+| M4  | Step comparisons with no CPU quota, on `CPUSET=4-6`?                                                         | Yes (2026-12-12).                                                                                                                                                                                                                                                                                     |
+| M5  | Stop the health check after the start?                                                                       | Yes (2026-12-12).                                                                                                                                                                                                                                                                                     |
+| M6  | Keep 1 GiB where the data is larger?                                                                         | Yes (2026-12-12). Changed on 2026-12-16 (issue #16): 1 GiB stays the default, and `MEMORY` sets another size. The mark `at_memory_limit` says only that the database tried to go above `memory.max`. It does not say that the times are disk times.                                                   |
+| M7  | Turbo off for the night?                                                                                     | No. Turbo stays on. The thermal counters and the frequency are recorded (2026-12-12). The session had no thermal throttle event.                                                                                                                                                                      |
+| M8  | The database size in capacity and latency runs: 0.5 CPU, one core (`4,12`), or two cores?                    | `4,12`, no quota (2026-12-16, issue #12). 1 GiB is a constrained profile only. Without `CPUSET`, the default stays 0.5 CPU and 1 GiB.                                                                                                                                                                 |
+| M9  | The adapter runs `make`, and RFCs give `make` commands?                                                      | Later. Recommendation: yes.                                                                                                                                                                                                                                                                           |
+| M10 | Root for the adapter?                                                                                        | No (2026-12-16, issue #15). Only one sudoers rule for the entry point of `qa/host/`. Not installed: the install needs the approval of the developer.                                                                                                                                                  |
+| M11 | Change ADR A09 to require an environment record?                                                             | Yes (2026-12-16, issue #18). ADR A09 names the environment record, and SOP 0019 gives the evidence and the rules.                                                                                                                                                                                     |
+| M12 | Make the reservation permanent?                                                                              | No. A reservation for each session (2026-12-16, issue #15), by the service of `qa/host/` with a lease. Until its install, the `sudo` lines of "Host commands".                                                                                                                                        |
+| M13 | Find what the Docker daemons do with 1.5 cores?                                                              | Later. Recommendation: yes, apart from this work.                                                                                                                                                                                                                                                     |
+| M14 | RFC 0057: a method 3 for `attempt-checkpoint` on reserved CPUs, with smoke 3 and then run c?                 | Yes (2026-12-12). The acceptance run of this step is smoke 3, with the gate numbers of method 2.                                                                                                                                                                                                      |
+| M15 | RFC 0035: `due-drain` on `CPUSET=4-6` with no quota?                                                         | Yes (2026-12-12). The limit of 750 ms stays. "0.5 CPU" moves to "Not measured".                                                                                                                                                                                                                       |
+| M16 | RFC 0056: a fourth run of `event-id-reads` with the new method?                                              | No answer in 30 minutes, so the recommendation applies: decide after run c, and no fourth run tonight.                                                                                                                                                                                                |
+| M17 | RFC 0053: is run c necessary?                                                                                | Open. The planner of backlog 2/080 answers. If yes: `CPU=8` on the reserved CPUs, with the deviation recorded in RFC 0053.                                                                                                                                                                            |
+| M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                                                                                                                                                                            |
+| M19 | What is change 10 of `due-drain`?                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).                                                                                                                                                         |
+| M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?           | Partly (2026-12-16, issue #16). The mark says only "at the memory limit". The report gives the facts (limit events, refaults, reclaim, I/O, stall) apart from an interpretation. A new OOM kill fails a run. The memory size of the large cells and of the reference stays open (memory calibration). |
 
 ## GitHub issues in review (2026-12-15)
 
 The developer opened these issues for this RFC. Each has the label `review` and a review
 comment: the source claims are verified, and the decision stays with the developer (SOP 0018).
 
-| Issue                                                  | Topic                                     | Question | Decision for the developer                                                |
-| ------------------------------------------------------ | ----------------------------------------- | -------- | ------------------------------------------------------------------------- |
-| [#8](https://github.com/superhero/eventlog/issues/8)   | Isolated scenarios, no old commits        | —        | Accept the convention for SOP 0006, and the new scope of backlog item 15. |
-| [#11](https://github.com/superhero/eventlog/issues/11) | Capacity across CPU and RAM profiles      | —        | The values of the pilot matrix.                                           |
-| [#12](https://github.com/superhero/eventlog/issues/12) | Reserved CPUs for capacity and latency    | M8       | The reference profile.                                                    |
-| [#13](https://github.com/superhero/eventlog/issues/13) | Sustainable capacity                      | —        | The steady-state criteria, before a run.                                  |
-| [#14](https://github.com/superhero/eventlog/issues/14) | Compatible reports in a comparison        | —        | The fields of the compatibility contract.                                 |
-| [#15](https://github.com/superhero/eventlog/issues/15) | A service for the reservation             | M10, M12 | A reservation for each session, and the install on sds-01.                |
-| [#16](https://github.com/superhero/eventlog/issues/16) | Memory size and resource estimates        | M6, M20  | The rule for the memory mark.                                             |
-| [#17](https://github.com/superhero/eventlog/issues/17) | The cost of the instruments               | —        | The evidence that each run must have.                                     |
-| [#18](https://github.com/superhero/eventlog/issues/18) | The start gate and the validity procedure | M2, M11  | SOP 0006 or a new SOP, and a smaller ladder.                              |
+| Issue                                                  | Topic                                     | Question | Decision for the developer                                 | Outcome (2026-12-16)                                                                                                                                                             |
+| ------------------------------------------------------ | ----------------------------------------- | -------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#8](https://github.com/superhero/eventlog/issues/8)   | Isolated scenarios, no old commits        | —        | Accept the convention for SOP 0006.                        | Accepted. SOP 0006 "Scenarios" (`9441f13`); the micro steps without the old commit (`454b970`). A new item tracks the ratio of an idempotent hit.                                |
+| [#10](https://github.com/superhero/eventlog/issues/10) | Estimates of process time and AI work     | —        | The form of an estimate.                                   | Accepted. RFC 0064 and the `Estimate` rule of the backlog (`005bd96`).                                                                                                           |
+| [#11](https://github.com/superhero/eventlog/issues/11) | Capacity across CPU and RAM profiles      | —        | The values of the pilot matrix.                            | Accepted as a backlog item, with the pilot values 1, 2 and 4 cores and 1 and 4 GiB (`1e34ffe`).                                                                                  |
+| [#12](https://github.com/superhero/eventlog/issues/12) | Reserved CPUs for capacity and latency    | M8       | The reference profile.                                     | M8 is `4,12` with no quota. `make bench` and `make bench-latency` take a CPU list (`f82ed3c`). On sds-01 the micro and capacity smokes passed; the latency smoke failed (below). |
+| [#13](https://github.com/superhero/eventlog/issues/13) | Sustainable capacity                      | —        | The steady-state criteria, before a run.                   | Accepted as a definition, RFC 0065 (`3fffc4a`). No criterion has a value yet.                                                                                                    |
+| [#14](https://github.com/superhero/eventlog/issues/14) | Compatible reports in a comparison        | —        | The fields of the compatibility contract.                  | Accepted. `make bench-compare` compares only reports with the same conditions (`00f6706`).                                                                                       |
+| [#15](https://github.com/superhero/eventlog/issues/15) | A service for the reservation             | M10, M12 | A reservation for each session, and the install on sds-01. | The service and its stub test (`a76c0fc`), the SOP 0019 section (`cb466f9`), and ShellCheck in `make lint` (`d693de1`). Not installed: a backlog item.                           |
+| [#16](https://github.com/superhero/eventlog/issues/16) | Memory size and resource estimates        | M6, M20  | The rule for the memory mark.                              | The memory facts, the narrow mark and the OOM kill rule (`0546b46`). The memory size stays open: a backlog item.                                                                 |
+| [#17](https://github.com/superhero/eventlog/issues/17) | The cost of the instruments               | —        | The evidence that each run must have.                      | The `host` collector (`9583219`), shown in the sds-01 smokes. The cost comparison is a backlog item.                                                                             |
+| [#18](https://github.com/superhero/eventlog/issues/18) | The start gate and the validity procedure | M2, M11  | SOP 0006 or a new SOP, and a smaller ladder.               | SOP 0019, the gate and ADR A09 (`cb3afce`); the rule (`ac23349`) and the limit of 5 % from the pilot (`375ed2b`).                                                                |
+
+`d48c637` added this table for all issues.
 
 ## Not measured
 
@@ -534,8 +602,14 @@ comment: the source claims are verified, and the decision stays with the develop
 
 ## Decision
 
-Open. The session of 2026-12-12 is complete: the target state is accepted for
-`make bench-micro` on sds-01, the host is restored, and the outcome is above. The developer
-decides if the next micro runs get a reservation for each session, or a permanent one
-(M12). The ladder, the capacity and latency targets, the rule for the memory mark, the SOP
-of the procedure and the ADR A09 change come after that.
+Accepted on 2026-12-16, with the decisions of issues #8 and #10 to #18 (the table above):
+
+- The benchmarks on sds-01 run on reserved CPUs, with a reservation for each session (M12),
+  and no root for the adapter (M10). SOP 0019 gives the procedure, the evidence and the rules;
+  ADR A09 names the environment record (M11).
+- Capacity and latency use `4,12` with no quota (M8). A run starts only after the start gate,
+  with a limit of 5 % from the pilot.
+- The memory mark says only "at the memory limit" (M6, M20). A new OOM kill fails a run.
+- A comparison of the isolation levels runs only when it changes a decision (M2).
+
+The open work is in "What stays open" and in the backlog.

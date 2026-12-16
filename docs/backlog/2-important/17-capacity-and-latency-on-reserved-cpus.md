@@ -2,8 +2,11 @@ As the developer of this project, I want `make bench` and `make bench-latency` t
 reserved CPUs, so that a capacity or latency result has a known environment.
 
 Now the two targets have `CPUSET`, `CGROUP_PARENT`, `CPU` and `MEMORY`, use the common
-database container, and record the environment (issue #12). No smoke ran on sds-01. The
-capacity references are from the earlier host, in report format 1.
+database container, and record the environment (issue #12). On sds-01 on 2026-12-16, with
+the reservation, the `make bench` smoke passed. The `make bench-latency` smoke stopped in its
+last engine condition: one write passed the statement timeout of 1000 ms, because all writers
+stopped for about 1 s (RFC 0061, "Session of 2026-12-16"). The capacity references are from
+the earlier host, in report format 1.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
 - **Blocked by:**
@@ -11,15 +14,16 @@ capacity references are from the earlier host, in report format 1.
 - **Blocks:**
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota (issue #12).
-- **Next step:** On sds-01, run `make bench CPUSET=4,12 CGROUP_PARENT=bench.slice` and
-  `make bench-latency` with the same variables, with a reservation.
+- **Next step:** Find the cause of the stop of about 1 s in the latency smoke, then run
+  `make bench-latency CPUSET=4,12 CGROUP_PARENT=bench.slice` on sds-01 again, with a
+  reservation.
 - **Done when:** a smoke of each target on sds-01 passes with no health check, no swap and the
   CPU list in effect, and a new capacity reference of main in report format 2 exists.
 - **Estimate:**
-  - Process time: about 14 minutes for the two smokes, and the reference run, which is
+  - Process time: about 12 minutes for the latency smoke, and the reference run, which is
     unknown on sds-01.
-    - `make bench` smoke on sds-01: 0.8 to 0.9 minutes (receipts), 1 run.
-    - `make bench-latency` on sds-01: unknown, about 12 minutes on the workstation (SOP 0006),
+    - `make bench` smoke on sds-01: 40 s on reserved CPUs (2026-12-16), done.
+    - `make bench-latency` on sds-01: 12 minutes to the stop on reserved CPUs (2026-12-16),
       1 run.
     - `make bench PROFILE=capacity`: 56.7 minutes on the earlier host; unknown on sds-01, at
       most 120 minutes (`max-seconds`).
