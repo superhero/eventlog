@@ -20,20 +20,21 @@ adapter, a loss of the SSH connection, a reboot, or what systemd does with an em
     its value before, also an unset value. The record shows `systemctl show`, the
     `cpuset.cpus.effective` files and `/etc/systemd/system.control/` before and after.
   - A SIGKILL of the caller during a session, and a closed SSH connection, end with a
-    restore by the timer within the lease and 30 s.
+    restore by the timer within the lease and 35 s (30 s and an accuracy of 5 s).
   - A reboot during a session gives no reservation and no marker after the boot.
   - The adapter acquires, renews and releases a session around its runs.
+  - At the expiry of a lease, the containers of the session stop. This needs a session label
+    on each benchmark container.
+  - The SMT check also checks the slices that are not configured units.
 - **Estimate:**
   - Process time: unknown. No command of this item ran.
     - The install and `visudo -cf`: unknown, 1 run.
-    - Each host test: one lease of 60 s and 30 s of the timer, 4 tests.
+    - Each host test: one lease of 60 s and 35 s of the timer, 4 tests.
     - The reboot of sds-01: unknown, 1 run.
-  - AI work: 100k to 200k tokens.
+  - AI work: 150k to 300k tokens, with the container stop and the check of the slices.
 
 Notes:
 
 - The adapter (`.agents/qa/swarm.js`) does not call the entry point yet.
-- An expired lease restores the CPUs but does not stop the containers of the session.
-  That needs a session label on each benchmark container.
-- The SMT check uses only `thread_siblings_list`. It does not check other slices than the
-  configured units.
+- Now an expired lease restores the CPUs but does not stop the containers of the session.
+- Now the SMT check uses only `thread_siblings_list`, and checks only the configured units.

@@ -98,7 +98,8 @@ Do these steps as root, with no benchmark container on the host
 ## Recovery
 
 - **The adapter stopped, or SSH closed:** do nothing. The timer restores the units within
-  the lease and 30 seconds. `journalctl -t eventlog-reservation` shows the restore.
+  the lease and 35 seconds (30 s and an accuracy of 5 s). `journalctl -t eventlog-reservation`
+  shows the restore.
 - **Exit code 3, or `status` shows `blocked`:** read the reason in `status`. Correct the
   cause, then run `sudo eventlog-reservation recover`. It tries each saved value again.
 - **An administrator changed a unit during the session:** the restore keeps the change and
