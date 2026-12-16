@@ -317,11 +317,12 @@ export function counterReader({ id, cgroupParent = null, client = null, containe
 
 
 // The change of one counter of the database from the start to the end, or null when one of the
-// two values is not known.
+// two values is not known, or when the counter went down: a restart of the container makes a
+// new cgroup, so the change is then not known.
 const change = (start, end, key) =>
 {
   const before = start?.database?.[key], after = end?.database?.[key];
-  return typeof before === 'number' && typeof after === 'number' ? after - before : null;
+  return typeof before === 'number' && typeof after === 'number' && after >= before ? after - before : null;
 };
 
 // The counters that a run on a CPU list must have, from each collector (SOP 0019). Without
@@ -452,7 +453,16 @@ export async function startGate({ cpus, limit = GATE_LIMIT, spanMs = 1000, tries
   return { ...record, passed: false, reason: `the start gate failed ${tries} times: ${record.tries.at(-1).reasons.join('; ')}` };
 }
 
+// The number of cores of a CPU list, from the topology of the host, or null when a core is not
+// known. Two SMT threads of one core count once: they do less work than two cores.
+export function coreCount(list, cpuRoot = '/sys/devices/system/cpu')
+{
+  const cores = (expand(list) ?? []).map(cpu => ['physical_package_id', 'core_id'].map(file => read(join(cpuRoot, `cpu${cpu}`, 'topology', file))));
+  return !cores.length || cores.some(ids => ids.includes(null)) ? null : new Set(cores.map(ids => ids.join(':'))).size;
+}
+
 // A CPU list and the SMT siblings of its CPUs, from the topology of the host.
+
 export function withSiblings(list, cpuRoot = '/sys/devices/system/cpu')
 {
   const cpus = new Set(expand(list) ?? []);

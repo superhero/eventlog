@@ -308,7 +308,58 @@ export function paceDelivery(times, [events, seconds], from, to)
     expected_in_window: expected, delivered_fraction: expected > 0 ? assigned / expected : null };
 }
 
+// The conditions that two capacity reports must share to compare their cells (issue #14): the
+// limits in effect, the CPUs, the versions, the settings, the protocol of a window, the seed,
+// the collector and the isolation label. Not the profile, the repetitions, the writers, ONLY,
+// the deadline, the source, the loads or the counters: a quick run and a rerun differ from the
+// full reference on purpose.
+export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe', 'explain',
+  'random_page_cost', 'seed_version', 'collector', 'isolation'];
+
+// The conditions of a report, or null for a report of format 1, which does not record them. A
+// field that the report does not record is undefined. Null is a known value, such as no quota.
+export function reportConditions(report)
+{
+  if (!(report?.format_version >= 2)) return null;
+  const { database_limits: limits = {}, environment = {}, config = {} } = report;
+  return { cpu_quota: limits.cpu, memory_bytes: limits.memory_bytes, swap_bytes: limits.swap_bytes, pids: limits.pids,
+    logical_cpus: environment.allocation?.logical_cpus, cores: environment.allocation?.cores, cpu_model: environment.cpu_model, postgres: environment.postgres, plv8: environment.plv8,
+    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe, explain: config.explain, random_page_cost: config.randomPageCost,
+    seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation };
+}
+
+// Whether the reports have the conditions of the reference. A condition that differs, or that
+// a report does not record, is a reason, so the comparison is inconclusive. The fields of vary
+// can differ on purpose, for a comparison of profiles; they are listed apart.
+export function reportCompatibility(reference, reports, vary = [])
+{
+  const unknown = vary.filter(field => !conditionFields.includes(field));
+  if (unknown.length) throw new Error(`VARY names fields that are not conditions: ${unknown.join(', ')}. The conditions are ${conditionFields.join(', ')}`);
+  const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
+  const names = sides.map((side, index) => index ? `report ${index}` : 'the reference');
+  const conditions = sides.map(reportConditions);
+  const reasons = [], varied = [];
+  conditions.forEach((side, index) =>
+  {
+    if (side === null) reasons.push(`${names[index]} records no conditions (report format ${sides[index]?.format_version ?? 1})`);
+  });
+  if (conditions.every(Boolean))
+  {
+    for (const field of conditionFields)
+    {
+      for (let index = 1; index < sides.length; index++)
+      {
+        const before = conditions[0][field], after = conditions[index][field];
+        if (before === undefined || after === undefined) reasons.push(`${field} is not known in ${before === undefined ? names[0] : names[index]}`);
+        else if (JSON.stringify(before) !== JSON.stringify(after)) (vary.includes(field) ? varied : reasons).push(`${field}: ${JSON.stringify(before)} in the reference, ${JSON.stringify(after)} in ${names[index]}`);
+      }
+    }
+  }
+  return { compatible: !reasons.length, reasons: [...new Set(reasons)], varied };
+}
+
 // Compares one or more reports with a reference report, cell by cell: the same workload,
+
 // variant and writer count. Each side's repetitions are reduced to their median, so a full
 // run serves as the reference for a quick run (SOP 0006). A cell is flagged when a report
 // commits fewer events each second, or spends more database CPU for each event, than the

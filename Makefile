@@ -169,7 +169,8 @@ bench: qa-build
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
 	$(if $(REPORT),,$(error REPORT=<report file>[,<rerun file>] is required))
-	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all)
+	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all) \
+		$(if $(MODE),--mode $(MODE)) $(if $(VARY),--vary $(VARY))
 
 bench-micro: qa-build
 	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY))
@@ -481,6 +482,7 @@ PERFORMANCE
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
+                     [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
       same workload, variant and writer count, each side's repetitions reduced
       to their median. Flags a cell whose rate fell, or whose database CPU per
@@ -493,6 +495,13 @@ PERFORMANCE
       rerun as the second REPORT, a margin flag stands only when both runs
       show it; errors and failed recoveries stand from either. Exits 1 when a
       cell is flagged or a report is not complete.
+      The reports must have the same conditions: the limits, the CPUs, the
+      versions, the settings and the protocol of the run. Otherwise the
+      comparison is inconclusive, with the reasons, and exits 1. A report of
+      format 1 records no conditions. MODE=profile compares two profiles:
+      only the conditions that VARY names can differ, each cell is printed,
+      and no cell is flagged.
+
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.

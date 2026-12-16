@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -174,7 +174,33 @@ test('read the scan, buffers, removed rows and duration of an auto_explain notic
 });
 
 
+test('two reports compare only with the same conditions, or with the variation named', () =>
+{
+  const report = (changes = {}) => ({ format_version: 2, status: 'complete', profile: 'capacity', measurements: [],
+    config: { seconds: 5, jobs: false, probe: null, explain: false, randomPageCost: null, repetitions: 3, writers: [1, 2, 4], only: null },
+    database_limits: { cpu: null, memory_bytes: 1024 ** 3, swap_bytes: 0, pids: 4096, cpuset: '4,12' }, cache: { seed_version: 'abc12345' },
+    environment: { cpu_model: 'cpu', postgres: '18.1', plv8: '3.2.4', settings: [{ name: 'shared_buffers', setting: '16384', unit: '8kB' }],
+      allocation: { logical_cpus: 2, cores: 1 }, start: { database: { collector: 'host' } }, isolation: 'reserved' }, ...changes });
+  const reference = report();
+  // Compatible: a quick run, an ONLY rerun and other writers differ from the reference on purpose.
+  const quick = report({ profile: 'quick', config: { ...reference.config, repetitions: 1, writers: [1, 4], only: ['append-distinct'] } });
+  assert.deepEqual(reportCompatibility(reference, [quick]), { compatible: true, reasons: [], varied: [] });
+  assert.equal(reportCompatibility(reference, reference).compatible, true);
+  // Not compatible: another memory limit, or another isolation.
+  const larger = report({ database_limits: { ...reference.database_limits, memory_bytes: 4 * 1024 ** 3 } });
+  assert.deepEqual(reportCompatibility(reference, [larger]), { compatible: false, reasons: ['memory_bytes: 1073741824 in the reference, 4294967296 in report 1'], varied: [] });
+  assert.deepEqual(reportCompatibility(reference, [quick, report({ environment: { ...reference.environment, isolation: 'pinned' } })]).reasons, ['isolation: "reserved" in the reference, "pinned" in report 2']);
+  // Missing metadata: a report of format 1, and a field that a report does not record.
+  assert.deepEqual(reportCompatibility({ format_version: 1, measurements: [] }, [reference]).reasons, ['the reference records no conditions (report format 1)']);
+  assert.deepEqual(reportCompatibility(reference, [report({ environment: { ...reference.environment, start: undefined } })]).reasons, ['collector is not known in report 1']);
+  // Intended variation: a comparison of profiles names the fields that differ.
+  assert.deepEqual(reportCompatibility(reference, [larger], ['memory_bytes']), { compatible: true, reasons: [], varied: ['memory_bytes: 1073741824 in the reference, 4294967296 in report 1'] });
+  assert.equal(reportCompatibility(reference, [larger], ['cores']).compatible, false);
+  assert.throws(() => reportCompatibility(reference, [larger], ['memory']), /VARY names fields that are not conditions: memory/u);
+});
+
 test('compare reports with a reference cell by cell, and flag the cells above the margin', () =>
+
 {
   const load = (name, writers, rate, cpu, extra = {}) => ({ workload: { name, failing: false }, variant: 'check', writers, repetition: 1, committed_events_per_second: rate, database_cpu_usec_per_event: cpu,
     latency: { p95_ms: 2 }, sql_errors: 0, consumer_errors: 0, ...extra });

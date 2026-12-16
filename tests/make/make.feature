@@ -55,6 +55,8 @@ Feature: The plan of each make target
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
+      | bench-compare     | REFERENCE=a.json REPORT=b.json MODE=profile | --mode profile                           |
+      | bench-compare     | REFERENCE=a.json REPORT=b.json VARY=cores | --vary cores                               |
       | bench-micro       | OUTPUT=out.json                         | npm run qa:microbench -- out.json            |
       | bench-micro       | MAX_CONNECTIONS=200                     | --max-connections 200                        |
       | bench-micro       | STEP=validation                         | --step validation                            |
@@ -110,6 +112,9 @@ Feature: The plan of each make target
       | bench         |                                | --memory           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
+      | bench-compare | REFERENCE=a.json REPORT=b.json | --mode             |
+      | bench-compare | REFERENCE=a.json REPORT=b.json | --vary             |
+
       | bench-micro   |                                | --max-connections  |
       | bench-micro   |                                | --step             |
       | bench-micro   |                                | --sizes            |

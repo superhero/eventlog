@@ -152,6 +152,8 @@ test('the memory facts are the changes of the counters, and the sizes at the end
   assert.equal(facts.io_read_bytes, 476);
   assert.equal(facts.end.shmem, 200);
   assert.equal(memoryFacts(record({}), record(later)).limit_events, null);
+  // A restart of the container makes a new cgroup: a counter that went down gives no change.
+  assert.equal(memoryFacts(record(later), record(memoryFiles)).limit_events, null);
 });
 
 test('a new OOM kill is a problem, but limit events alone are not', () =>

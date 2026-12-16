@@ -12,7 +12,7 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, counterReader, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
+import { atMemoryLimit, coreCount, counterReader, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -670,11 +670,7 @@ async function measure(test, count, repetition, variant)
     }
     if (options.probe) await applyProbe(database);
     if (options.explain) await startExplain(database);
-    if (!report.environment.plv8)
-    {
-      report.environment.plv8 = (await client.query("SELECT\n  extversion\nFROM\n  pg_extension\nWHERE\n  extname = 'plv8';")).rows[0].extversion;
-      assert.equal(report.environment.plv8, plv8Version);
-    }
+    await recordPlv8();
     for (let i = 0; i < count; i++)
     {
       const connection = connect(databaseUri(test.read ? 'capacity_reader' : 'capacity_writer', database), true);
@@ -823,6 +819,14 @@ async function measure(test, count, repetition, variant)
     await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE);`);
   }
 }
+// The plv8 version of the run, once, from the first run database. A run of recovery workloads
+// alone also records it, so its report has each condition (issue #14).
+async function recordPlv8()
+{
+  if (report.environment.plv8) return;
+  report.environment.plv8 = (await client.query("SELECT\n  extversion\nFROM\n  pg_extension\nWHERE\n  extname = 'plv8';")).rows[0].extversion;
+  assert.equal(report.environment.plv8, plv8Version);
+}
 // A consumer process ends while it holds an unconfirmed event (RFC 0027). The writer
 // publishes in a closed loop before and after, and the report gives the time until another
 // consumer finalizes the held event. In the quiet-group workload, the held event is in a
@@ -839,6 +843,7 @@ async function measureRecovery(test, repetition, variant)
     client = connect(databaseUri(null, database));
     await client.connect();
     await applyVariant(variant);
+    await recordPlv8();
     writer = connect(databaseUri('capacity_writer', database), true);
     writers.add(writer);
     await writer.connect();
@@ -941,16 +946,6 @@ try
   report.database_limits = await verifyDatabaseContainer(container.getId(), options.limits);
   console.log(`Benchmark cache: volume ${cacheVolume}`);
   await connectAdmin();
-  // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a measurement.
-  readCounters = counterReader({ id: container.getId(), cgroupParent: options.limits.cgroupParent, container });
-  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
-
-  report.environment.host_settings = hostSettings();
-  report.environment.start = await environment();
-  report.environment.allocation = effectiveAllocation(report.environment.start.database, options.limits);
-  const startProblems = environmentProblems(options.limits, report.environment.start, report.environment.start);
-  if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Copies from a stopped run.
   for (const { datname } of (await admin.query("SELECT\n  datname\nFROM\n  pg_database\nWHERE\n  datname LIKE 'run\\_%'\n  OR datname LIKE 'seed\\_%\\_partial';")).rows) await admin.query(`DROP DATABASE ${datname} WITH (FORCE);`);
   // Templates of an older seed are never used again.
@@ -997,6 +992,18 @@ try
     await admin.query("ALTER DATABASE base WITH IS_TEMPLATE TRUE ALLOW_CONNECTIONS FALSE;");
   }
   else await cronDatabase('capacity');
+  // The environment at the start (RFC 0061), after the restarts of the setup: a restart makes a
+  // new cgroup, and its counters start again from 0. A run whose configuration differs from the
+  // limits stops before a measurement.
+  readCounters = counterReader({ id: container.getId(), cgroupParent: options.limits.cgroupParent, container });
+  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+  report.environment.host_settings = hostSettings();
+  report.environment.start = await environment();
+  report.environment.allocation = effectiveAllocation(report.environment.start.database, options.limits);
+  report.environment.allocation.cores = coreCount(report.environment.allocation.cpus);
+  report.cache.seed_version = seedVersion;
+  const startProblems = environmentProblems(options.limits, report.environment.start, report.environment.start);
+  if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Roles belong to the cluster, so a volume built before this role existed gets it here.
   await admin.query("DO $$\nBEGIN\n  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'capacity_consumer') THEN\n    CREATE ROLE capacity_consumer LOGIN PASSWORD 'qa-only' IN ROLE writer_log;\n  END IF;\nEND;\n$$;");
   report.environment.postgres = (await admin.query("SHOW server_version;")).rows[0].server_version.split(' ')[0];
