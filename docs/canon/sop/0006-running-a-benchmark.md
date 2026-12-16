@@ -117,10 +117,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
      the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
      `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector, the
-     isolation label and the CPU quota of the load generator. The profile, the repetitions, the writers and `ONLY` can differ. A
-     condition that differs or is not known makes the comparison inconclusive, with no
-     verdict, and it exits 1. A report of format 1 records no conditions, so no reference is
-     usable until a new full run of main in format 2 exists.
+     isolation label and the CPU quota of the load generator. The profile, the repetitions,
+     the writers and `ONLY` can differ. A condition that differs or is not known makes the
+     comparison inconclusive, with no verdict, and it exits 1. A report of format 1 records
+     no conditions, so no reference is usable until a new full run of main in format 2
+     exists.
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
      `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
      its error count, and gives no regression verdict. It flags only errors and a failed
@@ -248,8 +249,6 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    throughput, latency percentiles, sample counts, paired ratios and their spread, with
    drain completions and failed calls reported separately. Give the environment of each
    run: the host, the CPU list, the quota, the isolation label, and the `environment` block
-   of the report (RFC 0061, SOP 0019). Raw reports stay in
-
-   `.agents/benchmarks/` during development. Record the runtime and the observed use of each
-   resource in the backlog item or the RFC, so the next estimate has a measured basis (RFC
-   0064).
+   of the report (RFC 0061, SOP 0019). Raw reports stay in `.agents/benchmarks/` during
+   development. Record the runtime and the observed use of each resource in the backlog item
+   or the RFC, so the next estimate has a measured basis (RFC 0064).

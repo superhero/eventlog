@@ -114,7 +114,6 @@ Feature: The plan of each make target
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --mode             |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --vary             |
-
       | bench-micro   |                                | --max-connections  |
       | bench-micro   |                                | --step             |
       | bench-micro   |                                | --sizes            |
@@ -124,14 +123,12 @@ Feature: The plan of each make target
       | bench-micro   |                                | --cpuset           |
       | bench-micro   |                                | --cgroup-parent    |
       | bench-micro   |                                | --memory           |
-
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
       | bench-latency |                                | --cpuset           |
       | bench-latency |                                | --cgroup-parent    |
       | bench-latency |                                | --cpu              |
       | bench-latency |                                | --memory           |
-
       | chaos         |                                | CHAOS_EVENTS       |
       | chaos         |                                | CHAOS_KILLS        |
       | chaos         |                                | CHAOS_SEED         |
