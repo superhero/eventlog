@@ -76,13 +76,24 @@ on sds-01, `4,12` are the two threads of one core.
    - the quota or `memory.max` is not the one asked;
    - an ancestor has a quota, a smaller memory limit, or not each CPU asked;
    - a mandatory counter is not known (with `CPUSET`);
-   - the database had a new OOM kill.
+   - the database had a new OOM kill;
+   - the isolation label at the end (`environment.isolation_end`) is not the label at the
+     start.
 
    The report stays, with `environment.problems`. A capacity report with a problem has the
-   status `failed`, so `make bench-compare` refuses it.
+   status `failed`, so `make bench-compare` refuses it. A run that fails also keeps its
+   report: the start record when it exists, an end record while the container exists, and
+   the error as a problem.
+
+   A restart of the container makes a new cgroup, and its counters start again from 0. With
+   `JOBS=1`, `make bench` restarts the database around each measurement. It records the
+   counters before and after each restart in `environment.restarts`, so the checks and the
+   memory facts cover each life of the container.
 6. **Read the memory facts** in `environment.memory`. `at_memory_limit` means only that the
    database tried to go above `memory.max`. It is not a proof of disk reads. The facts
-   (limit events, refaults, reclaim, I/O, stall) stay apart from the interpretation.
+   (limit events, refaults, reclaim, I/O, stall) stay apart from the interpretation. The
+   changes are the sum over each life of the container (`lives`). The sizes in `end`, and
+   `memory_peak`, are of the last life only.
 7. **Restore** when no container with the label `eventlog.qa.run` runs:
 
    ```sh

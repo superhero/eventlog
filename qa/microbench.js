@@ -13,7 +13,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
+import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -790,6 +790,12 @@ async function registrationStep()
   }
 }
 
+// The commit of the run, and dirty when the run used code that is not committed.
+function sourceCommit()
+{
+  return { commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+}
+
 // With only the registration step, the main server is not started: the step has its own.
 if (requested.every(name => name === 'registration'))
 {
@@ -799,12 +805,12 @@ if (requested.every(name => name === 'registration'))
     const started = new Date().toISOString();
     const measured = await registrationStep();
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
-      commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), steps: requested,
+      ...sourceCommit(), steps: requested,
       database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-    const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
+    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
     console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
     console.log(`Report: ${output}`);
     process.exit(0);
@@ -3765,18 +3771,15 @@ FROM
     raw: { times, round_ms: roundMs, throttled_us: throttledUs } };
 }
 
-let container, client;
+// The state that a failed run keeps in its report (SOP 0019, step 5).
+const runStarted = new Date().toISOString();
+let container, client, checks, environmentBlock, environment, commit, checkpointed = null, written = false;
 try
 {
   // The checks before the database starts (SOP 0019). A failed check writes a report with its
   // reasons, and starts no database.
-  const checks = await preflight(limits);
-  if (checks.problems.length)
-  {
-    mkdirSync(dirname(output), { recursive: true });
-    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: new Date().toISOString(), steps: requested, database_limits: limits, environment: { preflight: checks } }, null, 2) + '\n');
-    throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
-  }
+  checks = await preflight(limits);
+  if (checks.problems.length) throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'micro', username: 'micro_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
     .withStartupTimeout(120000)
@@ -3802,9 +3805,9 @@ try
   // stops before a step runs. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
   const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
-  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
-
+  environment = async () => ({ host: hostCounters(), database: await readCounters() });
   const environmentStart = await environment();
+  environmentBlock = { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Design a of the closed-connection check reads the activity directly, as the owner did before
@@ -3882,7 +3885,7 @@ ${measure}$micro$;`);
   const loadStart = loadavg();
   const started = new Date().toISOString();
   // The commit before the steps, so a partial report has it too.
-  const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+  commit = sourceCommit();
   const rounds = selected.has('validation') ? (await client.query("SELECT\n  qa_micro_measure () AS rounds;")).rows[0].rounds : {};
   // The designs rotate, so no design always runs first. The first rounds are dropped, as above.
   for (let round = 0; round < (selected.has('closed-check') ? 5 + ROUNDS : 0); round++)
@@ -5506,8 +5509,9 @@ WHERE
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {
+        checkpointed = partial;
         mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, commit, steps: requested,
+        writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, ...commit, steps: requested,
           host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart,
           environment: { settings: hostSettings(), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
       } }) : {};
@@ -5658,16 +5662,12 @@ FROM
     rounds.registration_subscription = measured.rounds.subscription;
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
-  const environmentEnd = await environment();
-  const problems = environmentProblems(limits, environmentStart, environmentEnd);
-  const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), commit, steps: requested,
+  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment });
+  const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), ...commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
-    environment: { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd),
-
-      memory: memoryFacts(environmentStart, environmentEnd) },
-
+    environment: environmentBlock,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
     ...selected.has('group-indexes') && { group_indexes_normal: summaries(rounds.group_indexes_normal), group_indexes_dead_letter: summaries(rounds.group_indexes_dead_letter) },
@@ -5677,7 +5677,8 @@ FROM
     ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-  const context = ['kind', 'started_at', 'completed_at', 'commit', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
+  written = true;
+  const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'host', 'database_limits', 'max_connections', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
   console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
   console.log(`Report: ${output}`);
   // The report stays, so the reader sees the cause of a problem.
@@ -5690,6 +5691,17 @@ catch (error)
   if (container) await serverLog(container, crashLines).then(log => console.error(`Server log (crashes and errors):\n${log}`), () =>
   {});
   process.exitCode = 1;
+  // A failed run keeps a report with the start record, an end record and the error as a
+  // problem (SOP 0019, step 5). A full report that is already written stays.
+  if (!written)
+  {
+    const block = environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label };
+    if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error });
+    mkdirSync(dirname(output), { recursive: true });
+    // The data of the last checkpoint stays in the report.
+    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: runStarted, ...commit, steps: requested, database_limits: limits, error: error.message, ...checkpointed, environment: block }, null, 2) + '\n');
+    console.error(`Partial report: ${output}`);
+  }
 }
 finally
 {

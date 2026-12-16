@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, lifeSegments, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -163,6 +163,40 @@ test('a new OOM kill is a problem, but limit events alone are not', () =>
   const killed = { ...limited, memory_events: limited.memory_events.replace('oom_kill 0', 'oom_kill 2') };
   assert.match(environmentProblems(defaults, record(quotaFiles), record(killed)).join(), /the database had 2 OOM kills/u);
   assert.deepEqual(environmentProblems(defaults, record({}), record(killed)), []);
+});
+
+test('the OOM rule and the memory facts cover each life of the container in a run', () =>
+{
+  const events = (max, kills) => ({ ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', `max ${max}`).replace('oom_kill 0', `oom_kill ${kills}`) });
+  // The second life starts again from 0, so one change over the whole run gives nothing.
+  const block = { start: record(events(100, 0)), restarts: [{ before: record(events(130, 1)), after: record(events(0, 0)) }], end: record(events(20, 0)) };
+  const segments = lifeSegments(block);
+  assert.equal(segments.length, 2);
+  assert.equal(lifeSegments({ start: 1, end: 2 }).length, 1);
+  assert.deepEqual(segmentProblems(defaults, segments), ['in life 1 of 2 of the container, the database had 1 OOM kills']);
+  assert.deepEqual(environmentProblems(defaults, block.start, block.end), []);
+  const facts = segmentMemoryFacts(segments);
+  assert.equal(facts.limit_events, 50);
+  assert.equal(facts.oom_kill, 1);
+  assert.equal(facts.at_memory_limit, true);
+  assert.equal(facts.lives, 2);
+  assert.equal(segmentMemoryFacts([{ start: record({}), end: record(events(20, 0)) }, ...segments]).limit_events, null);
+});
+
+test('the end of a run records the isolation, a failed end record and the error as problems', async () =>
+{
+  const reserved = () => ({ label: 'reserved', reasons: [] });
+  const done = await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: async () => record(quotaFiles), isolationEnd: reserved });
+  assert.deepEqual(done.problems, []);
+  assert.equal(done.memory.lives, 1);
+  const changed = await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: async () => record(quotaFiles), isolationEnd: () => ({ label: 'pinned', reasons: [] }) });
+  assert.deepEqual(changed.problems, ['the isolation changed from reserved at the start to pinned at the end']);
+  const failed = await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: () => new Promise(() =>
+  {}), isolationEnd: reserved, timeoutMs: 10, error: new Error('the database stopped') });
+  assert.equal(failed.end, undefined);
+  assert.deepEqual(failed.problems, ['the end record failed: no record after 10 ms', 'the run failed: the database stopped']);
+  // A run that failed before the start record has only its error.
+  assert.deepEqual((await finishEnvironment(defaults, {}, { read: async () => record(quotaFiles), isolationEnd: reserved, error: new Error('the gate failed') })).problems, ['the run failed: the gate failed']);
 });
 
 // A cgroup tree of a host in a temporary directory: the files of each directory, by path.

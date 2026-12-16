@@ -8,7 +8,7 @@ import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
+import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
 // the Ajv and Avro engines under the same workloads (tests/schema-validation-latency.feature).
@@ -468,7 +468,8 @@ const versions = async () =>
 };
 
 const startedAt = performance.now();
-let report;
+// The environment block and its reader stay outside the try, so a failed run keeps them.
+let report, checks, environmentBlock, environment;
 // The raw samples make the report large, so it has no indentation.
 const save = () =>
 {
@@ -482,12 +483,8 @@ try
   const baseline = baselineFile ? { file: baselineFile, sha256: hash(baselineFile), report: JSON.parse(readFileSync(baselineFile, 'utf8')) } : null;
   // The checks before the database starts (SOP 0019). A failed check writes a report with its
   // reasons, and starts no database.
-  const checks = await preflight(limits);
-  if (checks.problems.length)
-  {
-    report = { database_limits: limits, environment: { preflight: checks } };
-    throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
-  }
+  checks = await preflight(limits);
+  if (checks.problems.length) throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'bench_base', username: 'bench_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'latency' })
     .withStartupTimeout(120000)
@@ -500,19 +497,20 @@ try
   // stops before a measurement. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
   const readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
-  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
-
+  environment = async () => ({ host: hostCounters(), database: await readCounters() });
   const environmentStart = await environment();
+  environmentBlock = { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   report = {
     commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    // True when the run used code that is not committed.
+    dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '',
     source_sha256: { sql: sqlFiles('sql').concat(sqlFiles('lineage')).map(file => hash(file)).reduce((all, one) => createHash('sha256').update(all + one).digest('hex'), ''), ajv_bundle: hash('build/ajv.sql'), avro_bundle: hash('build/avro.sql') },
     packages: Object.fromEntries(['ajv', 'avro-js', 'pg'].map(name => [name, JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8')).version])),
     database: await versions(),
     database_limits: { ...limits, container: containerRecord },
-    environment: { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart },
-
+    environment: environmentBlock,
     machine: { cpus: cpus().length, memory_gib: Math.round(totalmem() / 2 ** 30), load_start: loadavg() },
     validity_limits: LIMITS,
     workload: { window_ms: WINDOW_MS, drain_ms: DRAIN_MS, warmup_ms: WARMUP_MS, writer_statement_timeout_ms: 1000, writer_lock_timeout_ms: 750, conditions: CONDITIONS, pairs: PAIRS, engine_rounds: ROUNDS },
@@ -526,11 +524,7 @@ try
   if (baseline && hash(baseline.file) !== baseline.sha256) throw new Error('the baseline file changed during the run');
   report.machine.load_end = loadavg();
   report.duration_s = (performance.now() - startedAt) / 1000;
-  report.environment.end = await environment();
-  report.environment.problems = environmentProblems(limits, environmentStart, report.environment.end);
-  report.environment.at_memory_limit = atMemoryLimit(environmentStart, report.environment.end);
-  report.environment.memory = memoryFacts(environmentStart, report.environment.end);
-
+  await finishEnvironment(limits, report.environment, { read: environment });
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
@@ -544,8 +538,12 @@ catch (error)
 {
   console.error(`LATENCY FAIL: ${error.stack ?? error.message}`);
   process.exitCode = 1;
-  if (report)
+  // A failed run keeps a report with the start record, an end record and the error as a
+  // problem (SOP 0019, step 5). The output is never the baseline file.
+  if (!baselineFile || resolve(baselineFile) !== resolve(output))
   {
+    report ??= { database_limits: limits, environment: environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label } };
+    if (!report.environment.problems) await finishEnvironment(limits, report.environment, { read: container ? environment : null, error });
     Object.assign(report, { error: error.message, completed_measurements: completed, duration_s: (performance.now() - startedAt) / 1000 });
     save();
     console.error(`Partial report: ${output}`);

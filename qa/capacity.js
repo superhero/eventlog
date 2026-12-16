@@ -12,7 +12,7 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, coreCount, counterReader, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
+import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -122,7 +122,7 @@ function progress(id, eventId, group)
 // The cgroup counters of the database, read on the host, or with exec in the container when
 // the host files are not visible (issue #17). Each sample has its own time (at_ms), so the
 // interval ends at the last sample.
-let readCounters;
+let readCounters, environment;
 async function sampleResources()
 {
   const counters = await readCounters();
@@ -564,13 +564,19 @@ async function connectAdmin()
 // rename and each copy of the template. So the base is built with pg_cron in it, and the runs
 // have pg_cron in the admin database, where it has no jobs. Without --jobs, the runs measure no
 // job.
+//
+// A restart after the start record makes a new cgroup, and its counters start again from 0. So
+// each such restart records the counters before and after it, and the OOM rule and the memory
+// facts cover each life of the container (issue #16).
 async function cronDatabase(name)
 {
   if ((await admin.query("SHOW cron.database_name;")).rows[0].cron_database_name === name) return;
   await admin.query(`ALTER SYSTEM SET cron.database_name = '${name}';`);
+  const before = report.environment.start && !report.environment.end ? await environment() : null;
   await admin.end();
   await container.restart();
   await connectAdmin();
+  if (before) report.environment.restarts.push({ before, after: await environment() });
 }
 
 // --jobs moves pg_cron to the run database, so its jobs, such as the pacer, run during the
@@ -935,7 +941,6 @@ try
   report.environment.isolation = report.environment.preflight.isolation.label;
   if (report.environment.preflight.problems.length) throw new Error(`the checks before the start failed: ${report.environment.preflight.problems.join('; ')}`);
   // The common database container (RFC 0061): no swap, 4096 PIDs, and no health check after the
-
   // start. Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit
   // must hold 100 connections on a host with many CPUs.
   container = await databaseContainer('eventlog-qa-postgres:local', options.limits, { database: 'capacity', username: 'capacity_admin', password: 'qa-only' })
@@ -996,8 +1001,9 @@ try
   // new cgroup, and its counters start again from 0. A run whose configuration differs from the
   // limits stops before a measurement.
   readCounters = counterReader({ id: container.getId(), cgroupParent: options.limits.cgroupParent, container });
-  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+  environment = async () => ({ host: hostCounters(), database: await readCounters() });
   report.environment.host_settings = hostSettings();
+  report.environment.restarts = [];
   report.environment.start = await environment();
   report.environment.allocation = effectiveAllocation(report.environment.start.database, options.limits);
   report.environment.allocation.cores = coreCount(report.environment.allocation.cpus);
@@ -1029,14 +1035,9 @@ try
   }
   // The report stays, so the reader sees the cause of a problem. A run with a problem is not
   // complete, so make bench-compare refuses it.
-  report.environment.end = await environment();
-  report.environment.problems = environmentProblems(options.limits, report.environment.start, report.environment.end);
-  report.environment.at_memory_limit = atMemoryLimit(report.environment.start, report.environment.end);
-  report.environment.memory = memoryFacts(report.environment.start, report.environment.end);
-
+  await finishEnvironment(options.limits, report.environment, { read: environment });
   if (report.environment.problems.length) throw new Error(`the environment differs from the limits: ${report.environment.problems.join('; ')}`);
   report.status = 'complete';
-
 }
 catch (error)
 {
@@ -1044,6 +1045,9 @@ catch (error)
   report.error = error.stack;
   process.exitCode = 1;
   console.error(error.stack);
+  // A failed run keeps the start record, an end record and the error as a problem (SOP 0019,
+  // step 5). A run that has its end record already keeps its problems.
+  if (!report.environment.problems) await finishEnvironment(options.limits, report.environment, { read: container && environment, error });
 }
 finally
 {

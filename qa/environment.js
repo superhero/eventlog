@@ -500,3 +500,78 @@ export function cleanupProblems(inspects, cpus, cgroupParent = null)
     return shared.length ? [`the container ${inspect.Name} of an earlier run can still use the CPUs ${shared.join(',')}`] : [];
   });
 }
+
+// The isolation of the CPU list of the limits, with the SMT siblings of its CPUs.
+export function isolationOf(limits, root = cgroupRoot(), cpuRoot = '/sys/devices/system/cpu')
+{
+  return limits.cpuset ? isolation(limits.cpuset, withSiblings(limits.cpuset, cpuRoot), root) : isolation(null, []);
+}
+
+// The lives of the database cgroup in one run (issue #16). A restart of the container makes a
+// new cgroup, and its counters start again from 0. Each restart record has the counters before
+// and after the restart.
+export function lifeSegments({ start, end, restarts = [] })
+{
+  const edges = [start, ...restarts.flatMap(({ before, after }) => [before, after]), end];
+  return Array.from({ length: edges.length / 2 }, (_, index) => ({ start: edges[2 * index], end: edges[2 * index + 1] }));
+}
+
+// The problems of a run in each life of the cgroup, so an OOM kill before a restart stays a
+// problem.
+export function segmentProblems(limits, segments)
+{
+  const name = index => segments.length > 1 ? `in life ${index + 1} of ${segments.length} of the container, ` : '';
+  return [...new Set(segments.flatMap((segment, index) => environmentProblems(limits, segment.start, segment.end).map(problem => `${name(index)}${problem}`)))];
+}
+
+// The memory facts of a run over each life of the cgroup: the sum of the changes, or null when
+// one change is not known. The sizes at the end, and memory_peak, are of the last life only.
+export function segmentMemoryFacts(segments)
+{
+  const facts = segments.map(segment => memoryFacts(segment.start, segment.end));
+  const last = facts.at(-1);
+  const sum = key => facts.some(fact => fact[key] === null) ? null : facts.reduce((total, fact) => total + fact[key], 0);
+  const changes = Object.fromEntries(Object.keys(last).filter(key => !['at_memory_limit', 'end'].includes(key)).map(key => [key, sum(key)]));
+  return { at_memory_limit: changes.limit_events === null ? null : changes.limit_events > 0, ...changes, end: last.end, lives: segments.length };
+}
+
+// Closes the environment block of a run, on success and on failure (SOP 0019, step 5): the end
+// record while the container exists, the isolation at the end, the problems and the memory
+// facts. A change of the isolation label is a problem. A failed run keeps its error as a
+// problem. An end record that fails, or that takes more than timeoutMs, is also a problem.
+export async function finishEnvironment(limits, block, { read = null, error = null, isolationEnd = () => isolationOf(limits), timeoutMs = 15000 } = {})
+{
+  if (read && block.start && !block.end)
+  {
+    let timer;
+    try
+    {
+      block.end = await Promise.race([read(), new Promise((_, reject) =>
+      {
+        timer = setTimeout(() => reject(new Error(`no record after ${timeoutMs} ms`)), timeoutMs);
+      })]);
+    }
+    catch (failure)
+    {
+      block.end_error = failure.message;
+    }
+    finally
+    {
+      clearTimeout(timer);
+    }
+  }
+  block.isolation_end = isolationEnd();
+  const problems = [];
+  if (block.start && block.end)
+  {
+    const segments = lifeSegments(block);
+    problems.push(...segmentProblems(limits, segments));
+    block.memory = segmentMemoryFacts(segments);
+    block.at_memory_limit = block.memory.at_memory_limit;
+  }
+  if (block.end_error) problems.push(`the end record failed: ${block.end_error}`);
+  if (block.isolation !== undefined && block.isolation_end.label !== block.isolation) problems.push(`the isolation changed from ${block.isolation} at the start to ${block.isolation_end.label} at the end`);
+  if (error) problems.push(`the run failed: ${error.message}`);
+  block.problems = problems;
+  return block;
+}
