@@ -12,7 +12,9 @@ setup yet.
 - **Next step:** The developer reviews the 8 types, the 4 decision labels and the 8 issue
   forms, the RFC sections Practice, Decisions and "Decided backlog work", and SOP 0020.
 - **Done when:** RFC 0063, SOP 0018, SOP 0020 and the GitHub setup agree with the review.
-  Each change has a comment on issue #1 or issue #19.
+  Each change has a comment on issue #1 or issue #19. A loop cycle passes a test, recorded
+  in RFC 0063: it skips a draft issue with no label, and it does not take a claimed issue
+  again.
 - **Estimate:**
   - Process time: none. The review runs no command.
   - AI work: 30k to 80k tokens: change what the review finds, and comment on the issues.

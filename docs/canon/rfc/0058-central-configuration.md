@@ -1,7 +1,8 @@
 # RFC 0058: Central configuration
 
-2026-12-09 · Developer and Claude Code · Outcome: first version built (2026-12-09);
-benchmarks measured (2026-12-11); the hot-path settings are next
+2026-12-09 to 2026-12-16 · Developer and Claude Code · Outcome: first version built
+(2026-12-09); benchmarks measured (2026-12-11); the hot-path settings are next; the local
+database reset (2026-12-16)
 
 ## Proposal
 
@@ -714,10 +715,11 @@ portal 46. The review read the code only, and it found no defects. The loop of r
 
 ### The local database on the workstation (2026-12-16)
 
-The local database had the old name `events`, so the make targets did not reach it. The
-developer approved `make reset` on the local database in
-[issue #19](https://github.com/superhero/eventlog/issues/19), for one time only. The
-approval was used one time, for this Compose project only.
+The backlog item `local-database-name` came from the earlier machine, where the local
+database had the old name `events`. On this workstation no service, no container and no
+volume existed, so `make reset` deleted nothing. The developer approved `make reset` on
+the local database in [issue #19](https://github.com/superhero/eventlog/issues/19), for one
+time only. The approval was used one time, for this Compose project only.
 
 - **State found (workstation m3):** the tree was clean on `main`. No `config.local.*`, no
   `.env` and no `EVENTLOG_`, `DOCKER_` or `COMPOSE_` variables. `make psql` gave

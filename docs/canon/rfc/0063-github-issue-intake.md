@@ -144,8 +144,8 @@ Methodology. The issue forms work after the next push.
 
 ## Decided backlog work (2026-12-16)
 
-**Job.** [Issue #19](https://github.com/superhero/eventlog/issues/19), which consolidates
-[#20](https://github.com/superhero/eventlog/issues/20), asks that an agent does decided
+**Job.** [Issue #19](https://github.com/superhero/eventlog/issues/19) consolidates
+[#20](https://github.com/superhero/eventlog/issues/20). It asks that an agent does decided
 backlog work alone, with no new issue and no new approval for each task. The reset of the
 local database (RFC 0058) is the example.
 
@@ -161,8 +161,8 @@ local database (RFC 0058) is the example.
 
 **Decision:**
 
-- SOP 0020 holds the policy: the classes, the authority, the operations that always need a
-  named approval, the order, the stop conditions and the record.
+- SOP 0020 holds the policy. It gives the classes, the authority, the operations that
+  always need a named approval, the order, the limits, the stop conditions and the record.
 - SOP 0018 step 1 adds no label to a draft. Its section "Work cycle" names the steps of the
   loop.
 - The forms set no label (revises D4). The loop takes only the issues with `review` that
@@ -171,9 +171,21 @@ local database (RFC 0058) is the example.
   condition is the gate.
 - No new label, no new privilege and no log file. The `Backlog:` line in the commit body is
   the record: `git log --grep='^Backlog: '`.
-- The loop prompt now ends with: "After the issues, also when none is open, do the decided
-  backlog work as SOP 0020 says." The orchestrator changed the job of the session. The job
-  is local to the session, so a restart of the session needs the same prompt.
+- The main agent of the session changed the loop prompt. It is a cron job of the session,
+  every hour at :07. The job is local to the session and expires after 30 days, so a
+  restart of the session needs the same prompt. The full prompt (2026-12-16) is:
+
+  > check github for issues that are open for review and plan them using fable 5.2 on high
+  > effort, followed by implementation, followed by review using fable 5.2 on high effort
+  > to verify the result. ensure you move to accepted and rejected once done, and ensure
+  > you don't do any work that already is started by a previous looped session. once done,
+  > also pls push. I will be away from computer and comunicate with you through these
+  > github issues; so any questions you have must be comunicated as a comment to the issue
+  > as a blocker. After the issues, also when none is open, do the decided backlog work as
+  > SOP 0020 says.
+
+  "also pls push" is a standing approval of a push at the end of each cycle (SOP 0018,
+  "Work cycle").
 
 **First cycle (2026-12-16):** the three cases of issue #19, each checked in the files.
 
@@ -197,9 +209,25 @@ local database (RFC 0058) is the example.
    of RFC 0056 says "Open", and the item has `Approval: needed`. The cycle did no work,
    asked no new question and did not change the item.
 
-The next item that a cycle can do is `check-deep-after-merge`. It is decided, it has no
-`Approval` and no `Blocked by`, and it is routine. It needs a quiet machine and about 40
-minutes for one `make check-deep`.
+**The next cycle,** in the order of `make backlog` (SOP 0020, "Order"):
 
-The cycle did not show the draft rule or the skip of started work on GitHub, because it
-did not change an issue.
+1. `github-issue-intake-review` waits for the developer.
+2. `hot-path-settings` is blocked by a condition: the first full capacity run on sds-01.
+3. `remaining-settings` needs a decision. The cycle writes the options in RFC 0058 one
+   time. This step does not count as the item of the cycle.
+4. `check-deep-after-merge` is decided. It has no `Approval` and no `Blocked by`, and it is
+   usual work. It needs a quiet machine and about 40 minutes for one `make check-deep`.
+
+**Claims and drafts on GitHub.** The cycle commented on #19 and #20 at 20:21Z and set their
+types. The evidence for the two rules of issue #19 is circumstantial:
+
+- #20 got a claim at 20:21:30Z. It closed as a duplicate at 20:38:49Z, and the developer
+  moved the work to #19. The claim on #20 ends with the close. No commit names #20. All the
+  work is under #19.
+- `review` was removed from #19 at 20:35:18Z and set again at 20:38:50Z. The reset ran one
+  time only, after the new label. The commit of the reset is from 20:55:50Z. The work after
+  the new label ran under the first claim, with no new claim.
+- No open issue is without a label (`gh issue list --state all`, 2026-12-16). So no cycle
+  met a draft.
+
+The intake review item has a real test of the two rules in its `Done when`.
