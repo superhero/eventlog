@@ -334,15 +334,16 @@ crash, and whether a client login can cause it.
 
 ## `make check-deep` on main after the merge (2026-12-16)
 
-The first run of `make check-deep` on main after the merge with RFC 0058, on the workstation
-m3 (4 CPUs). No other check of this repository ran. Other services on the host gave a load
-of about 5 to 11.
+This section records the first runs of `make check-deep` on main after the merge with
+RFC 0058, on the workstation m3 (4 CPUs). No other check of this repository ran. Other
+services on the host gave a load of about 5 to 11.
 
 - **Safety:** no recipe of `check-portal`, `chaos` or `check-make-deep` removes a volume of
   the Compose project `eventlog`. The portal and chaos tests use testcontainers. The make
   target tests use their own projects `qa-make-<random>`, and remove only these. After the
   runs, `eventlog_data` and the `eventlog-bench-` volumes were still there.
-- **Run 1 (793 s, failed):** `make chaos` failed 2 of 9 tests, the two examples of "The
+- **Run 1 (793 s, failed, not a full run):** it stopped in `make chaos`, before
+  `make check-make-deep`. `make chaos` failed 2 of 9 tests, the two examples of "The
   connection watcher moves the work of a killed consumer in a quiet group". The step read the
   interval from `every => '<n> seconds'` in the job command, but since RFC 0058 each run of
   the watcher reads the setting `connection_watcher.interval_ms`. Fixed as a defect: the step
@@ -350,6 +351,6 @@ of about 5 to 11.
 - **Run 2 (956 s, passed):** `make check` (self-test 11, integration, SDK 44, config 39 and
   the other suites), `make check-portal` (46 tests and 10 browser tests), `make chaos`
   (9 of 9) and `make check-make-deep` (4 of 4 scenarios).
-- **Cost:** process time about 31 minutes with the fix (two runs of `make check-deep` and one
-  of `make chaos`). The estimate of 40 minutes for one run was high: one run takes about
-  13 to 16 minutes. AI work: about 100k tokens.
+- **Cost:** process time about 31 minutes with the fix (two runs of `make check-deep`, one of
+  them full, and one run of `make chaos`). The estimate of 40 minutes for one run was high:
+  one full run takes about 16 minutes (956 s). AI work: about 100k tokens.
