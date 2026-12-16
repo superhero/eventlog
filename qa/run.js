@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { checkCapitalization } from './capitalization.js';
 import { checkIndexes } from './indexes.js';
 import { checkConstraints } from './constraints.js';
@@ -10,6 +12,10 @@ import { checkKernelOwner } from './kernel-owner.js';
 import { checkSettings } from './settings.js';
 import { markdown } from './markdown.js';
 import { checkBacklog } from './backlog.js';
+
+// The tracked files that start with a shell shebang, such as qa/host/eventlog-reservation.sh.
+const shellScripts = () => execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(file => file && existsSync(file) && statSync(file).isFile()
+  && /^#!\s*\/(?:usr\/)?bin\/(?:env\s+)?(?:ba|da)?sh\b/u.test(readFileSync(file, 'utf8').slice(0, 64)));
 
 try
 {
@@ -36,6 +42,9 @@ try
     check(checkCapitalization);
     check(() => run('docker', ['run', '--rm', '--label', `eventlog.qa.run=${process.env.QA_RUN_ID || 'ci'}`, '--cpus', '0.5', '--memory', '512m', '--memory-swap', '512m', '--pids-limit', '128', '--network', 'none', '-v', `${process.cwd()}:/work:ro`,
       'eventlog-qa-tools:local', 'sqlfluff', 'lint', '--ignore-local-config', '--config', '/work/.sqlfluff', ...authoredSql()]));
+    // The tracked shell scripts, with ShellCheck (issue #15).
+    check(() => run('docker', ['run', '--rm', '--label', `eventlog.qa.run=${process.env.QA_RUN_ID || 'ci'}`, '--cpus', '0.5', '--memory', '256m', '--memory-swap', '256m', '--pids-limit', '64', '--network', 'none', '-v', `${process.cwd()}:/work:ro`,
+      'eventlog-qa-tools:local', 'shellcheck', ...shellScripts()]));
     check(() => run('node_modules/.bin/squawk', ['--reporter', 'gcc', '--pg-version', postgresVersion, '--config', 'qa/squawk.toml', ...sqlFiles('sql'), ...sqlFiles('lineage')]));
     if (sqlFiles('migrations').length) check(() => run('node_modules/.bin/squawk', ['--reporter', 'gcc', '--pg-version', postgresVersion, '--config', 'qa/migrations-squawk.toml', ...sqlFiles('migrations')]));
     check(checkPlv8);

@@ -37,4 +37,3 @@ Notes:
   That needs a session label on each benchmark container.
 - The SMT check uses only `thread_siblings_list`. It does not check other slices than the
   configured units.
-- `make lint` has no Bash check. `shellcheck` is not in `qa/Dockerfile.tools`.

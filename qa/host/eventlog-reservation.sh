@@ -24,7 +24,7 @@ if ((EUID == 0)); then
   sysfs_cpu=/sys/devices/system/cpu
   boot_id_file=/proc/sys/kernel/random/boot_id
   uptime_file=/proc/uptime
-  logger_command=logger
+  logger_command='logger'
 else
   # Only a user who is not root can change these paths (qa/reservation.test.js).
   config=${RESERVATION_CONFIG:-/etc/eventlog-reservation.conf}
@@ -135,7 +135,9 @@ read_config() {
   [[ -f $config ]] || fail 1 "no config file $config"
   if ((EUID == 0)); then
     read -r owner mode < <(stat -c '%u %a' "$config")
-    [[ $owner == 0 ]] && (((8#$mode & 8#022) == 0)) || fail 1 "$config must be owned by root and not writable by others"
+    if [[ $owner != 0 ]] || (((8#$mode & 8#022) != 0)); then
+      fail 1 "$config must be owned by root and not writable by others"
+    fi
   fi
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
@@ -155,8 +157,10 @@ read_config() {
   [[ $reserved_unit =~ $unit_pattern ]] || fail 1 "RESERVED_UNIT is not a slice or scope name"
   reserved_raw=$reserved_cpus
   host_raw=$host_cpus
-  reserved_cpus=$(normalize "$reserved_cpus") && [[ -n $reserved_cpus ]] || fail 1 "RESERVED_CPUS is not a CPU list"
-  host_cpus=$(normalize "$host_cpus") && [[ -n $host_cpus ]] || fail 1 "HOST_CPUS is not a CPU list"
+  reserved_cpus=$(normalize "$reserved_cpus") || reserved_cpus=''
+  [[ -n $reserved_cpus ]] || fail 1 "RESERVED_CPUS is not a CPU list"
+  host_cpus=$(normalize "$host_cpus") || host_cpus=''
+  [[ -n $host_cpus ]] || fail 1 "HOST_CPUS is not a CPU list"
   [[ $lease_default =~ ^[0-9]{2,6}$ && $lease_max =~ ^[0-9]{2,6}$ ]] || fail 1 "LEASE_SECONDS and MAX_LEASE_SECONDS must be numbers"
   ((lease_default >= 60 && lease_default <= lease_max)) || fail 1 "LEASE_SECONDS must be from 60 to MAX_LEASE_SECONDS"
   units=("$reserved_unit")
@@ -189,8 +193,9 @@ validate_session() {
 
 lease_seconds() {
   local lease=${1:-$lease_default}
-  [[ $lease =~ ^[0-9]{1,6}$ ]] && ((lease >= 60 && lease <= lease_max)) ||
+  if ! [[ $lease =~ ^[0-9]{1,6}$ ]] || ((lease < 60 || lease > lease_max)); then
     fail 1 "the lease must be from 60 to $lease_max seconds"
+  fi
   echo "$lease"
 }
 
@@ -234,7 +239,8 @@ load_state() {
 }
 
 lock() {
-  mkdir -p -m 0755 "$state_dir"
+  mkdir -p "$state_dir"
+  chmod 0755 "$state_dir"
   exec 9>"$state_dir/lock"
   flock -w 30 9 || fail 2 "another call holds the lock"
 }
@@ -288,7 +294,8 @@ restore_or_block() {
 # Restores a reservation with an expired lease and records the session as expired.
 expire_if_due() {
   [[ ${state[phase]-} == active ]] || return 0
-  (($(now) >= ${state[expires]})) || return 0
+  local expires=${state[expires]}
+  (($(now) >= expires)) || return 0
   log "the lease of session ${state[session]} expired"
   printf '%s\n' "${state[session]}" >>"$expired_file"
   restore_or_block
@@ -296,11 +303,11 @@ expire_if_due() {
 }
 
 apply_one() {
-  local unit=$1 raw=$2 cpus=$3 allowed effective
+  local unit=$1 raw=$2 want=$3 allowed effective
   systemctl set-property --runtime "$unit" "AllowedCPUs=$raw" || return 1
-  allowed=$(cpus_of AllowedCPUs "$unit") && [[ $allowed == "$cpus" ]] || return 1
+  allowed=$(cpus_of AllowedCPUs "$unit") && [[ $allowed == "$want" ]] || return 1
   effective=$(cpus_of EffectiveCPUs "$unit") || return 1
-  [[ -z $effective || $effective == "$cpus" ]] || return 1
+  [[ -z $effective || $effective == "$want" ]] || return 1
   [[ $(persist_digest "$unit") == "${state[saved.$unit.persist]}" ]]
 }
 

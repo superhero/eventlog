@@ -312,8 +312,8 @@ QUALITY
       src/portal, the closure, the recovery modes or the connection watcher.
       The routine check does not run these slow suites.
   make lint
-      Static checks only: formatting, layout, SQLFluff, Squawk, JavaScript,
-      Markdown (markdownlint, RFC 0060) and feature coverage: each scenario names its test, and each test has
+      Static checks only: formatting, layout, SQLFluff, Squawk, ShellCheck,
+      JavaScript, Markdown (markdownlint, RFC 0060) and feature coverage: each scenario names its test, and each test has
       a scenario (SOP 0013).
       When: while iterating; much faster than check, and needs no database.
   make check-integration [ONLY=<probe>[,<probe>]]

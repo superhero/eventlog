@@ -13,6 +13,12 @@
   because `node_modules` still held the package. A clean install, in a benchmark worktree,
   failed to build. SOP 0012 now requires a clean install before a removal is committed.
 
+- **`shellcheck` (2026-12-16, issue #15):** `make lint` had no check of the Bash entry point
+  of the reservation service, which runs as root. Candidates: `bash -n`, which finds only
+  syntax errors, and ShellCheck, which also finds quoting and word-splitting defects. The
+  Debian package of the tools image (`shellcheck=0.9.0-1`) adds no npm package and no
+  download at lint time.
+
 ## Inventory (2026-11-18)
 
 | Package                                  | Kind    | Used by                                                                              | Why                                                                                                                                                                                                                                                                                  |
@@ -31,6 +37,7 @@
 | `markdownlint-cli2`                      | QA      | lint, format                                                                         | Markdown checks, and the alignment of the tables (RFC 0060)                                                                                                                                                                                                                          |
 | `acorn`                                  | QA      | SQL and JavaScript checks                                                            | parses JavaScript                                                                                                                                                                                                                                                                    |
 | `squawk-cli`                             | QA      | lint                                                                                 | SQL migration checks                                                                                                                                                                                                                                                                 |
+| `shellcheck` (`qa/Dockerfile.tools`)     | QA      | lint                                                                                 | checks the tracked shell scripts, such as the reservation service of `qa/host/` (2026-12-16, issue #15)                                                                                                                                                                              |
 | `typescript`                             | build   | `src/sdk/`                                                                           | compiles the SDK and checks its types (RFC 0046)                                                                                                                                                                                                                                     |
 | `@types/pg`, `@types/node`               | build   | `src/sdk/`                                                                           | types of node-postgres and Node.js for the SDK (RFC 0046)                                                                                                                                                                                                                            |
 | `vitest`, `vite`                         | QA      | `make check-sdk`                                                                     | test runner for the SDK (RFC 0047)                                                                                                                                                                                                                                                   |
