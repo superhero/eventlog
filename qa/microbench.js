@@ -12,7 +12,7 @@ import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
-import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
 import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
@@ -3768,6 +3768,15 @@ FROM
 let container, client;
 try
 {
+  // The checks before the database starts (SOP 0019). A failed check writes a report with its
+  // reasons, and starts no database.
+  const checks = await preflight(limits);
+  if (checks.problems.length)
+  {
+    mkdirSync(dirname(output), { recursive: true });
+    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: new Date().toISOString(), steps: requested, database_limits: limits, environment: { preflight: checks } }, null, 2) + '\n');
+    throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
+  }
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'micro', username: 'micro_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
     .withStartupTimeout(120000)
@@ -5655,7 +5664,8 @@ FROM
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
-    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd),
+    environment: { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd),
+
       memory: memoryFacts(environmentStart, environmentEnd) },
 
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),

@@ -2,7 +2,7 @@ import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Wait } from 'testcontainers';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { containerProblems, hostLimits } from './environment.js';
+import { cleanupProblems, containerProblems, hostLimits, isolation, startGate, withSiblings } from './environment.js';
 
 const execute = promisify(execFile);
 
@@ -25,7 +25,24 @@ export function databaseContainer(image, limits, { database, username, password 
     .withWaitStrategy(Wait.forAll([Wait.forSuccessfulCommand(`PGPASSWORD=${password} pg_isready --host localhost --username ${username} --dbname ${database}`), Wait.forListeningPorts()]));
 }
 
+// The checks before the database starts (SOP 0019): the containers of an earlier run on the
+// CPUs of this run, the start gate, and the isolation label. Each check uses the CPU list of
+// the limits and the SMT siblings of its CPUs. Without a CPU list, the run is shared, and has
+// no gate.
+export async function preflight(limits)
+{
+  if (!limits.cpuset) return { isolation: isolation(null, []), gate: null, problems: [] };
+  const cpus = withSiblings(limits.cpuset);
+  const ids = (await execute('docker', ['ps', '--quiet', '--filter', 'label=eventlog.qa.run'], { timeout: 10000 })).stdout.split('\n').filter(Boolean);
+  const inspects = ids.length ? JSON.parse((await execute('docker', ['inspect', ...ids], { timeout: 10000 })).stdout) : [];
+  const problems = cleanupProblems(inspects, cpus, limits.cgroupParent);
+  const gate = await startGate({ cpus });
+  if (!gate.passed) problems.push(gate.reason);
+  return { isolation: isolation(limits.cpuset, cpus), gate, problems };
+}
+
 // Reads the container with docker inspect, and throws when it differs from the limits.
+
 export async function verifyDatabaseContainer(id, limits)
 {
   const [inspect] = JSON.parse((await execute('docker', ['inspect', id], { timeout: 10000 })).stdout);

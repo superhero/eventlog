@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ancestorLimits, atMemoryLimit, cgroupDirectory, cgroupFiles, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName } from './environment.js';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -223,7 +223,74 @@ test('without the host files, the sql or the exec collector reads the same count
   }
 });
 
+test('a wrong mask: another slice can use a reserved CPU, or an ancestor does not have it', () =>
+{
+  const masks = mask => cgroupTree({ 'system.slice': { 'cpuset.cpus.effective': mask }, 'user.slice': { 'cpuset.cpus.effective': '0-3,8-11\n' }, 'init.scope': { 'cpuset.cpus.effective': '0-3,8-11\n' } });
+  const reservedRoot = masks('0-3,8-11\n'), wrongRoot = masks('0-15\n'), emptyRoot = cgroupTree({});
+  try
+  {
+    assert.deepEqual(isolation('4,12', [4, 12], reservedRoot), { label: 'reserved', reasons: [] });
+    assert.deepEqual(isolation('4,12', [4, 12], wrongRoot), { label: 'pinned', reasons: ['system.slice can use the CPUs 4,12'] });
+    assert.equal(isolation('4,12', [4, 12], emptyRoot).label, 'pinned');
+    assert.deepEqual(isolation(null, []), { label: 'shared', reasons: [] });
+  }
+  finally
+  {
+    for (const root of [reservedRoot, wrongRoot, emptyRoot]) rmSync(root, { recursive: true, force: true });
+  }
+  const pair = { ...reserved, cpuset: '4,12' };
+  const ancestors = cpuset => ({ host: {}, database: { ...parseDatabaseCounters({ ...reservedFiles, cpuset_effective: '4,12\n' }), ancestors: [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: cpuset }] } });
+  assert.deepEqual(environmentProblems(pair, ancestors('4-7,12-15'), ancestors('4-7,12-15')), []);
+  assert.match(environmentProblems(pair, ancestors('4-7'), ancestors('4-7')).join(), /the ancestor bench.slice has the CPUs 4-7, not each CPU asked/u);
+});
+
+test('unexpected activity on a reserved CPU fails the start gate after three tries', async () =>
+{
+  // Each read of /proc/stat adds 50 busy and 50 idle ticks to cpu4, and 100 idle ticks to cpu12.
+  let reads = 0;
+  const stat = () =>
+  {
+    reads++;
+    return `cpu  0 0 0 0 0 0 0 0 0 0\ncpu4 ${50 * reads} 0 0 ${50 * reads} 0 0 0 0 0 0\ncpu12 0 0 0 ${100 * reads} 0 0 0 0 0 0\n`;
+  };
+  const wait = async () =>
+  {};
+  const failed = await startGate({ cpus: [4, 12], limit: 0.05, stat, wait });
+  assert.equal(failed.passed, false);
+  assert.equal(failed.tries.length, 3);
+  assert.match(failed.reason, /the start gate failed 3 times: CPU 4 was 50.0 % busy, above the limit of 5.0 %/u);
+  assert.deepEqual(failed.tries[0].shares, { 4: 0.5, 12: 0 });
+  // Without a limit, the gate records one try and passes.
+  const recorded = await startGate({ cpus: [4, 12], limit: null, stat, wait });
+  assert.equal(recorded.passed, true);
+  assert.equal(recorded.tries.length, 1);
+  assert.equal(GATE_LIMIT, null);
+  // iowait is not busy time, and a counter that goes down gives no share.
+  assert.deepEqual(busyShares('cpu4 10 0 0 10 80 0 0 0\n', 'cpu4 20 0 0 20 160 0 0 0\n', [4, 5]), { 4: 0.1, 5: null });
+  assert.deepEqual(busyShares('cpu4 20 0 0 20 0 0 0 0\n', 'cpu4 10 0 0 40 0 0 0 0\n', [4]), { 4: null });
+});
+
+test('a missing mandatory counter is a problem only on a CPU list', () =>
+{
+  const missing = { ...reservedFiles, memory_events: 'low 0\n' };
+  assert.deepEqual(mandatoryCounters.filter(key => parseDatabaseCounters(reservedFiles)[key] === null), []);
+  assert.match(environmentProblems(reserved, record(missing), record(reservedFiles)).join(), /at the start, the mandatory counter memory_events_max is not known/u);
+  assert.deepEqual(environmentProblems(defaults, record({ ...quotaFiles, memory_events: 'low 0\n' }), record(quotaFiles)), []);
+  // A quota or a memory limit that differs from the one asked.
+  assert.match(environmentProblems({ ...defaults, cpu: 2 }, record(quotaFiles), record(quotaFiles)).join(), /the CPU quota is 0.5, not the quota asked, 2/u);
+  assert.match(environmentProblems({ ...defaults, memoryGiB: 4 }, record(quotaFiles), record(quotaFiles)).join(), /the memory limit is 1073741824, not 4294967296/u);
+});
+
+test('a failed cleanup: a container of an earlier run can still use a CPU of the run', () =>
+{
+  const container = (name, cpuset, parent = '', labels = { 'eventlog.qa.run': 'micro' }) => ({ Name: name, Config: { Labels: labels }, HostConfig: { CpusetCpus: cpuset, CgroupParent: parent } });
+  assert.deepEqual(cleanupProblems([container('/old', '4-6'), container('/other', '0-3'), container('/service', '4,12', '', {})], [4, 12]), ['the container /old of an earlier run can still use the CPUs 4']);
+  assert.deepEqual(cleanupProblems([container('/slice', '', 'bench.slice')], [4, 12], 'bench.slice'), ['the container /slice of an earlier run can still use the CPUs 4,12']);
+  assert.deepEqual(cleanupProblems([container('/slice', '', 'bench.slice')], [4, 12]), []);
+});
+
 test('a new memory limit event marks the run', () =>
+
 
 
 {

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { loadavg, release } from 'node:os';
 import { dirname, join, relative } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 // The environment of a benchmark run (RFC 0061): the CPU list and the slice of the database,
 // the settings and the counters of the host, and the cgroup counters of the database. This
@@ -323,14 +324,34 @@ const change = (start, end, key) =>
   return typeof before === 'number' && typeof after === 'number' ? after - before : null;
 };
 
+// The counters that a run on a CPU list must have, from each collector (SOP 0019). Without
+// one of them, the run cannot prove its configuration.
+export const mandatoryCounters = ['cpu_max', 'memory_max', 'swap_max', 'usage_usec', 'nr_throttled', 'memory_events_max', 'memory_events_oom_kill'];
+
 // The reasons why the configuration of a run is not the one asked. Each record is
-// { host, database }; end can be the start record.
+// { host, database }; end can be the start record. A counter that is not known is a problem
+// only when it is mandatory, and only on a CPU list. The host collector also gives the limits
+// of the ancestors, which limit the container too.
 export function environmentProblems(limits, start, end)
 {
   const problems = [];
+  const bytes = typeof limits.memoryGiB === 'number' ? limits.memoryGiB * 1024 ** 3 : null;
+  const asked = expand(limits.cpuset ?? null);
   for (const [moment, record] of [['start', start], ['end', end]])
   {
     const database = record?.database ?? {};
+    if (bytes !== null && (typeof database.memory_max === 'number' && database.memory_max !== bytes || database.memory_max === 'max'))
+      problems.push(`at the ${moment}, the memory limit is ${database.memory_max}, not ${bytes}`);
+    if (typeof limits.cpu === 'number' && (database.cpu_max === 'max' || typeof database.cpu_max === 'number' && Math.abs(database.cpu_max - limits.cpu) > 1e-9))
+      problems.push(`at the ${moment}, the CPU quota is ${database.cpu_max}, not the quota asked, ${limits.cpu}`);
+    for (const ancestor of database.ancestors ?? [])
+    {
+      if (typeof ancestor.cpu_max === 'number' && (typeof limits.cpu !== 'number' || ancestor.cpu_max < limits.cpu)) problems.push(`at the ${moment}, the ancestor ${ancestor.path} has a CPU quota of ${ancestor.cpu_max}`);
+      if (typeof ancestor.memory_max === 'number' && bytes !== null && ancestor.memory_max < bytes) problems.push(`at the ${moment}, the ancestor ${ancestor.path} has a memory limit of ${ancestor.memory_max}, less than ${bytes}`);
+      const allowed = expand(ancestor.cpuset_effective);
+      if (asked && allowed && asked.some(cpu => !allowed.includes(cpu))) problems.push(`at the ${moment}, the ancestor ${ancestor.path} has the CPUs ${ancestor.cpuset_effective}, not each CPU asked, ${limits.cpuset}`);
+    }
+    if (limits.cpuset) for (const key of mandatoryCounters.filter(name => database[name] === null || database[name] === undefined)) problems.push(`at the ${moment}, the mandatory counter ${key} is not known`);
     if (limits.cpuset && JSON.stringify(expand(database.cpuset_effective)) !== JSON.stringify(expand(limits.cpuset)))
       problems.push(`at the ${moment}, the CPU list in effect is ${database.cpuset_effective ?? 'not known'}, not the list asked, ${limits.cpuset}`);
     // Docker inspect also checks the swap limit, so only a value that is not 0 is a problem.
@@ -371,4 +392,100 @@ export function memoryFacts(start, end)
     io_pressure_some_us: delta('io_pressure_some_us'), io_pressure_full_us: delta('io_pressure_full_us'),
     end: { memory_current: gauge('memory_current'), memory_peak: gauge('memory_peak'), anon: gauge('anon'), file: gauge('file'), kernel: gauge('kernel'), shmem: gauge('shmem') },
   };
+}
+
+// The limit of the start gate (SOP 0019): the largest busy share of each reserved CPU and its
+// siblings before the database starts. Null until a pilot sets it, and the gate then only
+// records. Commit a limit before the first run that it judges.
+export const GATE_LIMIT = null;
+
+// The busy and the total time of each CPU in the text of /proc/stat, in ticks. Busy is user,
+// nice, system, irq, softirq and steal. iowait is idle time, and user and nice already count
+// the guest time.
+export function cpuTimes(stat)
+{
+  return Object.fromEntries((stat ?? '').split('\n').filter(line => /^cpu\d+ /u.test(line)).map(line =>
+  {
+    const [name, ...values] = line.trim().split(/\s+/u);
+    const [user, nice, system, idle, iowait, irq, softirq, steal = 0] = values.map(Number);
+    const busy = user + nice + system + irq + softirq + steal;
+    return [name, { busy, total: busy + idle + iowait }];
+  }));
+}
+
+// The busy share of each CPU between two texts of /proc/stat. A share is null when its CPU is
+// missing, when a counter went down, or when no tick passed.
+export function busyShares(before, after, cpus)
+{
+  const first = cpuTimes(before), last = cpuTimes(after);
+  return Object.fromEntries(cpus.map(cpu =>
+  {
+    const a = first[`cpu${cpu}`], b = last[`cpu${cpu}`];
+    const total = a && b ? b.total - a.total : 0;
+    return [cpu, total > 0 && b.busy >= a.busy ? (b.busy - a.busy) / total : null];
+  }));
+}
+
+// The reasons why one try of the start gate fails. Without a limit, a try never fails.
+export function gateReasons(shares, limit)
+{
+  if (limit === null) return [];
+  return Object.entries(shares).flatMap(([cpu, share]) => share === null ? [`the busy share of CPU ${cpu} is not known`]
+    : share > limit ? [`CPU ${cpu} was ${(share * 100).toFixed(1)} % busy, above the limit of ${(limit * 100).toFixed(1)} %`] : []);
+}
+
+// The start gate (SOP 0019): the busy share of each CPU over a short span, before the
+// database starts. After three failed tries, the gate fails with its reason. Without a limit,
+// it records one try and passes.
+export async function startGate({ cpus, limit = GATE_LIMIT, spanMs = 1000, tries = 3, stat = () => read('/proc/stat'), wait = delay })
+{
+  const record = { cpus: cpus.join(','), limit, span_ms: spanMs, tries: [] };
+  for (let attempt = 1; attempt <= tries; attempt++)
+  {
+    const before = stat();
+    await wait(spanMs);
+    const shares = busyShares(before, stat(), cpus);
+    const reasons = gateReasons(shares, limit);
+    record.tries.push({ shares, reasons });
+    if (!reasons.length) return { ...record, passed: true, reason: null };
+  }
+  return { ...record, passed: false, reason: `the start gate failed ${tries} times: ${record.tries.at(-1).reasons.join('; ')}` };
+}
+
+// A CPU list and the SMT siblings of its CPUs, from the topology of the host.
+export function withSiblings(list, cpuRoot = '/sys/devices/system/cpu')
+{
+  const cpus = new Set(expand(list) ?? []);
+  for (const cpu of [...cpus]) for (const sibling of expand(read(join(cpuRoot, `cpu${cpu}`, 'topology/thread_siblings_list'))) ?? []) cpus.add(sibling);
+  return [...cpus].sort((a, b) => a - b);
+}
+
+// The isolation of a run (SOP 0019): reserved when the other slices of the host cannot use its
+// CPUs or their siblings, pinned when they can or when that is not known, and shared without a
+// CPU list. The reasons say why a run on a CPU list is not reserved.
+export function isolation(cpuset, cpus, root = cgroupRoot())
+{
+  if (!cpuset) return { label: 'shared', reasons: [] };
+  const reasons = [];
+  for (const slice of ['system.slice', 'user.slice', 'init.scope'])
+  {
+    const other = expand(read(join(root, slice, 'cpuset.cpus.effective')));
+    const shared = other === null ? null : cpus.filter(cpu => other.includes(cpu));
+    if (shared === null) reasons.push(`the CPUs of ${slice} are not known`);
+    else if (shared.length) reasons.push(`${slice} can use the CPUs ${shared.join(',')}`);
+  }
+  return { label: reasons.length ? 'pinned' : 'reserved', reasons };
+}
+
+// The containers of an earlier run that can still use a CPU of this run: a failed cleanup.
+// Each record is from docker inspect. A container in the slice of the run with no CPU list
+// can use each CPU of the slice.
+export function cleanupProblems(inspects, cpus, cgroupParent = null)
+{
+  return inspects.filter(inspect => inspect.Config?.Labels?.['eventlog.qa.run'] !== undefined).flatMap(inspect =>
+  {
+    const list = expand(inspect.HostConfig?.CpusetCpus || null);
+    const shared = list === null ? cgroupParent && inspect.HostConfig?.CgroupParent === cgroupParent ? cpus : [] : list.filter(cpu => cpus.includes(cpu));
+    return shared.length ? [`the container ${inspect.Name} of an earlier run can still use the CPUs ${shared.join(',')}`] : [];
+  });
 }

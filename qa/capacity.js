@@ -11,7 +11,7 @@ import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
-import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
 import { atMemoryLimit, counterReader, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
@@ -925,7 +925,12 @@ try
   }
   report.environment.generator_cpu_quota = ownQuota === null ? null : Math.min(1, ownQuota);
   report.environment.generator_allocation = { cpu_quota: ownQuota, logical_cpus: availableParallelism() };
+  // The checks before the database starts (SOP 0019). The report keeps their result.
+  report.environment.preflight = await preflight(options.limits);
+  report.environment.isolation = report.environment.preflight.isolation.label;
+  if (report.environment.preflight.problems.length) throw new Error(`the checks before the start failed: ${report.environment.preflight.problems.join('; ')}`);
   // The common database container (RFC 0061): no swap, 4096 PIDs, and no health check after the
+
   // start. Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit
   // must hold 100 connections on a host with many CPUs.
   container = await databaseContainer('eventlog-qa-postgres:local', options.limits, { database: 'capacity', username: 'capacity_admin', password: 'qa-only' })

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
-import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
+import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
 import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
@@ -480,6 +480,14 @@ try
   if (baselineFile && resolve(baselineFile) === resolve(output)) throw new Error('the baseline is also the output file: give another OUTPUT');
   // The baseline is read once, and checked unchanged at the end.
   const baseline = baselineFile ? { file: baselineFile, sha256: hash(baselineFile), report: JSON.parse(readFileSync(baselineFile, 'utf8')) } : null;
+  // The checks before the database starts (SOP 0019). A failed check writes a report with its
+  // reasons, and starts no database.
+  const checks = await preflight(limits);
+  if (checks.problems.length)
+  {
+    report = { database_limits: limits, environment: { preflight: checks } };
+    throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
+  }
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'bench_base', username: 'bench_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'latency' })
     .withStartupTimeout(120000)
@@ -503,7 +511,8 @@ try
     packages: Object.fromEntries(['ajv', 'avro-js', 'pg'].map(name => [name, JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8')).version])),
     database: await versions(),
     database_limits: { ...limits, container: containerRecord },
-    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart },
+    environment: { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart },
+
     machine: { cpus: cpus().length, memory_gib: Math.round(totalmem() / 2 ** 30), load_start: loadavg() },
     validity_limits: LIMITS,
     workload: { window_ms: WINDOW_MS, drain_ms: DRAIN_MS, warmup_ms: WARMUP_MS, writer_statement_timeout_ms: 1000, writer_lock_timeout_ms: 750, conditions: CONDITIONS, pairs: PAIRS, engine_rounds: ROUNDS },

@@ -5,7 +5,8 @@ Serves: ADR A03, A06, A09
 ## Intent
 
 Performance claims rest on measurements that can be repeated and trusted. A result that
-fails the validity checks is not evidence.
+fails the validity checks is not evidence. A run on reserved CPUs also follows SOP 0019: the
+host procedure, the evidence and the environment rules.
 
 ## Scenarios
 
@@ -233,8 +234,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    the change first on the isolated result. For the overall result, report successful
    throughput, latency percentiles, sample counts, paired ratios and their spread, with
    drain completions and failed calls reported separately. Give the environment of each
-   run: the host, the CPU list, the quota, and the `environment` block of the report
-   (RFC 0061). Raw reports stay in
+   run: the host, the CPU list, the quota, the isolation label, and the `environment` block
+   of the report (RFC 0061, SOP 0019). Raw reports stay in
+
    `.agents/benchmarks/` during development. Record the runtime and the observed use of each
    resource in the backlog item or the RFC, so the next estimate has a measured basis (RFC
    0064).
