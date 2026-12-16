@@ -486,15 +486,15 @@ When('the test kills consumer {string} while the connection watcher runs, and no
   await (await world.run()).kill(victim, 'SIGKILL');
 });
 
-// The interval comes from the command of the job, so a change of the job does not need a
-// change here.
+// The interval comes from the setting connection_watcher.interval_ms, which each run of the
+// watcher reads (RFC 0058), so a change of the setting does not need a change here.
 Then('consumer {string} gets the item with attempt {int} within {int} intervals of the connection watcher', async (world: ChaosWorld, consumer: string, attempt: number, intervals: number) =>
 {
   const run = await world.run();
   const owner = await world.owner();
-  const command = (await owner.query<{ command: string }>("SELECT\n  j.command\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher'")).rows[0]?.command ?? '';
-  const seconds = Number(/every => '(\d+) seconds?'/u.exec(command)?.[1]);
-  assert.ok(seconds > 0, `the connection watcher job runs "${command}", without "every => '<n> seconds'"`);
+  const milliseconds = Number((await owner.query<{ value: number }>("SELECT\n  (system_setting_value ('connection_watcher.interval_ms'))::INTEGER AS value")).rows[0]?.value);
+  assert.ok(milliseconds > 0, `the setting connection_watcher.interval_ms is ${milliseconds}, not a positive number of milliseconds`);
+  const seconds = milliseconds / 1000;
   const receiver = world.named.get(consumer);
   const group = [...world.groups.values()][0]?.name ?? '';
   const eventId = run.producers[0]?.get(world.items[0]?.root ?? '') ?? '';
