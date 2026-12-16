@@ -13,7 +13,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
+import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -3790,8 +3790,11 @@ try
   {});
   await client.connect();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a step runs.
-  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(client) });
+  // stops before a step runs. The counters come from the host, or from the database when the
+  // host files are not visible (issue #17).
+  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
+  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+
   const environmentStart = await environment();
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);

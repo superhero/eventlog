@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { loadavg, release } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 
 // The environment of a benchmark run (RFC 0061): the CPU list and the slice of the database,
 // the settings and the counters of the host, and the cgroup counters of the database. This
@@ -217,14 +218,102 @@ export const cgroupFiles = {
   memory_pressure: 'memory.pressure',
 };
 
-// The cgroup counters of the database container, read in the database.
-export async function databaseCounters(client)
+// The text of the cgroup files, read with pg_read_file in the database.
+async function sqlRow(client)
 {
   const files = Object.entries(cgroupFiles).map(([key, file]) => `  pg_catalog.pg_read_file('/sys/fs/cgroup/${file}', TRUE) AS ${key}`);
   const text = `SELECT\n${files.join(',\n')};`;
   const { rows: [row] } = await client.query(text);
-  return parseDatabaseCounters(row);
+  return row;
 }
+
+// The text of the cgroup files from the output of the exec collector: each file that exists
+// follows a line "==> <file>".
+export function parseSections(output)
+{
+  const keys = Object.fromEntries(Object.entries(cgroupFiles).map(([key, file]) => [file, key]));
+  const parts = {};
+  let key = null;
+  for (const line of output.split('\n'))
+  {
+    const header = /^==> (\S+)$/u.exec(line);
+    if (header)
+    {
+      key = keys[header[1]] ?? null;
+      if (key) parts[key] = [];
+    }
+    else if (key) parts[key].push(line);
+  }
+  return Object.fromEntries(Object.entries(parts).map(([name, lines]) => [name, lines.join('\n')]));
+}
+
+// The root of the cgroup tree of the host. The runner of an adapter can mount it at another
+// path (QA_CGROUP_ROOT).
+export const cgroupRoot = () => process.env.QA_CGROUP_ROOT || '/sys/fs/cgroup';
+
+// The cgroup directory of a container under the root of the host, or null. The systemd driver
+// names it <slice>/docker-<id>.scope, the cgroupfs driver <parent>/<id>. A process in a
+// container with its own cgroup view does not see it.
+export function cgroupDirectory(id, cgroupParent = null, root = cgroupRoot())
+{
+  const paths = [`${cgroupParent ?? 'system.slice'}/docker-${id}.scope`, `${cgroupParent ?? 'docker'}/${id}`];
+  return paths.map(path => join(root, path)).find(path => existsSync(join(path, 'cgroup.procs'))) ?? null;
+}
+
+// The text of the cgroup files of one directory, by key.
+export function readCgroupFiles(directory)
+{
+  return Object.fromEntries(Object.entries(cgroupFiles).map(([key, file]) => [key, read(join(directory, file))]));
+}
+
+// The limits of each ancestor of a cgroup directory, from its parent to the level below the
+// root. A quota, a memory limit or a CPU list of an ancestor also limits the container.
+export function ancestorLimits(directory, root = cgroupRoot())
+{
+  const limits = [];
+  for (let path = dirname(directory); relative(root, path) && !relative(root, path).startsWith('..'); path = dirname(path))
+  {
+    const counters = parseDatabaseCounters({ cpu_max: read(join(path, 'cpu.max')), memory_max: read(join(path, 'memory.max')), swap_max: read(join(path, 'memory.swap.max')), cpuset_effective: read(join(path, 'cpuset.cpus.effective')) });
+    limits.push({ path: relative(root, path), cpu_max: counters.cpu_max, memory_max: counters.memory_max, swap_max: counters.swap_max, cpuset_effective: counters.cpuset_effective });
+  }
+  return limits;
+}
+
+// A reader of the cgroup counters of a database container (issue #17). The host collector
+// reads the files of the host, outside the container, so it adds no work to the database, and
+// it also reads the ancestors. Without the directory, the sql collector reads the files with
+// pg_read_file in the database, or the exec collector with cat in the container. Each record
+// names its collector, the duration of the read, and the time after it (at_ms).
+export function counterReader({ id, cgroupParent = null, client = null, container = null, root = cgroupRoot() })
+{
+  const directory = cgroupDirectory(id, cgroupParent, root);
+  const files = Object.values(cgroupFiles).join(' ');
+  return async () =>
+  {
+    const started = performance.now();
+    let collector, row, ancestors = null;
+    if (directory)
+    {
+      collector = 'host';
+      row = readCgroupFiles(directory);
+      ancestors = ancestorLimits(directory, root);
+    }
+    else if (client)
+    {
+      collector = 'sql';
+      row = await sqlRow(client);
+    }
+    else
+    {
+      collector = 'exec';
+      const result = await container.exec(['sh', '-c', `for file in ${files}; do if [ -r "/sys/fs/cgroup/$file" ]; then echo "==> $file"; cat "/sys/fs/cgroup/$file"; fi; done`]);
+      row = result.exitCode ? {} : parseSections(result.output);
+    }
+    const at = performance.now();
+    return { ...parseDatabaseCounters(row), collector, read_ms: at - started, at_ms: at, ancestors };
+  };
+}
+
 
 // The change of one counter of the database from the start to the end, or null when one of the
 // two values is not known.

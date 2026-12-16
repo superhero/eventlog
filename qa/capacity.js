@@ -10,9 +10,9 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
+import { atMemoryLimit, counterReader, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -119,13 +119,15 @@ function progress(id, eventId, group)
     }
   });
 }
-// Each sample has its own time, so the interval ends at the last sample.
+// The cgroup counters of the database, read on the host, or with exec in the container when
+// the host files are not visible (issue #17). Each sample has its own time (at_ms), so the
+// interval ends at the last sample.
+let readCounters;
 async function sampleResources()
 {
-  const result = await container.exec(['cat', '/sys/fs/cgroup/cpu.stat', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.peak', '/sys/fs/cgroup/memory.max']);
-  const at = performance.now();
-  const counters = result.exitCode ? null : resourceCounters(result.output);
-  return counters && { ...counters, at_ms: at };
+  const counters = await readCounters();
+  delete counters.ancestors;
+  return Number.isFinite(counters.usage_usec) ? counters : null;
 }
 // With distinct groups, each aggregate has its own group, so each event goes to one group.
 function groupsPerEvent(test)
@@ -936,7 +938,9 @@ try
   await connectAdmin();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
   // stops before a measurement.
-  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(admin) });
+  readCounters = counterReader({ id: container.getId(), cgroupParent: options.limits.cgroupParent, container });
+  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+
   report.environment.host_settings = hostSettings();
   report.environment.start = await environment();
   report.environment.allocation = effectiveAllocation(report.environment.start.database, options.limits);

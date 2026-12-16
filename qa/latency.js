@@ -8,7 +8,7 @@ import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
+import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
 // the Ajv and Avro engines under the same workloads (tests/schema-validation-latency.feature).
@@ -489,8 +489,11 @@ try
   const containerRecord = await verifyDatabaseContainer(container.getId(), limits);
   await prepareTemplates();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a measurement.
-  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(admin) });
+  // stops before a measurement. The counters come from the host, or from the database when the
+  // host files are not visible (issue #17).
+  const readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
+  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+
   const environmentStart = await environment();
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);

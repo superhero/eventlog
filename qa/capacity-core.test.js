@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { capacityOptions, workloads, percentiles, resourceCounters, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -149,15 +149,6 @@ test('separate in-window commits from drained responses and label sparse percent
   assert.equal(percentiles([]).p99_ms, null);
   assert.equal(percentiles([10, 1, 3, 2]).p50_ms, 2);
   assert.equal(percentiles(Array.from({ length: 1000 }, (_, i) => i + 1)).p99_ms, 990);
-});
-
-test('parse cgroup CPU/memory counters and reject unavailable measurements', () =>
-{
-  assert.deepEqual(resourceCounters('usage_usec 123\nuser_usec 100\nsystem_usec 23\nnr_throttled 2\nthrottled_usec 45\n1024\n2048\n1073741824\n'), {
-    usage_usec: 123, user_usec: 100, system_usec: 23, nr_throttled: 2, throttled_usec: 45,
-    memory_current_bytes: 1024, container_lifetime_peak_bytes: 2048, memory_limit_bytes: 1073741824,
-  });
-  assert.equal(resourceCounters('unavailable'), null);
 });
 
 test('database CPU time for each committed event, or null without counters or events', () =>

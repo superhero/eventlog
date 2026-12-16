@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atMemoryLimit, cgroupFiles, containerProblems, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memoryFacts, memorySize, parseDatabaseCounters, sliceName } from './environment.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ancestorLimits, atMemoryLimit, cgroupDirectory, cgroupFiles, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -160,7 +163,68 @@ test('a new OOM kill is a problem, but limit events alone are not', () =>
   assert.deepEqual(environmentProblems(defaults, record({}), record(killed)), []);
 });
 
+// A cgroup tree of a host in a temporary directory: the files of each directory, by path.
+const cgroupTree = tree =>
+{
+  const root = mkdtempSync(join(tmpdir(), 'eventlog-cgroup-'));
+  for (const [path, files] of Object.entries(tree))
+  {
+    mkdirSync(join(root, path), { recursive: true });
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, path, file), text);
+  }
+  return root;
+};
+const containerFiles = Object.fromEntries(Object.entries(cgroupFiles).filter(([key]) => key in reservedFiles).map(([key, file]) => [file, reservedFiles[key]]));
+
+test('the host collector finds the cgroup directory of the container and reads its ancestors', async () =>
+{
+  const root = cgroupTree({ 'bench.slice': { 'cpu.max': 'max 100000\n', 'memory.max': 'max\n', 'cpuset.cpus.effective': '4-7,12-15\n' }, 'bench.slice/docker-abc.scope': { 'cgroup.procs': '', ...containerFiles }, 'docker/def': { 'cgroup.procs': '' } });
+  try
+  {
+    assert.equal(cgroupDirectory('abc', 'bench.slice', root), join(root, 'bench.slice/docker-abc.scope'));
+    // The cgroupfs driver.
+    assert.equal(cgroupDirectory('def', null, root), join(root, 'docker/def'));
+    assert.equal(cgroupDirectory('abc', null, root), null);
+    assert.deepEqual(ancestorLimits(join(root, 'bench.slice/docker-abc.scope'), root), [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: '4-7,12-15' }]);
+    const record = await counterReader({ id: 'abc', cgroupParent: 'bench.slice', root })();
+    assert.equal(record.collector, 'host');
+    assert.equal(record.cpuset_effective, '4-6');
+    assert.equal(record.memory_max, 1073741824);
+    assert.equal(record.ancestors.length, 1);
+    assert.ok(record.read_ms >= 0 && record.at_ms > 0);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('without the host files, the sql or the exec collector reads the same counters', async () =>
+{
+  const root = cgroupTree({});
+  try
+  {
+    const client = { query: async () => ({ rows: [reservedFiles] }) };
+    const sql = await counterReader({ id: 'abc', client, root })();
+    assert.equal(sql.collector, 'sql');
+    assert.equal(sql.ancestors, null);
+    const output = Object.entries(containerFiles).map(([file, text]) => `==> ${file}\n${text}`).join('');
+    const exec = await counterReader({ id: 'abc', container: { exec: async () => ({ exitCode: 0, output }) }, root })();
+    assert.equal(exec.collector, 'exec');
+    const strip = ({ collector, read_ms, at_ms, ancestors, ...counters }) => counters;
+    assert.deepEqual(strip(exec), strip(sql));
+    // A file that does not exist has no section, so its counters are null.
+    assert.deepEqual(parseSections('==> memory.max\nmax\n==> other\n1\n'), { memory_max: 'max' });
+    assert.equal(parseDatabaseCounters(parseSections('')).memory_max, null);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a new memory limit event marks the run', () =>
+
 
 {
   const more = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 670176') };

@@ -180,15 +180,6 @@ export function percentiles(values)
     p95_sufficient_samples: sorted.length >= 200, p99_sufficient_samples: sorted.length >= 1000 };
 }
 
-export function resourceCounters(output)
-{
-  const cpu = Object.fromEntries([...output.matchAll(/^(\w+) (\d+)$/gm)].map(match => [match[1], Number(match[2])]));
-  const memory = output.split('\n').filter(line => /^(\d+|max)$/.test(line));
-  if (!Number.isFinite(cpu.usage_usec) || memory.length !== 3) return null;
-  return { ...cpu, memory_current_bytes: Number(memory[0]), container_lifetime_peak_bytes: Number(memory[1]),
-    memory_limit_bytes: memory[2] === 'max' ? null : Number(memory[2]) };
-}
-
 // Database CPU time for each committed event. Load from other processes slows the database,
 // but it then commits fewer events in the same CPU time, so this changes far less than the
 // commit rate does. Null when the counters or the events are missing.
