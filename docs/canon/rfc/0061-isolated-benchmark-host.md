@@ -364,6 +364,35 @@ The throttle rule of RFC 0053 stays the only rule for each round.
 - Later, the adapter runs the `make` target, and an RFC gives the `make` command and names the
   host. That closes difference D2.
 
+## Session of 2026-12-16
+
+### Gate pilot (issue #18)
+
+SOP 0019, "Setting the gate limit". The rule was committed before the samples of state B
+(`ac23349`). The samples of state A were taken at 03:08, before the rule, and the rule uses
+them only to check that the gate can tell the two states apart.
+
+- **State A:** no reservation, no benchmark container, 03:08:50 to 03:09:51 (CET). Load 0.13
+  at the start.
+- **State B:** the reservation of "Host commands" (set at 03:24 to 03:25, read back with
+  checks 2 and 3), no benchmark container, 03:25:07 to 03:26:08. Load 4.36 at the start.
+- **Samples:** 61 reads of the lines `cpu4` and `cpu12` of `/proc/stat`, 1 s apart, so 60
+  spans for each CPU. `4,12` are the two threads of one core, so the siblings add no CPU.
+- **Shares:** `busyShares` of `qa/environment.js`, in percent of one span:
+
+| State | CPU | Minimum | p25  | Median | p75  | Maximum | Spans above 0 |
+| ----- | --- | ------- | ---- | ------ | ---- | ------- | ------------- |
+| A     | 4   | 8.2     | 10.1 | 11.0   | 12.0 | 15.5    | 60 of 60      |
+| A     | 12  | 8.3     | 10.2 | 11.1   | 12.1 | 14.6    | 60 of 60      |
+| B     | 4   | 0       | 0    | 0      | 0    | 1.0     | 2 of 60       |
+| B     | 12  | 0       | 0    | 0      | 0    | 1.0     | 1 of 60       |
+
+- **Limit:** two times 1.0 % is 2 %, below the floor, so `GATE_LIMIT` is 5 % (0.05). It is
+  below the median of state A (11.0 %), so the gate tells the two states apart.
+- **Effect:** a run on `4,12` with no reservation now fails the gate on sds-01. A pinned run
+  needs a host whose CPUs are idle.
+- The raw samples are machine-local: `.agents/benchmarks/gate-pilot/`.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.

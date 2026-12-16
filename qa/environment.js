@@ -396,9 +396,10 @@ export function memoryFacts(start, end)
 }
 
 // The limit of the start gate (SOP 0019): the largest busy share of each reserved CPU and its
-// siblings before the database starts. Null until a pilot sets it, and the gate then only
-// records. Commit a limit before the first run that it judges.
-export const GATE_LIMIT = null;
+// siblings before the database starts. From the pilot of 2026-12-16 on sds-01 (RFC 0061): the
+// largest share with the reservation was 1.0 %, so the rule of SOP 0019 gives its floor, 5 %.
+// Null makes the gate only record. Change it only with a new pilot, before the runs it judges.
+export const GATE_LIMIT = 0.05;
 
 // The busy and the total time of each CPU in the text of /proc/stat, in ticks. Busy is user,
 // nice, system, irq, softirq and steal. iowait is idle time, and user and nice already count

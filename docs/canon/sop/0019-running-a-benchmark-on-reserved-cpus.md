@@ -56,7 +56,9 @@ on sds-01, `4,12` are the two threads of one core.
      eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 4-7,12-15
    ```
 
-   Without `sudo`, skip this step. The run is then `pinned`, and its report says so.
+   Without `sudo`, skip this step. The run is then `pinned`, and its report says so. The
+   start gate can then fail: without the reservation, the CPUs 4 and 12 of sds-01 were 11 %
+   busy (RFC 0061).
 3. **Run the target** with the CPU list and the slice, for example
    `make bench CPUSET=4,12 CGROUP_PARENT=bench.slice`. `make bench-latency` and
    `make bench-micro` take the same variables. With `CPUSET` and no `CPU`, the database has no
@@ -65,7 +67,8 @@ on sds-01, `4,12` are the two threads of one core.
    each CPU and its siblings from `/proc/stat` for 1 s: user, nice, system, irq, softirq and
    steal, not iowait and not guest. A try fails when a share is above the limit or is not
    known. After three failed tries, the run fails, and its report gives the reason. The limit
-   is `GATE_LIMIT` in `qa/environment.js`. While it is `null`, the gate only records.
+   is `GATE_LIMIT` in `qa/environment.js` (5 % since the pilot of 2026-12-16). When it is `null`, the
+   gate only records.
 5. **Read the result of the checks.** At the start and the end, the run fails when:
    - the CPU list in effect is not the list asked;
    - the swap limit is not 0;

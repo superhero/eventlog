@@ -266,7 +266,8 @@ test('unexpected activity on a reserved CPU fails the start gate after three tri
   const recorded = await startGate({ cpus: [4, 12], limit: null, stat, wait });
   assert.equal(recorded.passed, true);
   assert.equal(recorded.tries.length, 1);
-  assert.equal(GATE_LIMIT, null);
+  // The limit from the pilot of 2026-12-16 (RFC 0061).
+  assert.equal(GATE_LIMIT, 0.05);
   // iowait is not busy time, and a counter that goes down gives no share.
   assert.deepEqual(busyShares('cpu4 10 0 0 10 80 0 0 0\n', 'cpu4 20 0 0 20 160 0 0 0\n', [4, 5]), { 4: 0.1, 5: null });
   assert.deepEqual(busyShares('cpu4 20 0 0 20 0 0 0 0\n', 'cpu4 10 0 0 40 0 0 0 0\n', [4]), { 4: null });
