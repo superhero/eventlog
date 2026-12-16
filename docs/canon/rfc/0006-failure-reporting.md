@@ -1,6 +1,7 @@
 # RFC 0006: Failure reporting and retries
 
-2026-11-09 to 2026-11-23 · Developer and Claude Code · Outcome: ADR B03. Kept connection: not done
+2026-11-09 to 2026-11-23 · Developer and Claude Code · Outcome: ADR A07 (superseded by RFC 0041),
+B03. Kept connection: not done
 
 - **Finding:** wrappers return failures instead of raising, so transient errors (40P01,
   40001, 55P03) never reach retry logic. `failure_raise` is used only by a test.

@@ -1,6 +1,6 @@
 # RFC 0018: PostgreSQL extensions
 
-2026-11-10 · Developer and Claude Code · Outcome: ADR A05, A06
+2026-11-10 · Developer and Claude Code · Outcome: ADR A05, A06, A07 (A07 superseded by RFC 0041)
 
 - **Developer:** the solution includes pgTAP and pg_stat_statements. pgvector, hstore and
   ltree are being considered (local note in `.agents/notes/`).

@@ -1,6 +1,7 @@
 # RFC 0048: Terms in context for consumer work and time
 
-2026-12-02 · Developer and Claude Code · Outcome: accepted, entries added 2026-12-02 · Reviewed 2026-12-02
+2026-12-02 · Developer and Claude Code · Outcome: accepted, entries added 2026-12-02; open: code
+names, database term · Reviewed 2026-12-02
 
 The handbook uses generic words as concepts of the model: work, publication, due work,
 deadline, expiry, pace, schedule and event database. None of them is in the ubiquitous

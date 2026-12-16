@@ -1,6 +1,7 @@
 # RFC 0045: Structure of the documentation
 
-2026-11-29 · Developer and Claude Code · Outcome: merged into `docs/` on 2026-12-02, ADR A01
+2026-11-29 · Developer and Claude Code · Outcome: merged into `docs/` on 2026-12-02, ADR A01,
+SOP 0015; open: a guide for schedules, the SDK in the handbook
 
 The new documentation was written in `docs-tmp/`, and then merged into `docs/`. The readers are the
 developers who use or change the system.

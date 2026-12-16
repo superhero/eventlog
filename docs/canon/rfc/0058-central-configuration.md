@@ -323,7 +323,7 @@ control is from 0.98 to 1.02.
 | Retry pause                                    | `setting-retry`: one conflicting append                              | Constant; table lookup                                                                           | Recorded; only the retry path pays                     |
 
 Then the overall run (`make bench PROFILE=capacity`) of the chosen design against now,
-when the hot-path settings are built (backlog `2-important/010-hot-path-settings.md`).
+when the hot-path settings are built.
 Judge on the isolated steps first (ADR A09).
 
 ### Benchmark runs: limits, set before the run (2026-12-11)

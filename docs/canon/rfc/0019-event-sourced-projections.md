@@ -89,6 +89,10 @@ triggers project them into tables.
 | `consumer coordination` | `event confirmed`                        | `event_id`, `consumer_group_name`, `consumer_id`     | the consumer (writer)                      |
 | `consumer coordination` | `event finalized`                        | `event_id`, `consumer_group_name`, `consumer_id`     | the consumer (writer)                      |
 
+Note (2026-12-16): no job has the name "healing job". The assignment of waiting work
+(RFC 0023) also appends `event assigned`, at a registration, a confirmation, a pacer step
+(RFC 0035) or a round of the connection watcher (RFC 0057).
+
 Initialization registers the contracts of these system events directly, because no
 contract exists yet to validate the first `schema registered` event.
 

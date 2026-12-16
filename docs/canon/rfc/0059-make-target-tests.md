@@ -272,8 +272,7 @@ fable review of the merge at high effort found no defects.
   first call of `connections_identify`. No code of `sql/` or `lineage/` calls `plv8.prepare`,
   so the system does not have this pattern. This change did not check whether a client
   login can run this pattern in a `DO` block or in a plv8 routine of its own. `PUBLIC` keeps
-  `USAGE` on the language plv8, so it is probably possible (backlog item
-  `plv8-crash-by-client-login`).
+  `USAGE` on the language plv8, so it is probably possible.
 - **Also:** a failed micro run prints the crash lines of the server log
   (`qa/server-log.js`). Before, the client saw only "Connection terminated unexpectedly".
 - **`make up` on Linux (found in the same check):** `build.js` wrote `1-settings.sql` and

@@ -138,6 +138,9 @@ limits. A–G and O–Q are from the developer. H–N are added from the work so
   connection check needs `pg_read_all_stats`. Time rules (P, Q) and index builds on full
   tables need pg_cron, which RDS supports after a parameter group change and a reboot
   (RFC 0031, RFC 0035). Adding pg_cron follows SOP 0008.
+- **Note (2026-12-16):** RFC 0041 removed `dblink` and the loopback, so the failure records
+  and the loopback host do not apply now. A live test on RDS is planned (RFC 0049, "Not
+  done").
 
 ### N. Measured at scale
 
@@ -177,6 +180,8 @@ limits. A–G and O–Q are from the developer. H–N are added from the work so
   replays to the same queue, and decides nothing again (RFC 0035).
 - **Limits:** the pace under load is not measured yet (RFC 0035). The job restarts each
   minute, so waiting work can wait about 5 s more then.
+- **Note (2026-12-16):** RFC 0035 measured the pace under load on 2026-11-29: in all 9 cells
+  of the paced workload, the window maximum equals the pace.
 - **Developer:** the pace must not need state-like conditions in triggers. Each event must
   still map to one simple outcome. The window times come from event IDs, so this holds
   (RFC 0036, PS11).
