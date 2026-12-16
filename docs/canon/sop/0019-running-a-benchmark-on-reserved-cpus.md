@@ -112,16 +112,23 @@ sds-01 yet. Until it is, use the `sudo` lines of steps 2 and 7.
 
 ## Setting the gate limit
 
-1. With the CPUs reserved and no benchmark container, record about 1 minute of samples of
-   each reserved CPU and its siblings (no `sudo`), for example for `4,12`:
+1. With no benchmark container, record about 1 minute of samples of each reserved CPU and
+   its siblings (no `sudo`) in two states: A, before the reservation, and B, with the CPUs
+   reserved. For example, for `4,12`:
 
    ```sh
    for i in $(seq 61); do grep -E '^cpu(4|12) ' /proc/stat; sleep 1; done > gate-pilot.txt
    ```
 
-   Compute the busy share of each second as step 4 defines it.
-2. Set `GATE_LIMIT` from the pilot, with the samples in the RFC of the run.
-3. Commit the limit before the first run that it judges.
+2. Compute the busy share of each second with `busyShares` (`qa/environment.js`), the
+   function of the gate.
+3. Set the limit with this rule:
+   - The limit is two times the largest share of state B, rounded up to a whole percent.
+   - The limit is at least 5 %. A span of 1 s has about 100 ticks, so 1 % is one tick.
+   - If the limit is not below the median share of state A, the gate cannot tell the two
+     states apart. Set no limit, and find the cause.
+4. Write the samples, the shares and the limit in the RFC of the run.
+5. Commit the limit before the first run that it judges.
 
 ## Comparisons of the isolation levels
 
