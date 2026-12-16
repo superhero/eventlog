@@ -328,8 +328,8 @@ each 25 minutes.
    order. An older step moves to it before it decides something.
 4. **Start gate.** The load gate of the adapter stays at 8, as a check of headroom only. The
    adapter refuses a run with no slice while the host has reserved CPUs, and a run with a
-   slice while it has none. The busy share of the reserved CPUs is recorded, with no limit
-   yet.
+   slice while it has none. The busy share of the reserved CPUs is the start gate of SOP
+   0019, with a limit of 5 % since the pilot of 2026-12-16.
 5. **Comparisons across the change.** Ratios compare only inside one run, as now.
    Microseconds, CPU shares and capacity rates do not cross the change. A report records
    its environment. Later, `make bench-compare` refuses a reference with another environment.
@@ -339,15 +339,17 @@ each 25 minutes.
 
 ### Environment record and limits (provisional)
 
-Three checks have a limit now. The other records get a limit only after the calibration
-runs, and before the first measured run. A limit that fails with no other work on the host
-is not useful: on 3 CPUs a session waits for its own parallel workers.
+A row with a rule in its limit fails the run. The other records get a limit only after the
+calibration runs, and before the first measured run. A limit that fails with no other work on
+the host is not useful: on 3 CPUs a session waits for its own parallel workers.
 
 | Record                                                        | When                                     | Limit                                                                                                                               |
 | ------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | CPU list of the database, asked and in effect                 | Start, end                               | The same, or the step fails.                                                                                                        |
 | Swap limit of the database                                    | Start                                    | 0, or the step fails.                                                                                                               |
 | Quota pause of the database                                   | Start, end (each repeat in `due-drain`)  | 0 when no quota is asked, or the run fails.                                                                                         |
+| Busy share of the database CPUs and their siblings            | Before the start                         | At most 5 % (`GATE_LIMIT`) in one of three tries of 1 s, or the run fails (SOP 0019).                                               |
+| Isolation label                                               | Start, end                               | The same, or the run fails.                                                                                                         |
 | Other work on the database cores, both threads                | Start, end                               | Recorded, as the CPU counters of the host. The difference is not computed yet.                                                      |
 | CPU, I/O and memory pressure of the database                  | Start, end (each repeat in `due-drain`)  | Recorded.                                                                                                                           |
 | CPU frequency of the database CPUs                            | Start, end (each repeat in `due-drain`)  | Recorded.                                                                                                                           |

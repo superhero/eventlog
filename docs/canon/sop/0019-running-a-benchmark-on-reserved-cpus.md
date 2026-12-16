@@ -41,8 +41,9 @@ on sds-01, `4,12` are the two threads of one core.
 
 ## Steps
 
-1. **Check the host.** `docker ps --filter label=eventlog.qa.run` shows no container. A
-   container of an earlier run on the CPUs of the run fails the run (a failed cleanup).
+1. **Check the host.** Each target does this check before the database starts (`preflight`
+   in `qa/database-container.js`). A container with the label `eventlog.qa.run` that can use
+   a CPU of the run fails the run (a failed cleanup).
 2. **Reserve the CPUs**, as root, for one session (a reboot removes it). The example keeps
    cores 4 to 7 (threads 4-7 and 12-15) for the benchmarks:
 
@@ -52,9 +53,9 @@ on sds-01, `4,12` are the two threads of one core.
    sudo systemctl set-property --runtime user.slice   AllowedCPUs=0-3,8-11
    sudo systemctl set-property --runtime init.scope   AllowedCPUs=0-3,8-11
    cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective   # 0-3,8-11
-   docker run --rm --cgroup-parent bench.slice --entrypoint grep \
-     eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 4-7,12-15
    ```
+
+   The run checks the CPU list in effect of the database in its start record (step 5).
 
    Without `sudo`, skip this step. The run is then `pinned`, and its report says so. The
    start gate can then fail: without the reservation, the CPUs 4 and 12 of sds-01 were 11 %
