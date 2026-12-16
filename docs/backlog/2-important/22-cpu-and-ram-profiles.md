@@ -11,8 +11,8 @@ matrix.
 - **Blocked by:**
   - `capacity-and-latency-on-reserved-cpus`
   - `sustainable-capacity`
-- **Approval:** the developer approves a wider reservation on sds-01 for the profile with 4
-  cores, or drops that profile.
+- **Approval:** needs the developer's approval of a wider reservation on sds-01 for the
+  profile with 4 cores, or the developer drops that profile.
 - **Next step:** Run the pilot matrix with `make bench PROFILE=quick` on the reserved CPUs,
   and propose the workloads of the larger stage.
 - **Done when:** one report for each pilot profile exists, with the four rates of RFC 0065,

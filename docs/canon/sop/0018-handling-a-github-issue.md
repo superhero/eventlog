@@ -36,10 +36,18 @@ The hourly agent loop does these steps in each cycle (RFC 0063, "Decided backlog
 1. Take only the open issues with `review` that the account `superhero` opened. Do not
    label or work on a draft.
 2. Before the work on an issue, write a claim: an agent comment that the work started.
-3. Skip an issue with such a comment from an earlier cycle. Do not skip it when the newest
-   comment is an answer of the developer to a blocker.
+3. Skip an issue with a claim from an earlier cycle. Take it again, with a new claim, when
+   one of these occurs after the claim:
+   - The developer answers a blocker in a comment that is not an agent comment.
+   - The developer edits the issue body (`lastEditedAt` in `gh api graphql`), or sets
+     `review` again (`gh api repos/superhero/eventlog/issues/N/timeline`).
+   - The claim expired. A claim expires when its session ends with no outcome comment. Thus
+     a claim with no newer agent comment and no commit with `Refs #N` for 24 hours expired.
 4. To ask the developer a question, write a blocker comment on the issue.
 5. After the issues, also when no issue is open, do SOP 0020.
+6. Push at the end of the cycle, after the review and the checks. Backlog work also gets a
+   review by a second agent before the push. The developer approved this push in the loop
+   prompt (2026-12-16, RFC 0063). Other sessions do not push (AGENTS.md).
 
 ## Agent comments
 

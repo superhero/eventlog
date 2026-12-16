@@ -90,14 +90,17 @@ Now the read takes 2 s, and the list stops with a timeout.
   that plans benchmark runs adds the resource table, as in the example, with the smallest
   allocation that is sufficient. An older item changes to this form when someone works on
   it.
-- **`Source`, `Blocked by`, `Blocks`, `Approval` and `Started`:** only when they apply.
-  `Source` links to the files or resources that hold more about the item.
+- **`Source`, `Blocked by`, `Blocks`, `Approval`, `Started` and `Stopped`:** only when they
+  apply. `Source` links to the files or resources that hold more about the item.
 - **`Approval`:** names the operation that needs the approval. When the developer gives
-  it, add where and when.
-- **`Started`:** the date of the first commit of work on the item (SOP 0020).
+  it, add a link to the statement, or a quote with its date. Without one, the field is no
+  approval (SOP 0020).
+- **`Started`:** the date of the first commit of work on the item. The work is in progress
+  (SOP 0020).
+- **`Stopped`:** `<date>, <reason>` of a stop. It replaces `Started` (SOP 0020).
 - **`Blocked by` and `Blocks`:** a list of short titles, one on each line. `Blocked by` names
-  the items that must be done first. `Blocks` names the items that wait for this item. Keep
-  the two sides of a link the same in both files.
+  the items that must be done first, or a condition that must be true. `Blocks` names the
+  items that wait for this item. Keep the two sides of a link the same in both files.
 - **Notes:** facts that help the next step, below the fields.
 
 ## Work by an agent
