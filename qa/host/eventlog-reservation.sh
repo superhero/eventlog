@@ -161,7 +161,7 @@ read_config() {
   [[ -n $reserved_cpus ]] || fail 1 "RESERVED_CPUS is not a CPU list"
   host_cpus=$(normalize "$host_cpus") || host_cpus=''
   [[ -n $host_cpus ]] || fail 1 "HOST_CPUS is not a CPU list"
-  [[ $lease_default =~ ^[0-9]{2,6}$ && $lease_max =~ ^[0-9]{2,6}$ ]] || fail 1 "LEASE_SECONDS and MAX_LEASE_SECONDS must be numbers"
+  [[ $lease_default =~ ^[1-9][0-9]{1,5}$ && $lease_max =~ ^[1-9][0-9]{1,5}$ ]] || fail 1 "LEASE_SECONDS and MAX_LEASE_SECONDS must be numbers with no leading zero"
   ((lease_default >= 60 && lease_default <= lease_max)) || fail 1 "LEASE_SECONDS must be from 60 to MAX_LEASE_SECONDS"
   units=("$reserved_unit")
   for unit in $host_units; do
@@ -193,7 +193,8 @@ validate_session() {
 
 lease_seconds() {
   local lease=${1:-$lease_default}
-  if ! [[ $lease =~ ^[0-9]{1,6}$ ]] || ((lease < 60 || lease > lease_max)); then
+  # No leading zero: Bash reads such a number as octal.
+  if ! [[ $lease =~ ^[1-9][0-9]{0,5}$ ]] || ((lease < 60 || lease > lease_max)); then
     fail 1 "the lease must be from 60 to $lease_max seconds"
   fi
   echo "$lease"
@@ -360,14 +361,13 @@ own() {
   lock
   load_state
   expire_if_due
-  if [[ -z ${state[session]-} ]]; then
-    if [[ -f $expired_file ]] && grep -qxF "$session" "$expired_file"; then
-      grep -vxF "$session" "$expired_file" >"$expired_file.tmp" || true
-      mv -f "$expired_file.tmp" "$expired_file"
-      fail 5 "the lease of session $session expired; its runs after the expiry are not valid"
-    fi
-    fail 2 "session $session holds no reservation"
+  # An expired session is reported also when another session holds the reservation now.
+  if [[ ${state[session]-} != "$session" && -f $expired_file ]] && grep -qxF "$session" "$expired_file"; then
+    grep -vxF "$session" "$expired_file" >"$expired_file.tmp" || true
+    mv -f "$expired_file.tmp" "$expired_file"
+    fail 5 "the lease of session $session expired; its runs after the expiry are not valid"
   fi
+  [[ -n ${state[session]-} ]] || fail 2 "session $session holds no reservation"
   [[ ${state[session]} == "$session" ]] || fail 2 "session ${state[session]} holds the reservation, not $session"
   [[ ${state[phase]} == active ]] || fail 2 "the reservation is in phase ${state[phase]}; run recover"
 }

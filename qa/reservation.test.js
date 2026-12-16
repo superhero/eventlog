@@ -169,7 +169,8 @@ test('a session ID or an argument that is not valid is refused before any call',
       assert.equal(result.code, 1, id);
       assert.match(result.err, /session ID must match/u);
     }
-    for (const lease of ['x', '30', '3601']) assert.equal(h.run('acquire', session, lease).code, 1, lease);
+    // A leading zero is refused: Bash reads 0900 as octal and stops, and 0100 as 64.
+    for (const lease of ['x', '30', '3601', '0900', '0100']) assert.equal(h.run('acquire', session, lease).code, 1, lease);
     assert.equal(h.run('release', session, 'extra').code, 1);
     assert.equal(h.run('revert').code, 1);
     assert.deepEqual(h.calls(), []);
@@ -399,6 +400,29 @@ test('release after the expiry reports that the runs are not valid', options, ()
   }
 });
 
+test('renew and release of an expired session give 5, also when another session holds the reservation', options, () =>
+{
+  const h = host();
+  try
+  {
+    assert.equal(h.run('acquire', session, '60').code, 0);
+    h.clock(1100);
+    assert.equal(h.run('acquire', other).code, 0);
+    const renewed = h.run('renew', session);
+    assert.equal(renewed.code, 5);
+    assert.match(renewed.err, /expired; its runs after the expiry are not valid/u);
+    assert.equal(h.run('release', session).code, 2, 'the expiry is reported once');
+    assert.match(h.run('status').out, new RegExp(`session: ${other}`, 'u'));
+    assert.equal(h.unit('bench.slice'), '4-7,12-15');
+    assert.equal(h.run('release', other).code, 0);
+    assertRestored(h);
+  }
+  finally
+  {
+    h.cleanup();
+  }
+});
+
 test('state from an earlier boot is removed with no restore', options, () =>
 {
   const h = host();
@@ -427,16 +451,18 @@ test('a topology or a config that is not valid is refused before any change', op
   const overlap = host({ config: config.replace('HOST_CPUS=0-3,8-11', 'HOST_CPUS=0-4,8-11') });
   const unknown = host({ config: `${config}EXTRA=1\n` });
   const unit = host({ config: config.replace('RESERVED_UNIT=bench.slice', 'RESERVED_UNIT=../x.slice') });
+  const octal = host({ config: config.replace('LEASE_SECONDS=900', 'LEASE_SECONDS=0900') });
   try
   {
     assert.match(shared.run('acquire', session).err, /CPU 4 shares a core with a CPU that is not reserved/u);
     assert.match(overlap.run('acquire', session).err, /have a CPU in common/u);
     assert.match(unknown.run('acquire', session).err, /unknown config key EXTRA/u);
     assert.match(unit.run('acquire', session).err, /RESERVED_UNIT is not a slice or scope name/u);
-    for (const h of [shared, overlap, unknown, unit]) assert.deepEqual(h.sets(), []);
+    assert.match(octal.run('acquire', session).err, /must be numbers with no leading zero/u);
+    for (const h of [shared, overlap, unknown, unit, octal]) assert.deepEqual(h.sets(), []);
   }
   finally
   {
-    for (const h of [shared, overlap, unknown, unit]) h.cleanup();
+    for (const h of [shared, overlap, unknown, unit, octal]) h.cleanup();
   }
 });
