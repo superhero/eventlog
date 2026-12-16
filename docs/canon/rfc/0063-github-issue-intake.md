@@ -1,6 +1,7 @@
 # RFC 0063: GitHub issue intake
 
-2026-12-14 · Developer and Claude Code · Outcome: Accepted, SOP 0018
+2026-12-14 · Developer and Claude Code · Outcome: Accepted, SOP 0018. Decided backlog work
+2026-12-16, SOP 0020
 
 ## Job
 
@@ -138,3 +139,37 @@ The developer accepted D1 to D5 on 2026-12-14, with the colors of the practice a
 The developer gave the token the `user` scope. The defaults were Task yellow, Bug red and
 Feature blue, as expected. The five types are created, and issue #1 has the type
 Methodology. The issue forms work after the next push.
+
+## Decided backlog work (2026-12-16)
+
+**Job.** [Issue #19](https://github.com/superhero/eventlog/issues/19), which consolidates
+[#20](https://github.com/superhero/eventlog/issues/20), asks that an agent does decided
+backlog work alone, with no new issue and no new approval for each task. The reset of the
+local database (RFC 0058) is the example.
+
+**Findings:**
+
+1. **The loop is one recurring prompt.** One Claude Code session on the workstation runs
+   it every hour at :07. The loop handles the open issues with `review` (SOP 0018).
+2. **The GitHub login is not an authority marker.** The agent and the developer use the
+   same login. Only the text of a comment shows who wrote it.
+3. **SOP 0018 step 1 added `review` to an issue with no label.** Issue #19 says that only
+   the developer gives `review`. The issue forms set `review` (D4), because the developer
+   writes the issue.
+
+**Decision:**
+
+- SOP 0020 holds the policy: the classes, the authority, the operations that always need a
+  named approval, the order, the stop conditions and the record.
+- SOP 0018 step 1 adds no label to a draft. Its section "Work cycle" names the steps of the
+  loop.
+- No new label, no new privilege and no log file. The `Backlog:` line in the commit body is
+  the record: `git log --grep='^Backlog: '`.
+- The loop prompt now ends with: "After the issues, also when none is open, do the decided
+  backlog work as SOP 0020 says." The orchestrator changed the job of the session. The job
+  is local to the session, so a restart of the session needs the same prompt.
+
+**Open points:**
+
+- The developer can examine whether D4 agrees with issue #19. A form can also set `review`
+  on an issue that another person writes.

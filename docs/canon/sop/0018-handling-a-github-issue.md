@@ -11,7 +11,8 @@ estimates and the work. Each issue gets a recorded decision, then it closes.
 ## Steps
 
 1. **Check the type and the label.** An issue form sets both. If the issue has no type,
-   set it (table below). If it has no decision label, add `review`.
+   set it (table below). An issue with no decision label is a draft. Only the developer
+   adds `review` to it. Do not add a label to a draft, and do not work on it.
 2. **Evaluate it.** Use the usual process: an RFC when the issue needs a review or a
    decision, or an existing RFC when it touches one. Link the issue in the RFC.
    Each commit for the issue has the line `Refs #N` in its body, so GitHub shows the commit
@@ -26,6 +27,17 @@ estimates and the work. Each issue gets a recorded decision, then it closes.
    - `deferred`: comment with the reason. The issue can stay open.
 5. **Close it** when the comment of step 4 is there. Use the reason "completed" for
    `accepted`, and "not planned" for `rejected`.
+
+## Work cycle
+
+The hourly agent loop does these steps in each cycle (RFC 0063, "Decided backlog work"):
+
+1. Take only the open issues with `review`. Do not label or work on a draft.
+2. Before the work on an issue, comment on the issue that the work started.
+3. Skip an issue with such a comment from an earlier cycle. Do not skip it when the newest
+   comment is an answer of the developer to a blocker.
+4. To ask the developer a question, write a blocker comment on the issue.
+5. After the issues, also when no issue is open, do SOP 0020.
 
 ## Issue types
 

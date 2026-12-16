@@ -21,3 +21,4 @@
 | [0017](0017-adding-an-enum-value.md)                 | Adding an enum or an enum value                      | ADR D02, D04, D05                          |
 | [0018](0018-handling-a-github-issue.md)              | Handling a GitHub issue                              | ADR A01                                    |
 | [0019](0019-running-a-benchmark-on-reserved-cpus.md) | Running a benchmark on reserved CPUs                 | ADR A09                                    |
+| [0020](0020-doing-decided-backlog-work.md)           | Doing decided backlog work                           | ADR A01                                    |
