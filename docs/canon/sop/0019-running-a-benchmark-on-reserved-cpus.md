@@ -84,7 +84,8 @@ on sds-01, `4,12` are the two threads of one core.
    The report stays, with `environment.problems`. A capacity report with a problem has the
    status `failed`, so `make bench-compare` refuses it. A run that fails also keeps its
    report: the start record when it exists, an end record while the container exists, and
-   the error as a problem.
+   the error as a problem. The registration step of `make bench-micro` does not follow
+   this SOP yet: its own container has no checks and no environment record.
 
    A restart of the container makes a new cgroup, and its counters start again from 0. With
    `JOBS=1`, `make bench` restarts the database around each measurement. It records the

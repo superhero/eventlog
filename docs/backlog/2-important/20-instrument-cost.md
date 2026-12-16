@@ -8,8 +8,10 @@ sds-01 has no `perf` and no `turbostat`, and `perf_event_paranoid` is 2.
 
 Two parts of `qa/microbench.js` do not follow the method yet:
 
-- `STEP=registration` alone starts its own container (`registrationStep`) with no
-  preflight, no start gate, no isolation label, no environment record and no OOM rule.
+- The registration step starts its own container (`registrationStep`), alone or in a full
+  run. With `STEP=registration` alone, the run has no preflight, no start gate, no isolation
+  label, no environment record and no OOM rule. In a full run, the records of the main
+  container do not cover the container of the step.
 - One helper reads `cpu.stat` with `docker exec` at the edges of a measured span, and other
   steps read `cpu.stat` with `pg_read_file` in the measured database.
 
@@ -20,8 +22,8 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.
-  - `STEP=registration` alone has the preflight, the gate, the label, the environment record
-    and the OOM rule of the other steps.
+  - The registration step has the preflight, the gate, the label, the environment record
+    and the OOM rule of the other steps, alone and in a full run.
   - Each read at the edge of a measured span uses that collector, or the RFC shows that its
     cost is below the limit.
 - **Estimate:**
