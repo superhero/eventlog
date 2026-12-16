@@ -396,7 +396,17 @@ them only to check that the gate can tell the two states apart.
   below the median of state A (11.0 %), so the gate tells the two states apart.
 - **Effect:** a run on `4,12` with no reservation now fails the gate on sds-01. A pinned run
   needs a host whose CPUs are idle.
-- The raw samples are machine-local: `.agents/benchmarks/gate-pilot/`.
+- **The 60 shares of each span**, in percent, in time order:
+  - State A, CPU 4: 11.1, 12.7, 11, 9.2, 10.2, 12.7, 8.2, 10.1, 10.1, 10.1, 10.2, 12.6, 10.2,
+    9.3, 12, 9.2, 11, 12.1, 10, 12.9, 11.1, 11, 10.2, 11.9, 13.9, 10.2, 10.1, 15.5, 12, 9.2,
+    10.9, 10.1, 9.3, 12.6, 10.1, 10.1, 8.2, 11, 10.2, 11.1, 11, 12, 12, 11.8, 11.2, 10.2, 12.9,
+    12, 12.9, 11.1, 9.1, 12.9, 11.1, 12.1, 12.1, 8.2, 14, 11.1, 9.2, 9.3.
+  - State A, CPU 12: 13.7, 9.3, 13.7, 8.3, 11.9, 11, 12, 11, 9.2, 12.1, 9.2, 11.1, 11, 13,
+    10.1, 10.1, 14.4, 12.9, 11, 10.1, 11.1, 11, 10.2, 11.8, 12.9, 10.1, 12, 9.2, 14, 11.1, 10.1,
+    11.1, 11.9, 12.7, 11.1, 11.8, 11.1, 10.2, 11.1, 14.6, 10.1, 12.7, 14.6, 11, 10.2, 12, 12.7,
+    10.2, 9.3, 12.9, 11.9, 11.1, 10.1, 12.1, 11.1, 10.2, 14.6, 10.1, 10.1, 10.2.
+  - State B: 0 in each span, except CPU 4 in spans 5 and 37, and CPU 12 in span 54: 1.0 each.
+- The raw lines of `/proc/stat` are machine-local: `.agents/benchmarks/gate-pilot/`.
 
 ### Smokes on reserved CPUs (issues #12, #16, #17, #18)
 
@@ -416,22 +426,27 @@ The records of the three runs:
 
 | Check                           | Result                                                                                                                |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Collector                       | `host`, 0.2 to 0.5 ms for each read. The latency run has the start record only.                                       |
+| Collector                       | `host`, 0.2 to 0.5 ms for each read.                                                                                  |
 | Isolation label                 | `reserved`, with no reason.                                                                                           |
 | Start gate                      | Passed at the first try, with the limit of 5 %. CPUs 4 and 12 were 0 % busy.                                          |
-| CPU list in effect              | `4,12`, with no quota, at the start and the end. The ancestor `bench.slice` has `4-7,12-15`.                          |
-| Swap, memory                    | Swap limit 0, `memory.max` 1 GiB. No limit event, no OOM kill.                                                        |
+| CPU list in effect              | `4,12`, with no quota. The ancestor `bench.slice` has `4-7,12-15`.                                                    |
+| Swap, memory                    | Swap limit 0, `memory.max` 1 GiB. No limit event and no OOM kill in the micro and capacity runs.                      |
 | Health check                    | `none` in each container record.                                                                                      |
-| Environment problems            | None.                                                                                                                 |
+| Environment problems            | None in the micro and capacity runs.                                                                                  |
 | Slices in the adapter snapshots | `system.slice`, `user.slice` and `init.scope` on `0-3,8-11`, `bench.slice` on `4-7,12-15`, before and after each run. |
 
+- **The latency run** stopped before its end record. Its report has the start record only:
+  the end checks, the problems and the memory facts are not known. The other two runs have
+  the checks at the start and the end.
 - **The latency failure.** All 7 whole-write comparisons were conclusive. In the last engine
   condition (4 writers, held lock), one write of the uncached Ajv design passed the statement
   timeout of 1000 ms (SQLSTATE 57014), and `checkMeasurement` stopped the run. All 4 writers
   lost about 1 s together: 2,574 writes against about 4,120 in the other windows. So the
-  database or the host stopped for about 1 s. The cause is not known, and this session
-  cannot find it: the end record of a stopped run is not written. The run is recorded as
-  failed. The timeout and the limits do not change.
+  database or the host stopped for about 1 s. In that window the longest successful write of
+  each writer took 282 to 847 ms, against a lock hold of 250 ms. The thermal counters of CPU 4
+  rose by 4 package events, 17 ms in total, in the run, so a thermal throttle does not
+  explain 1 s. The cause is not known. The run is recorded as failed. The timeout and the
+  limits do not change.
 - **Restore.** At 03:53, with no benchmark container. The read-back of `cpuset.cpus` gave
   `0-15` for `system.slice`, `user.slice`, `init.scope` and `bench.slice`, and a new
   container saw the CPUs 0-15.
@@ -569,18 +584,18 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 The developer opened these issues for this RFC. Each has the label `review` and a review
 comment: the source claims are verified, and the decision stays with the developer (SOP 0018).
 
-| Issue                                                  | Topic                                     | Question | Decision for the developer                                 | Outcome (2026-12-16)                                                                                                                                                             |
-| ------------------------------------------------------ | ----------------------------------------- | -------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [#8](https://github.com/superhero/eventlog/issues/8)   | Isolated scenarios, no old commits        | —        | Accept the convention for SOP 0006.                        | Accepted. SOP 0006 "Scenarios" (`9441f13`); the micro steps without the old commit (`454b970`). A new item tracks the ratio of an idempotent hit.                                |
-| [#10](https://github.com/superhero/eventlog/issues/10) | Estimates of process time and AI work     | —        | The form of an estimate.                                   | Accepted. RFC 0064 and the `Estimate` rule of the backlog (`005bd96`).                                                                                                           |
-| [#11](https://github.com/superhero/eventlog/issues/11) | Capacity across CPU and RAM profiles      | —        | The values of the pilot matrix.                            | Accepted as a backlog item, with the pilot values 1, 2 and 4 cores and 1 and 4 GiB (`1e34ffe`).                                                                                  |
-| [#12](https://github.com/superhero/eventlog/issues/12) | Reserved CPUs for capacity and latency    | M8       | The reference profile.                                     | M8 is `4,12` with no quota. `make bench` and `make bench-latency` take a CPU list (`f82ed3c`). On sds-01 the micro and capacity smokes passed; the latency smoke failed (below). |
-| [#13](https://github.com/superhero/eventlog/issues/13) | Sustainable capacity                      | —        | The steady-state criteria, before a run.                   | Accepted as a definition, RFC 0065 (`3fffc4a`). No criterion has a value yet.                                                                                                    |
-| [#14](https://github.com/superhero/eventlog/issues/14) | Compatible reports in a comparison        | —        | The fields of the compatibility contract.                  | Accepted. `make bench-compare` compares only reports with the same conditions (`00f6706`).                                                                                       |
-| [#15](https://github.com/superhero/eventlog/issues/15) | A service for the reservation             | M10, M12 | A reservation for each session, and the install on sds-01. | The service and its stub test (`a76c0fc`), the SOP 0019 section (`cb466f9`), and ShellCheck in `make lint` (`d693de1`). Not installed: a backlog item.                           |
-| [#16](https://github.com/superhero/eventlog/issues/16) | Memory size and resource estimates        | M6, M20  | The rule for the memory mark.                              | The memory facts, the narrow mark and the OOM kill rule (`0546b46`). The memory size stays open: a backlog item.                                                                 |
-| [#17](https://github.com/superhero/eventlog/issues/17) | The cost of the instruments               | —        | The evidence that each run must have.                      | The `host` collector (`9583219`), shown in the sds-01 smokes. The cost comparison is a backlog item.                                                                             |
-| [#18](https://github.com/superhero/eventlog/issues/18) | The start gate and the validity procedure | M2, M11  | SOP 0006 or a new SOP, and a smaller ladder.               | SOP 0019, the gate and ADR A09 (`cb3afce`); the rule (`ac23349`) and the limit of 5 % from the pilot (`375ed2b`).                                                                |
+| Issue                                                  | Topic                                     | Question | Decision for the developer                                 | Outcome (2026-12-16)                                                                                                                                                                               |
+| ------------------------------------------------------ | ----------------------------------------- | -------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#8](https://github.com/superhero/eventlog/issues/8)   | Isolated scenarios, no old commits        | —        | Accept the convention for SOP 0006.                        | Accepted. SOP 0006 "Scenarios" (`9441f13`); the micro steps without the old commit (`454b970`). A new item tracks the ratio of an idempotent hit.                                                  |
+| [#10](https://github.com/superhero/eventlog/issues/10) | Estimates of process time and AI work     | —        | The form of an estimate.                                   | Accepted. RFC 0064 and the `Estimate` rule of the backlog (`005bd96`).                                                                                                                             |
+| [#11](https://github.com/superhero/eventlog/issues/11) | Capacity across CPU and RAM profiles      | —        | The values of the pilot matrix.                            | Accepted as a backlog item, with the pilot values 1, 2 and 4 cores and 1 and 4 GiB (`1e34ffe`).                                                                                                    |
+| [#12](https://github.com/superhero/eventlog/issues/12) | Reserved CPUs for capacity and latency    | M8       | The reference profile.                                     | M8 is `4,12` with no quota. `make bench` and `make bench-latency` take a CPU list (`f82ed3c`). On sds-01 the micro and capacity smokes passed; the latency smoke failed ("Session of 2026-12-16"). |
+| [#13](https://github.com/superhero/eventlog/issues/13) | Sustainable capacity                      | —        | The steady-state criteria, before a run.                   | Accepted as a definition, RFC 0065 (`3fffc4a`). No criterion has a value yet.                                                                                                                      |
+| [#14](https://github.com/superhero/eventlog/issues/14) | Compatible reports in a comparison        | —        | The fields of the compatibility contract.                  | Accepted. `make bench-compare` compares only reports with the same conditions (`00f6706`).                                                                                                         |
+| [#15](https://github.com/superhero/eventlog/issues/15) | A service for the reservation             | M10, M12 | A reservation for each session, and the install on sds-01. | The service and its stub test (`a76c0fc`), the SOP 0019 section (`cb466f9`), and ShellCheck in `make lint` (`d693de1`). Not installed: a backlog item.                                             |
+| [#16](https://github.com/superhero/eventlog/issues/16) | Memory size and resource estimates        | M6, M20  | The rule for the memory mark.                              | The memory facts, the narrow mark and the OOM kill rule (`0546b46`). The memory size stays open: a backlog item.                                                                                   |
+| [#17](https://github.com/superhero/eventlog/issues/17) | The cost of the instruments               | —        | The evidence that each run must have.                      | The `host` collector (`9583219`), shown in the sds-01 smokes. The cost comparison is a backlog item.                                                                                               |
+| [#18](https://github.com/superhero/eventlog/issues/18) | The start gate and the validity procedure | M2, M11  | SOP 0006 or a new SOP, and a smaller ladder.               | SOP 0019, the gate and ADR A09 (`cb3afce`); the rule (`ac23349`) and the limit of 5 % from the pilot (`375ed2b`).                                                                                  |
 
 `d48c637` added this table for all issues.
 
