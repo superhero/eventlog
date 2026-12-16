@@ -712,6 +712,29 @@ found 1 low finding. It is fixed, but not checked yet.
 After round 13, `make check` and `make check-portal` passed: pgTAP 1073, SDK 44, config 39 and
 portal 46. The review read the code only, and it found no defects. The loop of reviews ends here.
 
+### The local database on the workstation (2026-12-16)
+
+The local database had the old name `events`, so the make targets did not reach it. The
+developer approved `make reset` on the local database in
+[issue #19](https://github.com/superhero/eventlog/issues/19), for one time only. The
+approval was used one time, for this Compose project only.
+
+- **State found (workstation m3):** the tree was clean on `main`. No `config.local.*`, no
+  `.env` and no `EVENTLOG_`, `DOCKER_` or `COMPOSE_` variables. `make psql` gave
+  `service "postgres" is not running`.
+- **Port:** another local service holds port 5432. The local database uses 5433, from the
+  git-ignored `config.local.json` (`{ "pg": { "port": 5433 } }`). To use the default port
+  again, delete the file, then run `make down` and `make up`.
+- **`make reset`:** `docker compose down -v` printed nothing. No container and no volume
+  existed, so the reset deleted no data. `up` created the network `eventlog_default`, the
+  volume `eventlog_data` and the container `eventlog-postgres-1`, and the container became
+  healthy.
+- **Verification:** `SELECT current_database(), current_user;` through `make -s psql` gave
+  `eventlog | eventlog_admin`. `SHOW cron.database_name;` gave `eventlog`. `make config` gave
+  "environment local, file .../config.local.json" and "the database has each value
+  already". Port 5433 listens, and the listener on 5432 did not change.
+- **Cost:** about 2 minutes of process time, and about 300k tokens with the plan.
+
 ## Decision
 
 The developer answered all questions (2026-12-09). The first version is built. It is
