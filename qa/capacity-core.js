@@ -1,5 +1,7 @@
 import { parseArgs } from 'node:util';
+import { cpuList, cpuQuota, expand, memorySize, sliceName } from './environment.js';
 
+// The limits of the database container without CPUSET, CPU or MEMORY.
 export const databaseLimits = { cpu: 0.5, memoryGiB: 1 };
 
 // Forced modes of a run, to find what switches a cell between two costs (RFC 0036, OL3).
@@ -13,6 +15,7 @@ export function capacityOptions(args)
     output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
     explain: { type: 'boolean' }, probe: { type: 'string' },
+    cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -45,10 +48,41 @@ export function capacityOptions(args)
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
   // Null keeps the server setting.
   const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
+  // The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is
+  // also set.
+  const cpuset = cpuList(values.cpuset ?? null);
+  const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
   return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null };
+    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null, limits };
 }
+
+// The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
+// no quota) and the logical CPUs of its list. A counter that is not known gives the value that
+// was asked.
+export function effectiveAllocation(counters, limits)
+{
+  const quota = counters?.cpu_max === undefined || counters?.cpu_max === null ? limits.cpu ?? null : counters.cpu_max === 'max' ? null : counters.cpu_max;
+  const cpus = expand(counters?.cpuset_effective ?? limits.cpuset ?? null);
+  return { cpu_quota: quota, cpus: cpus === null ? null : cpus.join(','), logical_cpus: cpus === null ? null : cpus.length };
+}
+
+// The CPU use of the database between two samples, each with its own time (at_ms) and the
+// CPU counters of its cgroup. CPU seconds per second count logical CPUs, not cores: the two
+// threads of one core do less work than two cores. The use of the quota, and its saturation
+// at 95 % or more, exist only with a quota; the share of the logical CPUs only with a list.
+export function cpuUse(before, after, allocation)
+{
+  if (!before || !after || !Number.isFinite(before.usage_usec) || !Number.isFinite(after.usage_usec) || !(after.at_ms > before.at_ms)) return null;
+  const seconds = (after.at_ms - before.at_ms) / 1000;
+  const perSecond = (after.usage_usec - before.usage_usec) / 1e6 / seconds;
+  const quota = typeof allocation?.cpu_quota === 'number' ? allocation.cpu_quota : null;
+  return { interval_seconds: seconds, cpu_seconds_per_second: perSecond, cpu_quota: quota,
+    cpu_quota_utilization_percent: quota === null ? null : perSecond / quota * 100, cpu_quota_saturated: quota !== null && perSecond / quota >= 0.95,
+    logical_cpus: allocation?.logical_cpus ?? null, logical_cpu_share_percent: allocation?.logical_cpus ? perSecond / allocation.logical_cpus * 100 : null,
+    throttled_usec_delta: Number.isFinite(after.throttled_usec) && Number.isFinite(before.throttled_usec) ? after.throttled_usec - before.throttled_usec : null };
+}
+
 
 // An opt-in workload runs only when ONLY names it, so the default runs keep their meaning.
 export function workloads(profile, only = null, optIn = false)
@@ -144,15 +178,6 @@ export function percentiles(values)
   const at = fraction => sorted.length ? sorted[Math.ceil(fraction * sorted.length) - 1] : null;
   return { samples: sorted.length, p50_ms: at(0.5), p95_ms: at(0.95), p99_ms: at(0.99),
     p95_sufficient_samples: sorted.length >= 200, p99_sufficient_samples: sorted.length >= 1000 };
-}
-
-export function resourceCounters(output)
-{
-  const cpu = Object.fromEntries([...output.matchAll(/^(\w+) (\d+)$/gm)].map(match => [match[1], Number(match[2])]));
-  const memory = output.split('\n').filter(line => /^(\d+|max)$/.test(line));
-  if (!Number.isFinite(cpu.usage_usec) || memory.length !== 3) return null;
-  return { ...cpu, memory_current_bytes: Number(memory[0]), container_lifetime_peak_bytes: Number(memory[1]),
-    memory_limit_bytes: memory[2] === 'max' ? null : Number(memory[2]) };
 }
 
 // Database CPU time for each committed event. Load from other processes slows the database,
@@ -283,7 +308,58 @@ export function paceDelivery(times, [events, seconds], from, to)
     expected_in_window: expected, delivered_fraction: expected > 0 ? assigned / expected : null };
 }
 
+// The conditions that two capacity reports must share to compare their cells (issue #14): the
+// limits in effect, the CPUs, the versions, the settings, the protocol of a window, the seed,
+// the collector and the isolation label. Not the profile, the repetitions, the writers, ONLY,
+// the deadline, the source, the loads or the counters: a quick run and a rerun differ from the
+// full reference on purpose.
+export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe', 'explain',
+  'random_page_cost', 'seed_version', 'collector', 'isolation'];
+
+// The conditions of a report, or null for a report of format 1, which does not record them. A
+// field that the report does not record is undefined. Null is a known value, such as no quota.
+export function reportConditions(report)
+{
+  if (!(report?.format_version >= 2)) return null;
+  const { database_limits: limits = {}, environment = {}, config = {} } = report;
+  return { cpu_quota: limits.cpu, memory_bytes: limits.memory_bytes, swap_bytes: limits.swap_bytes, pids: limits.pids,
+    logical_cpus: environment.allocation?.logical_cpus, cores: environment.allocation?.cores, cpu_model: environment.cpu_model, postgres: environment.postgres, plv8: environment.plv8,
+    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe, explain: config.explain, random_page_cost: config.randomPageCost,
+    seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation };
+}
+
+// Whether the reports have the conditions of the reference. A condition that differs, or that
+// a report does not record, is a reason, so the comparison is inconclusive. The fields of vary
+// can differ on purpose, for a comparison of profiles; they are listed apart.
+export function reportCompatibility(reference, reports, vary = [])
+{
+  const unknown = vary.filter(field => !conditionFields.includes(field));
+  if (unknown.length) throw new Error(`VARY names fields that are not conditions: ${unknown.join(', ')}. The conditions are ${conditionFields.join(', ')}`);
+  const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
+  const names = sides.map((side, index) => index ? `report ${index}` : 'the reference');
+  const conditions = sides.map(reportConditions);
+  const reasons = [], varied = [];
+  conditions.forEach((side, index) =>
+  {
+    if (side === null) reasons.push(`${names[index]} records no conditions (report format ${sides[index]?.format_version ?? 1})`);
+  });
+  if (conditions.every(Boolean))
+  {
+    for (const field of conditionFields)
+    {
+      for (let index = 1; index < sides.length; index++)
+      {
+        const before = conditions[0][field], after = conditions[index][field];
+        if (before === undefined || after === undefined) reasons.push(`${field} is not known in ${before === undefined ? names[0] : names[index]}`);
+        else if (JSON.stringify(before) !== JSON.stringify(after)) (vary.includes(field) ? varied : reasons).push(`${field}: ${JSON.stringify(before)} in the reference, ${JSON.stringify(after)} in ${names[index]}`);
+      }
+    }
+  }
+  return { compatible: !reasons.length, reasons: [...new Set(reasons)], varied };
+}
+
 // Compares one or more reports with a reference report, cell by cell: the same workload,
+
 // variant and writer count. Each side's repetitions are reduced to their median, so a full
 // run serves as the reference for a quick run (SOP 0006). A cell is flagged when a report
 // commits fewer events each second, or spends more database CPU for each event, than the

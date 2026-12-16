@@ -12,13 +12,13 @@ import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
-import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
+import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
+import { atMemoryLimit, counterReader, cpuList, cpuQuota, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -28,17 +28,12 @@ const ROUNDS = 40;
 // CGROUP_PARENT=...), or null (RFC 0061).
 const CPUSET = cpuList(option('--cpuset'));
 const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
-// The CPU quota of the database container (make bench-micro CPU=...). The default is the
-// project limit. A larger quota removes the quota pauses from short rounds (RFC 0035, B1).
-// With a CPU list and no CPU, there is no quota (null).
-const cpuQuota = value =>
-{
-  if (value === null) return CPUSET === null ? databaseLimits.cpu : null;
-  if (!/^\d+(\.\d+)?$/.test(value.trim()) || Number(value) < 0.1 || Number(value) > 8) throw new Error(`--cpu: "${value}" is not a number from 0.1 to 8`);
-  return Number(value);
-};
-const CPU = cpuQuota(option('--cpu'));
-const limits = { ...databaseLimits, cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
+// The CPU quota of the database container (make bench-micro CPU=...): the project limit, or no
+// quota with a CPU list.
+const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
+
+// The memory limit of the database container in GiB (make bench-micro MEMORY=...).
+const limits = { ...databaseLimits, memoryGiB: memorySize(option('--memory'), databaseLimits.memoryGiB), cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
 // crash delay.
@@ -3773,6 +3768,15 @@ FROM
 let container, client;
 try
 {
+  // The checks before the database starts (SOP 0019). A failed check writes a report with its
+  // reasons, and starts no database.
+  const checks = await preflight(limits);
+  if (checks.problems.length)
+  {
+    mkdirSync(dirname(output), { recursive: true });
+    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: new Date().toISOString(), steps: requested, database_limits: limits, environment: { preflight: checks } }, null, 2) + '\n');
+    throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
+  }
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'micro', username: 'micro_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
     .withStartupTimeout(120000)
@@ -3795,8 +3799,11 @@ try
   {});
   await client.connect();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a step runs.
-  const environment = async () => ({ host: hostCounters(), database: await databaseCounters(client) });
+  // stops before a step runs. The counters come from the host, or from the database when the
+  // host files are not visible (issue #17).
+  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
+  const environment = async () => ({ host: hostCounters(), database: await readCounters() });
+
   const environmentStart = await environment();
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
@@ -5657,7 +5664,10 @@ FROM
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
-    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd) },
+    environment: { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd),
+
+      memory: memoryFacts(environmentStart, environmentEnd) },
+
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
     ...selected.has('group-indexes') && { group_indexes_normal: summaries(rounds.group_indexes_normal), group_indexes_dead_letter: summaries(rounds.group_indexes_dead_letter) },

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atMemoryLimit, containerProblems, cpuList, environmentProblems, expand, hostLimits, parseDatabaseCounters, sliceName } from './environment.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -38,6 +41,22 @@ test('a slice name is checked', () =>
   assert.equal(sliceName(null), null);
   assert.equal(sliceName('bench.slice'), 'bench.slice');
   for (const wrong of ['bench', 'a-b.slice', '../x.slice', '']) assert.throws(() => sliceName(wrong), /is not a slice name, such as bench.slice/u);
+});
+
+test('the quota is the standard without a CPU list, none with one, or the number asked', () =>
+{
+  assert.equal(cpuQuota(null, null, 0.5), 0.5);
+  assert.equal(cpuQuota(null, '4,12', 0.5), null);
+  assert.equal(cpuQuota('2', '4,12', 0.5), 2);
+  for (const wrong of ['0.05', '9', 'two', '']) assert.throws(() => cpuQuota(wrong, null, 0.5), /is not a number from 0.1 to 8/u);
+});
+
+test('a memory size is whole bytes from 0.25 to 64 GiB', () =>
+{
+  assert.equal(memorySize(null, 1), 1);
+  assert.equal(memorySize('4', 1), 4);
+  assert.equal(memorySize('0.5', 1), 0.5);
+  for (const wrong of ['0.1', '65', '1.0000001', 'a', '']) assert.throws(() => memorySize(wrong, 1), /is not a size in GiB from 0.25 to 64/u);
 });
 
 test('a CPU list expands to its numbers', () =>
@@ -96,7 +115,186 @@ test('a reserved run has a problem when the CPU list, the swap or the quota diff
   assert.match(environmentProblems(reserved, record(reservedFiles), record(throttled(reservedFiles, 6156))).join(), /1 quota pauses/u);
 });
 
+// The memory files of a database container that had a limit event and an OOM kill.
+const memoryFiles = {
+  ...quotaFiles,
+  memory_peak: '1073741824\n',
+  memory_events_local: 'low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n',
+  memory_stat: 'anon 600\nfile 300\nkernel 50\nshmem 200\nworkingset_refault_anon 7\nworkingset_refault_file 12417744\npgscan 42193290\npgsteal 41000000\n',
+  io_stat: '8:0 rbytes=1000 wbytes=2000 rios=10 wios=20 dbytes=0 dios=0\n259:0 rbytes=24 wbytes=48 rios=1 wios=2 dbytes=0 dios=0\n',
+};
+
+test('the cgroup files give the memory, I/O and full pressure counters', () =>
+{
+  const counters = parseDatabaseCounters(memoryFiles);
+  assert.equal(counters.memory_peak, 1073741824);
+  assert.equal(counters.memory_events_oom_kill, 0);
+  assert.equal(counters.memory_events_local_max, 12);
+  assert.equal(counters.memory_events_local_oom_kill, 1);
+  assert.deepEqual([counters.anon, counters.file, counters.kernel, counters.shmem], [600, 300, 50, 200]);
+  assert.deepEqual([counters.workingset_refault_anon, counters.pgsteal], [7, 41000000]);
+  assert.deepEqual([counters.io_read_bytes, counters.io_write_bytes, counters.io_reads, counters.io_writes], [1024, 2048, 11, 22]);
+  assert.equal(counters.io_pressure_full_us, 28402146);
+  assert.equal(parseDatabaseCounters({ ...memoryFiles, io_stat: '' }).io_read_bytes, 0);
+  assert.equal(parseDatabaseCounters({}).io_read_bytes, null);
+  assert.equal(parseDatabaseCounters({}).memory_events_oom_kill, null);
+  // Each key of a row is the text of one cgroup file.
+  assert.deepEqual(Object.keys(cgroupFiles).filter(key => !(key in memoryFiles)), []);
+});
+
+test('the memory facts are the changes of the counters, and the sizes at the end', () =>
+{
+  const later = { ...memoryFiles, memory_events: memoryFiles.memory_events.replace('max 670175', 'max 670180'), io_stat: '8:0 rbytes=1500 wbytes=2000 rios=15 wios=20\n' };
+  const facts = memoryFacts(record(memoryFiles), record(later));
+  assert.equal(facts.at_memory_limit, true);
+  assert.equal(facts.limit_events, 5);
+  assert.equal(facts.oom_kill, 0);
+  assert.equal(facts.io_read_bytes, 476);
+  assert.equal(facts.end.shmem, 200);
+  assert.equal(memoryFacts(record({}), record(later)).limit_events, null);
+  // A restart of the container makes a new cgroup: a counter that went down gives no change.
+  assert.equal(memoryFacts(record(later), record(memoryFiles)).limit_events, null);
+});
+
+test('a new OOM kill is a problem, but limit events alone are not', () =>
+{
+  const limited = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 680000') };
+  assert.deepEqual(environmentProblems(defaults, record(quotaFiles), record(limited)), []);
+  const killed = { ...limited, memory_events: limited.memory_events.replace('oom_kill 0', 'oom_kill 2') };
+  assert.match(environmentProblems(defaults, record(quotaFiles), record(killed)).join(), /the database had 2 OOM kills/u);
+  assert.deepEqual(environmentProblems(defaults, record({}), record(killed)), []);
+});
+
+// A cgroup tree of a host in a temporary directory: the files of each directory, by path.
+const cgroupTree = tree =>
+{
+  const root = mkdtempSync(join(tmpdir(), 'eventlog-cgroup-'));
+  for (const [path, files] of Object.entries(tree))
+  {
+    mkdirSync(join(root, path), { recursive: true });
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, path, file), text);
+  }
+  return root;
+};
+const containerFiles = Object.fromEntries(Object.entries(cgroupFiles).filter(([key]) => key in reservedFiles).map(([key, file]) => [file, reservedFiles[key]]));
+
+test('the host collector finds the cgroup directory of the container and reads its ancestors', async () =>
+{
+  const root = cgroupTree({ 'bench.slice': { 'cpu.max': 'max 100000\n', 'memory.max': 'max\n', 'cpuset.cpus.effective': '4-7,12-15\n' }, 'bench.slice/docker-abc.scope': { 'cgroup.procs': '', ...containerFiles }, 'docker/def': { 'cgroup.procs': '' } });
+  try
+  {
+    assert.equal(cgroupDirectory('abc', 'bench.slice', root), join(root, 'bench.slice/docker-abc.scope'));
+    // The cgroupfs driver.
+    assert.equal(cgroupDirectory('def', null, root), join(root, 'docker/def'));
+    assert.equal(cgroupDirectory('abc', null, root), null);
+    assert.deepEqual(ancestorLimits(join(root, 'bench.slice/docker-abc.scope'), root), [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: '4-7,12-15' }]);
+    const record = await counterReader({ id: 'abc', cgroupParent: 'bench.slice', root })();
+    assert.equal(record.collector, 'host');
+    assert.equal(record.cpuset_effective, '4-6');
+    assert.equal(record.memory_max, 1073741824);
+    assert.equal(record.ancestors.length, 1);
+    assert.ok(record.read_ms >= 0 && record.at_ms > 0);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('without the host files, the sql or the exec collector reads the same counters', async () =>
+{
+  const root = cgroupTree({});
+  try
+  {
+    const client = { query: async () => ({ rows: [reservedFiles] }) };
+    const sql = await counterReader({ id: 'abc', client, root })();
+    assert.equal(sql.collector, 'sql');
+    assert.equal(sql.ancestors, null);
+    const output = Object.entries(containerFiles).map(([file, text]) => `==> ${file}\n${text}`).join('');
+    const exec = await counterReader({ id: 'abc', container: { exec: async () => ({ exitCode: 0, output }) }, root })();
+    assert.equal(exec.collector, 'exec');
+    const strip = ({ collector, read_ms, at_ms, ancestors, ...counters }) => counters;
+    assert.deepEqual(strip(exec), strip(sql));
+    // A file that does not exist has no section, so its counters are null.
+    assert.deepEqual(parseSections('==> memory.max\nmax\n==> other\n1\n'), { memory_max: 'max' });
+    assert.equal(parseDatabaseCounters(parseSections('')).memory_max, null);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a wrong mask: another slice can use a reserved CPU, or an ancestor does not have it', () =>
+{
+  const masks = mask => cgroupTree({ 'system.slice': { 'cpuset.cpus.effective': mask }, 'user.slice': { 'cpuset.cpus.effective': '0-3,8-11\n' }, 'init.scope': { 'cpuset.cpus.effective': '0-3,8-11\n' } });
+  const reservedRoot = masks('0-3,8-11\n'), wrongRoot = masks('0-15\n'), emptyRoot = cgroupTree({});
+  try
+  {
+    assert.deepEqual(isolation('4,12', [4, 12], reservedRoot), { label: 'reserved', reasons: [] });
+    assert.deepEqual(isolation('4,12', [4, 12], wrongRoot), { label: 'pinned', reasons: ['system.slice can use the CPUs 4,12'] });
+    assert.equal(isolation('4,12', [4, 12], emptyRoot).label, 'pinned');
+    assert.deepEqual(isolation(null, []), { label: 'shared', reasons: [] });
+  }
+  finally
+  {
+    for (const root of [reservedRoot, wrongRoot, emptyRoot]) rmSync(root, { recursive: true, force: true });
+  }
+  const pair = { ...reserved, cpuset: '4,12' };
+  const ancestors = cpuset => ({ host: {}, database: { ...parseDatabaseCounters({ ...reservedFiles, cpuset_effective: '4,12\n' }), ancestors: [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: cpuset }] } });
+  assert.deepEqual(environmentProblems(pair, ancestors('4-7,12-15'), ancestors('4-7,12-15')), []);
+  assert.match(environmentProblems(pair, ancestors('4-7'), ancestors('4-7')).join(), /the ancestor bench.slice has the CPUs 4-7, not each CPU asked/u);
+});
+
+test('unexpected activity on a reserved CPU fails the start gate after three tries', async () =>
+{
+  // Each read of /proc/stat adds 50 busy and 50 idle ticks to cpu4, and 100 idle ticks to cpu12.
+  let reads = 0;
+  const stat = () =>
+  {
+    reads++;
+    return `cpu  0 0 0 0 0 0 0 0 0 0\ncpu4 ${50 * reads} 0 0 ${50 * reads} 0 0 0 0 0 0\ncpu12 0 0 0 ${100 * reads} 0 0 0 0 0 0\n`;
+  };
+  const wait = async () =>
+  {};
+  const failed = await startGate({ cpus: [4, 12], limit: 0.05, stat, wait });
+  assert.equal(failed.passed, false);
+  assert.equal(failed.tries.length, 3);
+  assert.match(failed.reason, /the start gate failed 3 times: CPU 4 was 50.0 % busy, above the limit of 5.0 %/u);
+  assert.deepEqual(failed.tries[0].shares, { 4: 0.5, 12: 0 });
+  // Without a limit, the gate records one try and passes.
+  const recorded = await startGate({ cpus: [4, 12], limit: null, stat, wait });
+  assert.equal(recorded.passed, true);
+  assert.equal(recorded.tries.length, 1);
+  assert.equal(GATE_LIMIT, null);
+  // iowait is not busy time, and a counter that goes down gives no share.
+  assert.deepEqual(busyShares('cpu4 10 0 0 10 80 0 0 0\n', 'cpu4 20 0 0 20 160 0 0 0\n', [4, 5]), { 4: 0.1, 5: null });
+  assert.deepEqual(busyShares('cpu4 20 0 0 20 0 0 0 0\n', 'cpu4 10 0 0 40 0 0 0 0\n', [4]), { 4: null });
+});
+
+test('a missing mandatory counter is a problem only on a CPU list', () =>
+{
+  const missing = { ...reservedFiles, memory_events: 'low 0\n' };
+  assert.deepEqual(mandatoryCounters.filter(key => parseDatabaseCounters(reservedFiles)[key] === null), []);
+  assert.match(environmentProblems(reserved, record(missing), record(reservedFiles)).join(), /at the start, the mandatory counter memory_events_max is not known/u);
+  assert.deepEqual(environmentProblems(defaults, record({ ...quotaFiles, memory_events: 'low 0\n' }), record(quotaFiles)), []);
+  // A quota or a memory limit that differs from the one asked.
+  assert.match(environmentProblems({ ...defaults, cpu: 2 }, record(quotaFiles), record(quotaFiles)).join(), /the CPU quota is 0.5, not the quota asked, 2/u);
+  assert.match(environmentProblems({ ...defaults, memoryGiB: 4 }, record(quotaFiles), record(quotaFiles)).join(), /the memory limit is 1073741824, not 4294967296/u);
+});
+
+test('a failed cleanup: a container of an earlier run can still use a CPU of the run', () =>
+{
+  const container = (name, cpuset, parent = '', labels = { 'eventlog.qa.run': 'micro' }) => ({ Name: name, Config: { Labels: labels }, HostConfig: { CpusetCpus: cpuset, CgroupParent: parent } });
+  assert.deepEqual(cleanupProblems([container('/old', '4-6'), container('/other', '0-3'), container('/service', '4,12', '', {})], [4, 12]), ['the container /old of an earlier run can still use the CPUs 4']);
+  assert.deepEqual(cleanupProblems([container('/slice', '', 'bench.slice')], [4, 12], 'bench.slice'), ['the container /slice of an earlier run can still use the CPUs 4,12']);
+  assert.deepEqual(cleanupProblems([container('/slice', '', 'bench.slice')], [4, 12]), []);
+});
+
 test('a new memory limit event marks the run', () =>
+
+
+
 {
   const more = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 670176') };
   assert.equal(atMemoryLimit(record(quotaFiles), record(more)), true);

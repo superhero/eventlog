@@ -163,18 +163,21 @@ bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
 		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
-		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE))
+		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
 	$(if $(REPORT),,$(error REPORT=<report file>[,<rerun file>] is required))
-	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all)
+	npm run qa:capacity:compare -- --reference $(REFERENCE) --report $(REPORT) $(if $(MARGIN),--margin $(MARGIN)) $(if $(filter 1,$(ALL)),--all) \
+		$(if $(MODE),--mode $(MODE)) $(if $(VARY),--vary $(VARY))
 
 bench-micro: qa-build
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY))
 
 bench-latency: qa-build
-	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE))
+	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) \
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 # The filter of docker volume ls matches any part of a name, so the case keeps only the names
 # that start with the prefix. The quotes make a * or ? in the prefix a plain character. An empty
@@ -443,6 +446,7 @@ PERFORMANCE
                          [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
                          [RANDOM_PAGE_COST=n] [JOBS=1] [WRITERS=n[,n]]
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
+                         [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -471,9 +475,14 @@ PERFORMANCE
       of 1 statement in 20; its rates do not count. PROBE forces one mode:
       no-autovacuum, analyze-at-1s, force-generic-plan or force-custom-plan
       (RFC 0036, OL3).
+      The database has 0.5 CPU and 1 GiB by default. CPUSET, CGROUP_PARENT,
+      CPU and MEMORY set its CPUs, slice, quota and memory, as in make
+      bench-micro. The report records the limits in effect, and flags
+      cpu_quota_saturated only with a quota.
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
+                     [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
       same workload, variant and writer count, each side's repetitions reduced
       to their median. Flags a cell whose rate fell, or whose database CPU per
@@ -486,10 +495,17 @@ PERFORMANCE
       rerun as the second REPORT, a margin flag stands only when both runs
       show it; errors and failed recoveries stand from either. Exits 1 when a
       cell is flagged or a report is not complete.
+      The reports must have the same conditions: the limits, the CPUs, the
+      versions, the settings and the protocol of the run. Otherwise the
+      comparison is inconclusive, with the reasons, and exits 1. A report of
+      format 1 records no conditions. MODE=profile compares two profiles:
+      only the conditions that VARY names can differ, each cell is printed,
+      and no cell is flagged.
+
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -620,7 +636,10 @@ PERFORMANCE
       CPUSET gives the database those CPUs (for example 4-6) and no CPU
       quota, unless CPU is also set. CGROUP_PARENT puts the database
       container in that systemd slice (for example bench.slice). The run
-      fails when the CPU list in effect is different (RFC 0061).
+      fails when the CPU list in effect is different (RFC 0061). MEMORY sets
+      the memory limit of the database in GiB (default 1, 0.25 to 64). The
+      report gives the memory facts of the run; a new OOM kill fails it.
+
       CELLS gives the cells of the due-drain and due-read steps as <D>x<k>
       (D due rows from 1 to 1,000,000, k consumers from 1 to 200). A cell
       of the table of RFC 0035 (RFC 0062 for due-read) keeps its repeats and
@@ -636,13 +655,15 @@ PERFORMANCE
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and
       load from other sessions moves them more than a small step changes.
-  make bench-latency [OUTPUT=file] [BASELINE=file]
+  make bench-latency [OUTPUT=file] [BASELINE=file] [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Compares whole writes in paired 3-second windows, in a disposable
       server: the cached validator against find_function on every append,
       then Ajv against Avro (event-latency.feature and
       schema-validation-latency.feature). Each measurement runs on a new copy
       of a template database. BASELINE is an earlier report, read only, as
-      the historical Ajv results. About 12 minutes.
+      the historical Ajv results. About 12 minutes. CPUSET, CGROUP_PARENT,
+      CPU and MEMORY set the database container, as in make bench.
+
       When: to compare validation designs, when no other load runs on the
       machine.
       Why: the microbenchmark measures the step alone; this target measures

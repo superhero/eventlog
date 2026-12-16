@@ -29,7 +29,8 @@ Feature: Bounded event publication capacity curves
   VARIANT=no-aggregates drops the trigger of the aggregates projection in the run database (RFC 0055).
 
   Background:
-    Given a disposable PostgreSQL instance is limited to 0.5 CPU and 1 GiB RAM with no swap
+    Given a disposable PostgreSQL instance is limited to 0.5 CPU and 1 GiB RAM with no swap by default, or to the CPUSET, CPU and MEMORY of the run
+    And the report records the limits in effect and the environment of the database
     And writers use non-owner logins without direct application table privileges
     And concurrency is bounded to at most 4 writers with one outstanding call per connection
     And every statement, phase and complete run has a bounded deadline
@@ -52,7 +53,7 @@ Feature: Bounded event publication capacity curves
     And notification latency includes commit and receiving the notification
     And percentile sample counts and insufficient-sample flags are reported
     And repeats report the median and range rather than only the fastest result
-    And errors, database CPU quota use, throttling, memory and generator CPU/event-loop delay are reported
+    And errors, database CPU seconds per second, CPU quota use when a quota is set, throttling, memory and generator CPU/event-loop delay are reported
     And database CPU time for each committed event and the statements that took the most server time are reported
     And repetitions alternate the order of the writer counts
     And generator-limited or unavailable resource measurements are explicitly flagged
@@ -111,7 +112,7 @@ Feature: Bounded event publication capacity curves
     Then the report records the rate and p95 of each filter
     And each filter runs 21 times on its own, with its plan
     And the report records its index, any sort, its actual rows, buffers and removed rows, and its median duration
-    And a window at 95 % or more of the CPU quota is flagged cpu_quota_saturated, so its p95 is not judged
+    And with a CPU quota, a window at 95 % or more of the quota is flagged cpu_quota_saturated, so its p95 is not judged
 
   Scenario: Record only the plans of the list reads
     Given PLANS_ONLY=1

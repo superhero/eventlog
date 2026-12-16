@@ -1,6 +1,7 @@
 # ADR A09: Benchmarks report isolated and overall results
 
-Status: Accepted · 2026-11-18 · Revised 2026-11-28 (RFC 0033), 2026-11-29 (quick profile, control scope)
+Status: Accepted · 2026-11-18 · Revised 2026-11-28 (RFC 0033), 2026-11-29 (quick profile, control scope),
+2026-12-16 (environment record, SOP 0019)
 
 ## Context
 
@@ -31,6 +32,9 @@ about 1.2 times faster in isolation (RFC 0016).
 - Every new isolated comparison has a control design, which runs the same setup but
   changes nothing. The run is valid only when the control shows no difference. The
   comparisons made before RFC 0033 have no control.
+- Each benchmark report records its environment: the limits in effect, the isolation of its
+  CPUs, and the counters of the database at the start and the end. A run whose record differs
+  from the limits asked, or lacks a mandatory counter, is not valid (RFC 0061, SOP 0019).
 
 ## Consequences
 

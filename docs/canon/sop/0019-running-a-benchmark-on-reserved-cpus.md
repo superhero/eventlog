@@ -1,0 +1,112 @@
+# SOP 0019: Running a benchmark on reserved CPUs
+
+Serves: ADR A09
+
+## Intent
+
+A benchmark on reserved CPUs proves its environment in its report. SOP 0006 gives the targets
+and their validity checks. This SOP gives the host procedure, the evidence and the rules that
+each run on a CPU list must meet. The rules are set before a run; never change one after a run
+to accept it.
+
+## Isolation labels
+
+Each report records one label in `environment.isolation` (`qa/environment.js`):
+
+| Label      | When                                                                                     |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| `reserved` | `CPUSET` is set, and `system.slice`, `user.slice` and `init.scope` cannot use its CPUs.  |
+| `pinned`   | `CPUSET` is set, but another slice can use a CPU of it, or the harness cannot read that. |
+| `shared`   | No `CPUSET`. The database shares the CPUs of the host.                                   |
+
+The checks use the CPUs of `CPUSET` and their SMT siblings, from
+`/sys/devices/system/cpu/cpu<n>/topology/thread_siblings_list`. Do not assume a topology:
+on sds-01, `4,12` are the two threads of one core.
+
+## Evidence
+
+| Class     | Evidence                                                                                                                                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Mandatory | With `CPUSET`, at the start and the end: the CPU list in effect, `cpu.max`, `memory.max`, `memory.swap.max`, `usage_usec`, `nr_throttled`, and the `max` and `oom_kill` counts of `memory.events` (`mandatoryCounters`). |
+| Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load. A value that is not known stays `null`.                                    |
+
+- The harness reads the cgroup files of the database on the host, outside the container (the
+  `host` collector). The files of each ancestor come with them. When the host files are not
+  visible, it reads them in the database (`sql`) or in the container (`exec`). Each record
+  names its collector and the duration of the read.
+- In a container, the root of the host cgroup tree can be mounted at another path. Give that
+  path in `QA_CGROUP_ROOT`.
+- Without a mandatory counter, the run fails. A missing optional counter does not change the
+  other results.
+
+## Steps
+
+1. **Check the host.** `docker ps --filter label=eventlog.qa.run` shows no container. A
+   container of an earlier run on the CPUs of the run fails the run (a failed cleanup).
+2. **Reserve the CPUs**, as root, for one session (a reboot removes it). The example keeps
+   cores 4 to 7 (threads 4-7 and 12-15) for the benchmarks:
+
+   ```sh
+   sudo systemctl set-property --runtime bench.slice  AllowedCPUs=4-7,12-15
+   sudo systemctl set-property --runtime system.slice AllowedCPUs=0-3,8-11
+   sudo systemctl set-property --runtime user.slice   AllowedCPUs=0-3,8-11
+   sudo systemctl set-property --runtime init.scope   AllowedCPUs=0-3,8-11
+   cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective   # 0-3,8-11
+   docker run --rm --cgroup-parent bench.slice --entrypoint grep \
+     eventlog-qa-postgres:local Cpus_allowed_list /proc/self/status   # 4-7,12-15
+   ```
+
+   Without `sudo`, skip this step. The run is then `pinned`, and its report says so.
+3. **Run the target** with the CPU list and the slice, for example
+   `make bench CPUSET=4,12 CGROUP_PARENT=bench.slice`. `make bench-latency` and
+   `make bench-micro` take the same variables. With `CPUSET` and no `CPU`, the database has no
+   CPU quota.
+4. **Let the start gate run.** Before the database starts, the harness reads the busy time of
+   each CPU and its siblings from `/proc/stat` for 1 s: user, nice, system, irq, softirq and
+   steal, not iowait and not guest. A try fails when a share is above the limit or is not
+   known. After three failed tries, the run fails, and its report gives the reason. The limit
+   is `GATE_LIMIT` in `qa/environment.js`. While it is `null`, the gate only records.
+5. **Read the result of the checks.** At the start and the end, the run fails when:
+   - the CPU list in effect is not the list asked;
+   - the swap limit is not 0;
+   - the database had a quota pause, or a quota, and no quota was asked;
+   - the quota or `memory.max` is not the one asked;
+   - an ancestor has a quota, a smaller memory limit, or not each CPU asked;
+   - a mandatory counter is not known (with `CPUSET`);
+   - the database had a new OOM kill.
+
+   The report stays, with `environment.problems`. A capacity report with a problem has the
+   status `failed`, so `make bench-compare` refuses it.
+6. **Read the memory facts** in `environment.memory`. `at_memory_limit` means only that the
+   database tried to go above `memory.max`. It is not a proof of disk reads. The facts
+   (limit events, refaults, reclaim, I/O, stall) stay apart from the interpretation.
+7. **Restore** when no container with the label `eventlog.qa.run` runs:
+
+   ```sh
+   sudo systemctl set-property --runtime system.slice AllowedCPUs=0-15
+   sudo systemctl set-property --runtime user.slice   AllowedCPUs=0-15
+   sudo systemctl set-property --runtime init.scope   AllowedCPUs=0-15
+   sudo systemctl set-property --runtime bench.slice  AllowedCPUs=0-15
+   ```
+
+8. **Record the run** as SOP 0006, step 7 says: the command, the isolation label, the
+   `environment` block, and the runtime and the observed use of each resource (RFC 0064).
+
+## Setting the gate limit
+
+1. With the CPUs reserved and no benchmark container, record about 1 minute of samples of
+   each reserved CPU and its siblings (no `sudo`), for example for `4,12`:
+
+   ```sh
+   for i in $(seq 61); do grep -E '^cpu(4|12) ' /proc/stat; sleep 1; done > gate-pilot.txt
+   ```
+
+   Compute the busy share of each second as step 4 defines it.
+2. Set `GATE_LIMIT` from the pilot, with the samples in the RFC of the run.
+3. Commit the limit before the first run that it judges.
+
+## Comparisons of the isolation levels
+
+Run a comparison of the levels of RFC 0061 (method, pinned, reserved, tuned) only when its
+result changes a decision or the trust in a validity rule. A run with valid controls does not
+need it.

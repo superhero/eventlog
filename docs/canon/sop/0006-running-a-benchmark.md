@@ -5,7 +5,8 @@ Serves: ADR A03, A06, A09
 ## Intent
 
 Performance claims rest on measurements that can be repeated and trusted. A result that
-fails the validity checks is not evidence.
+fails the validity checks is not evidence. A run on reserved CPUs also follows SOP 0019: the
+host procedure, the evidence and the environment rules.
 
 ## Scenarios
 
@@ -57,9 +58,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    minutes. Its report goes to `.agents/benchmarks/latency/` by default. `BASELINE` is an
    earlier report, read only, for the historical Ajv results. `make bench` (`@qa:capacity`)
    flags a window when the load generator uses 90 % of its CPU quota or more, when a
-   percentile has too few samples (p95 under 200, p99 under 1000), and when the database
-   uses 95 % of its CPU quota. Its writers use the timeouts below. `make bench-micro`
-   (`@qa:microbench`) has the control rule in step 6. The latency comparison uses, for
+   percentile has too few samples (p95 under 200, p99 under 1000), and, with a CPU quota,
+   when the database uses 95 % of it. Its writers use the timeouts below. `CPUSET`,
+   `CGROUP_PARENT`, `CPU` and `MEMORY` set the database container of `make bench` and
+   `make bench-latency`, as in `make bench-micro`. `make bench-micro` (`@qa:microbench`) has
+   the control rule in step 6. The latency comparison uses, for
    each workload and concurrency level:
    - an uncached baseline measured the same way as the implementation under test;
    - four pairs, alternating which side goes first, one three-second window per side;
@@ -110,6 +113,18 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      the index and buffers of each list read, and each recovery. A cell is flagged above
      the margin, 25 % by default. It exits 1 when a cell is flagged or a run is not
      complete.
+   - The reports must have the same conditions (`conditionFields` in `qa/capacity-core.js`,
+     issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
+     the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
+     `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector and the
+     isolation label. The profile, the repetitions, the writers and `ONLY` can differ. A
+     condition that differs or is not known makes the comparison inconclusive, with no
+     verdict, and it exits 1. A report of format 1 records no conditions, so no reference is
+     usable until a new full run of main in format 2 exists.
+   - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
+     `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell, flags
+     none, and gives no regression verdict.
+
    - A flag is not yet a regression. About one sample in twenty is more than 20 % off its
      cell's median, so two or three flags are expected in each quick run. Rerun only the
      flagged workloads once, with the `make bench ... ONLY=<flagged>` line that
@@ -143,7 +158,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      period of 100 ms, so a round must last many periods (RFC 0053, RFC 0061).
      `CPUSET=<list>` gives the database those CPUs and no quota, and
      `CGROUP_PARENT=<slice>` puts its container in that systemd slice. The run fails when
-     the CPU list in effect is different (RFC 0061). With a quota other than 0.5,
+     the CPU list in effect is different (RFC 0061). `MEMORY=<GiB>` sets the memory limit
+     (default 1). The report gives the memory facts of the run as changes, and a new OOM kill
+     fails it; limit events alone do not (issue #16). With a quota other than 0.5,
      `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
      alone for a decision, with no other load. It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history
@@ -229,8 +246,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    the change first on the isolated result. For the overall result, report successful
    throughput, latency percentiles, sample counts, paired ratios and their spread, with
    drain completions and failed calls reported separately. Give the environment of each
-   run: the host, the CPU list, the quota, and the `environment` block of the report
-   (RFC 0061). Raw reports stay in
+   run: the host, the CPU list, the quota, the isolation label, and the `environment` block
+   of the report (RFC 0061, SOP 0019). Raw reports stay in
+
    `.agents/benchmarks/` during development. Record the runtime and the observed use of each
    resource in the backlog item or the RFC, so the next estimate has a measured basis (RFC
    0064).
