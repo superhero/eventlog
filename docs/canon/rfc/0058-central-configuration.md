@@ -289,6 +289,28 @@ is new: the highest row limit of the read routines (`10000` in 7 routines, for e
 `lineage/0043:33`). The caller gives the row limit, but the highest value protects the
 server, so it can become a setting of the kind `CALL`.
 
+### Options for the remaining values (2026-12-16)
+
+The hot-path values have their own item. For each other value, there are two options: a key
+with the steps above, or a constant with a reason in this RFC.
+
+| Value                                                                             | Key                                                  | Constant: the reason                                                                                                                         |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Watcher run length (to second 59)                                                 | `RUN`, with a constraint against the job schedule    | The run must end before the next run of the minute job. A key can only break this.                                                           |
+| Index build job interval (`10 seconds`)                                           | `SCHEDULE`, or read `index_builder.interval_seconds` | A retry interval of one build. It is internal, and the build job removes itself.                                                             |
+| Index builder wait poll (`pg_sleep(2)`)                                           | `RUN`                                                | An internal poll. It changes no behavior that an operator sees.                                                                              |
+| Pacer job schedule (`* * * * *`)                                                  | `SCHEDULE`, with a constraint on the run length      | Each minute is the shortest cron schedule. The run length key already sets the pacer time.                                                   |
+| Pacer round sleep (`pg_sleep(0.1)`)                                               | `RUN`                                                | Waits for the decision of `pacer-drain-with-few-consumers`.                                                                                  |
+| Pacer schedules in each round (`100`)                                             | `RUN`                                                | Waits for the same decision. It limits the work of one round.                                                                                |
+| Pacer back-off (`LEAST (10, 0.1 * 2 ^ n)`)                                        | Two `RUN` keys: the base and the highest pause       | An algorithm, not a value to tune. The back-off test of `qa/pacer.js` depends on it.                                                         |
+| Run-log retention: watcher `10 minutes`, index builder `1 minute`, pacer `1 hour` | `RUN`, one key for each job, or one shared key       | Housekeeping of `cron.job_run_details`. The values follow the run frequency of each job.                                                     |
+| Highest row limit (`10000`, 8 read routines)                                      | `CALL`: a lookup in each read                        | The caller gives the limit. The highest value is part of the read interface of the SDK and the portal, and a key adds a lookup to each read. |
+
+**Recommendation:** keep all of these values as constants, with the reasons above. Add a key
+later with "Steps to add a setting" when an operator needs to change one. The pacer round
+sleep and the schedules in each round get a new review after the decision of
+`pacer-drain-with-few-consumers`. The highest row limit stays `10000`, as a constant.
+
 ## Layer (b)
 
 The config files list the server parameters in a separate section. `make images` writes the
