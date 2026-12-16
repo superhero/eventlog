@@ -1,7 +1,6 @@
 name: Task
 description: A specific piece of work
 type: Task
-labels: [review]
 body:
   - type: textarea
     id: details

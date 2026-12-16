@@ -91,7 +91,8 @@ work to new contributors. Keep `accessibility`, because it marks an area across 
 3. Set the descriptions and the colors of the labels with `gh label edit`, and remove the
    labels in the list above with `gh label delete`.
 4. Add one issue form for each type in `.github/ISSUE_TEMPLATE/`. Each form sets its type
-   and the label `review`. `config.yml` turns off blank issues.
+   and the label `review` (revised by issue #19: no label). `config.yml` turns off blank
+   issues.
 5. Write SOP 0018, "Handling a GitHub issue": the workflow of issue #1, the tables above,
    and the commands. AGENTS.md gets one line that names the SOP.
 6. Give issue #1 the type Methodology, and remove "Feature:" from its title.
@@ -129,7 +130,8 @@ The developer accepted D1 to D5 on 2026-12-14, with the colors of the practice a
 - **D2: Colors and descriptions.** As in the two tables. Recommendation: accept.
 - **D3: Default labels.** Remove the seven labels in the list. Recommendation: accept.
 - **D4: Issue forms.** Add one form for each type, with the type and `review` set.
-  Recommendation: accept, so no issue starts without a type and a label.
+  Recommendation: accept, so no issue starts without a type and a label. Revised on
+  2026-12-16 by issue #19: the forms set no label ("Decided backlog work").
 - **D5: Where the setup lives.** A one-time setup with `gh` commands in SOP 0018, or a make
   target that applies a file of labels and types. Recommendation: the SOP. The types belong
   to the account, not to the project, and the setup runs once.
@@ -153,9 +155,9 @@ local database (RFC 0058) is the example.
    it every hour at :07. The loop handles the open issues with `review` (SOP 0018).
 2. **The GitHub login is not an authority marker.** The agent and the developer use the
    same login. Only the text of a comment shows who wrote it.
-3. **SOP 0018 step 1 added `review` to an issue with no label.** Issue #19 says that only
-   the developer gives `review`. The issue forms set `review` (D4), because the developer
-   writes the issue.
+3. **SOP 0018 step 1 added `review` to an issue with no label, and each form set `review`
+   (D4).** Issue #19 says that only the developer gives `review`. The repository is public,
+   so any person can open a form issue.
 
 **Decision:**
 
@@ -163,6 +165,10 @@ local database (RFC 0058) is the example.
   named approval, the order, the stop conditions and the record.
 - SOP 0018 step 1 adds no label to a draft. Its section "Work cycle" names the steps of the
   loop.
+- The forms set no label (revises D4). The loop takes only the issues with `review` that
+  the account `superhero` opened. The first line of each agent comment is `Agent:` (SOP
+  0018, "Agent comments"). The forms change after the next push. Until then, the author
+  condition is the gate.
 - No new label, no new privilege and no log file. The `Backlog:` line in the commit body is
   the record: `git log --grep='^Backlog: '`.
 - The loop prompt now ends with: "After the issues, also when none is open, do the decided
@@ -196,8 +202,3 @@ minutes for one `make check-deep`.
 
 The cycle did not show the draft rule or the skip of started work on GitHub, because it
 did not change an issue.
-
-**Open points:**
-
-- The developer can examine whether D4 agrees with issue #19. A form can also set `review`
-  on an issue that another person writes.

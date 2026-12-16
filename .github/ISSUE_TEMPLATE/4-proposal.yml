@@ -1,7 +1,6 @@
 name: Proposal
 description: A change to the behavior or to the design.
 type: Proposal
-labels: [review]
 body:
   - type: textarea
     id: details

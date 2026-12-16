@@ -1,5 +1,5 @@
 As the developer, I want to review the GitHub issue intake that RFC 0063 set up, so that
-new issues start with the right type and label.
+new issues start with the right type, as drafts until the developer gives `review`.
 
 The setup is live and issue #1 is closed as accepted, but the developer did not review the
 setup yet.

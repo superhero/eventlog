@@ -1,7 +1,6 @@
 name: Methodology
 description: A change to the process, the standards or the conventions.
 type: Methodology
-labels: [review]
 body:
   - type: textarea
     id: details

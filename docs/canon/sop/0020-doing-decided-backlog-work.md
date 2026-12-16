@@ -28,11 +28,11 @@ A decision or an approval comes from one of these sources:
 
 - an ADR, an RFC or an SOP
 - the `Approval` field of the item
-- a statement of the developer that names the operation: in an issue body, in a comment of
-  the developer, or in the session
+- a statement of the developer that names the operation: in the session, or in an issue
+  body or a comment that the account `superhero` wrote and that is not an agent comment
+  (SOP 0018, "Agent comments")
 
-The comments of the agent are never an approval. The agent and the developer use the same
-GitHub login, so the login does not show who wrote a comment.
+An agent comment is never an approval.
 
 ## Operations that always need a named approval
 
