@@ -124,12 +124,15 @@ Then commit the finished steps, and set `Stopped`. Correct `Next step`, `Approva
 
 ## Record
 
-There is no log file. Each commit for an item has this line in its body:
+There is no log file. Each commit that finishes, removes or stops an item has this line in
+its body:
 
 ```text
 Backlog: <short-title>, <done | removed, already done | stopped: reason>
 ```
 
+- A commit of step 4, or a fix during the work on an item, has no `Backlog` line. Its body
+  tells why.
 - `git log --grep='^Backlog: '` lists the work that is done, removed or stopped.
 - The fields of each item hold its blocked state.
 - The agent opens no issue for a backlog item. GitHub stays an intake only.
