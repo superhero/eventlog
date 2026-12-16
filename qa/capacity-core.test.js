@@ -180,7 +180,7 @@ test('two reports compare only with the same conditions, or with the variation n
     config: { seconds: 5, jobs: false, probe: null, explain: false, randomPageCost: null, repetitions: 3, writers: [1, 2, 4], only: null },
     database_limits: { cpu: null, memory_bytes: 1024 ** 3, swap_bytes: 0, pids: 4096, cpuset: '4,12' }, cache: { seed_version: 'abc12345' },
     environment: { cpu_model: 'cpu', postgres: '18.1', plv8: '3.2.4', settings: [{ name: 'shared_buffers', setting: '16384', unit: '8kB' }],
-      allocation: { logical_cpus: 2, cores: 1 }, start: { database: { collector: 'host' } }, isolation: 'reserved' }, ...changes });
+      allocation: { logical_cpus: 2, cores: 1 }, start: { database: { collector: 'host' } }, isolation: 'reserved', generator_allocation: { cpu_quota: null, logical_cpus: 4 } }, ...changes });
   const reference = report();
   // Compatible: a quick run, an ONLY rerun and other writers differ from the reference on purpose.
   const quick = report({ profile: 'quick', config: { ...reference.config, repetitions: 1, writers: [1, 4], only: ['append-distinct'] } });
@@ -193,6 +193,7 @@ test('two reports compare only with the same conditions, or with the variation n
   // Missing metadata: a report of format 1, and a field that a report does not record.
   assert.deepEqual(reportCompatibility({ format_version: 1, measurements: [] }, [reference]).reasons, ['the reference records no conditions (report format 1)']);
   assert.deepEqual(reportCompatibility(reference, [report({ environment: { ...reference.environment, start: undefined } })]).reasons, ['collector is not known in report 1']);
+  assert.deepEqual(reportCompatibility(reference, [report({ environment: { ...reference.environment, generator_allocation: { cpu_quota: 1, logical_cpus: 4 } } })]).reasons, ['generator_cpu_quota: null in the reference, 1 in report 1']);
   // Intended variation: a comparison of profiles names the fields that differ.
   assert.deepEqual(reportCompatibility(reference, [larger], ['memory_bytes']), { compatible: true, reasons: [], varied: ['memory_bytes: 1073741824 in the reference, 4294967296 in report 1'] });
   assert.equal(reportCompatibility(reference, [larger], ['cores']).compatible, false);
@@ -222,6 +223,10 @@ test('compare reports with a reference cell by cell, and flag the cells above th
   // The reference median of 100, 90 and 120 is 100.
   assert.equal(cell('publish-fanout 1').reference.rate, 100);
   assert.deepEqual(cell('publish-fanout 1').flags, ['rate -30%']);
+  // The hard flags stand apart, so a comparison of profiles shows them and no margin flag.
+  assert.deepEqual(cell('publish-fanout 1').hard, []);
+  assert.deepEqual(cell('publish-fanout 4').hard, ['errors 2']);
+  assert.deepEqual(result.hard.map(cell => cell.hard), [['errors 2'], ['errors 1'], ['not recovered']]);
   assert.equal(cell('publish-fanout 1').reports[0].cpu_change, 0);
   assert.deepEqual(cell('publish-fanout 4').flags, ['errors 2']);
   assert.deepEqual(cell('publish-fanout 2').reports, [null]);

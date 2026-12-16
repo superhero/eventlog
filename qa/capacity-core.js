@@ -310,11 +310,11 @@ export function paceDelivery(times, [events, seconds], from, to)
 
 // The conditions that two capacity reports must share to compare their cells (issue #14): the
 // limits in effect, the CPUs, the versions, the settings, the protocol of a window, the seed,
-// the collector and the isolation label. Not the profile, the repetitions, the writers, ONLY,
-// the deadline, the source, the loads or the counters: a quick run and a rerun differ from the
-// full reference on purpose.
+// the collector, the isolation label and the CPU quota of the load generator. Not the profile,
+// the repetitions, the writers, ONLY, the deadline, the source, the loads or the counters: a
+// quick run and a rerun differ from the full reference on purpose.
 export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe', 'explain',
-  'random_page_cost', 'seed_version', 'collector', 'isolation'];
+  'random_page_cost', 'seed_version', 'collector', 'isolation', 'generator_cpu_quota'];
 
 // The conditions of a report, or null for a report of format 1, which does not record them. A
 // field that the report does not record is undefined. Null is a known value, such as no quota.
@@ -325,10 +325,11 @@ export function reportConditions(report)
   return { cpu_quota: limits.cpu, memory_bytes: limits.memory_bytes, swap_bytes: limits.swap_bytes, pids: limits.pids,
     logical_cpus: environment.allocation?.logical_cpus, cores: environment.allocation?.cores, cpu_model: environment.cpu_model, postgres: environment.postgres, plv8: environment.plv8,
     settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe, explain: config.explain, random_page_cost: config.randomPageCost,
-    seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation };
+    seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation,
+    generator_cpu_quota: environment.generator_allocation?.cpu_quota };
 }
 
-// Whether the reports have the conditions of the reference. A condition that differs, or that
+// Tells if the reports have the conditions of the reference. A condition that differs, or that
 // a report does not record, is a reason, so the comparison is inconclusive. The fields of vary
 // can differ on purpose, for a comparison of profiles; they are listed apart.
 export function reportCompatibility(reference, reports, vary = [])
@@ -359,7 +360,6 @@ export function reportCompatibility(reference, reports, vary = [])
 }
 
 // Compares one or more reports with a reference report, cell by cell: the same workload,
-
 // variant and writer count. Each side's repetitions are reduced to their median, so a full
 // run serves as the reference for a quick run (SOP 0006). A cell is flagged when a report
 // commits fewer events each second, or spends more database CPU for each event, than the
@@ -368,7 +368,8 @@ export function reportCompatibility(reference, reports, vary = [])
 // time and more than 100 ms longer. With several reports, such as a quick run and a rerun of
 // its flagged workloads, these flags stand only when every report that holds the cell shows
 // them: about one sample in twenty is more than 20 % off its median. Errors and a failed
-// recovery are flagged from any report, also in a cell that the reference lacks. The p95
+// recovery are flagged from any report, also in a cell that the reference lacks. These hard
+// flags are also in `hard`, because a comparison of profiles shows only them. The p95
 // latency is shown, not flagged: it moves with the load on the machine more than the rate
 // does. A plans-only report (writers 0) is compared with the reference cell with the fewest
 // writers, which carries the same plans.
@@ -418,9 +419,10 @@ export function compareReports(reference, reports, margin = 0.25)
       if (kind === 'recovery' && !report.recovered) hard.push('not recovered');
       if (report.errors) hard.push(`errors ${report.errors}`);
     }
+    cell.hard = [...new Set(hard)];
     if (!cell.reference || !present.length)
     {
-      cell.flags = [...new Set(hard)];
+      cell.flags = cell.hard;
       continue;
     }
     // Flags within the margin, kept only when every report shows the same kind.
@@ -449,5 +451,5 @@ export function compareReports(reference, reports, margin = 0.25)
     const agreed = judged[0].filter(([flag]) => judged.every(flags => flags.some(([other]) => other === flag)));
     cell.flags = [...new Set([...agreed.map(([, text]) => text), ...hard])];
   }
-  return { margin, cells, flagged: cells.filter(cell => cell.flags.length) };
+  return { margin, cells, flagged: cells.filter(cell => cell.flags.length), hard: cells.filter(cell => cell.hard.length) };
 }

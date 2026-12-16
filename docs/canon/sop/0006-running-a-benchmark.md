@@ -116,14 +116,15 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - The reports must have the same conditions (`conditionFields` in `qa/capacity-core.js`,
      issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
      the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
-     `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector and the
-     isolation label. The profile, the repetitions, the writers and `ONLY` can differ. A
+     `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector, the
+     isolation label and the CPU quota of the load generator. The profile, the repetitions, the writers and `ONLY` can differ. A
      condition that differs or is not known makes the comparison inconclusive, with no
      verdict, and it exits 1. A report of format 1 records no conditions, so no reference is
      usable until a new full run of main in format 2 exists.
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
-     `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell, flags
-     none, and gives no regression verdict.
+     `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
+     its error count, and gives no regression verdict. It flags only errors and a failed
+     recovery, and exits 1 when a cell has one.
 
    - A flag is not yet a regression. About one sample in twenty is more than 20 % off its
      cell's median, so two or three flags are expected in each quick run. Rerun only the

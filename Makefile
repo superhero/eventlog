@@ -500,7 +500,7 @@ PERFORMANCE
       comparison is inconclusive, with the reasons, and exits 1. A report of
       format 1 records no conditions. MODE=profile compares two profiles:
       only the conditions that VARY names can differ, each cell is printed,
-      and no cell is flagged.
+      and only errors and a failed recovery are flagged, with exit 1.
 
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's

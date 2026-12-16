@@ -5,9 +5,9 @@ import { compareReports, reportCompatibility } from './capacity-core.js';
 // make bench-compare: one or more capacity reports against a reference report, cell by cell,
 // with the cells above the margin flagged (SOP 0006). The reports must have the same conditions
 // (issue #14). Otherwise the comparison is inconclusive and gives no verdict. MODE=profile
-// compares two profiles: the fields that VARY names can differ, and no cell is flagged. The exit
-// status is 1 when a cell is flagged, a report is not complete, or the comparison is
-// inconclusive.
+// compares two profiles: the fields that VARY names can differ, and only the hard flags show
+// (errors and a failed recovery). The exit status is 1 when a cell is flagged (in MODE=profile,
+// with a hard flag), a report is not complete, or the comparison is inconclusive.
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
   reference: { type: 'string' }, report: { type: 'string' }, margin: { type: 'string', default: '25' }, all: { type: 'boolean', default: false },
   mode: { type: 'string', default: 'regression' }, vary: { type: 'string' },
@@ -50,7 +50,7 @@ else
   {
     if (cell.kind === 'recovery') return `recovered=${cell.reports.filter(Boolean).every(report => report.recovered)} recovery ${number(cell.reference?.recovery_ms)} -> ${list(cell.reports, 'recovery_ms')} ms`;
     const changes = (field, change) => cell.reports.map(report => report ? `${number(report[field], field === 'rate' ? 1 : 0)}${percent(report[change])}` : '-').join(', ');
-    return `rate ${number(cell.reference?.rate, 1)} -> ${changes('rate', 'rate_change')} cpu/event ${number(cell.reference?.cpu_usec_per_event)} -> ${changes('cpu_usec_per_event', 'cpu_change')} us p95 ${number(cell.reference?.p95_ms, 2)} -> ${list(cell.reports, 'p95_ms', 2)} ms`;
+    return `rate ${number(cell.reference?.rate, 1)} -> ${changes('rate', 'rate_change')} cpu/event ${number(cell.reference?.cpu_usec_per_event)} -> ${changes('cpu_usec_per_event', 'cpu_change')} us p95 ${number(cell.reference?.p95_ms, 2)} -> ${list(cell.reports, 'p95_ms', 2)} ms errors ${number(cell.reference?.errors)} -> ${list(cell.reports, 'errors')}`;
   };
   const only = { reference: [], report: [] };
   for (const cell of result.cells)
@@ -59,12 +59,13 @@ else
     const matched = cell.reference && cell.reports.some(Boolean);
     if (!cell.reference) only.report.push(name);
     else if (!matched) only.reference.push(name);
-    // A profile comparison prints each cell, and flags none.
-    if ((profile || !cell.flags.length) && (!matched || !(values.all || profile))) continue;
-    console.log(`${name}: ${detail(cell)}${cell.flags.length && !profile ? ` FLAGS: ${cell.flags.join('; ')}` : ''}`);
+    // A profile comparison prints each cell, and flags only the hard evidence.
+    const flags = profile ? cell.hard : cell.flags;
+    if (!flags.length && (!matched || !(values.all || profile))) continue;
+    console.log(`${name}: ${detail(cell)}${flags.length ? ` FLAGS: ${flags.join('; ')}` : ''}`);
   }
   const compared = result.cells.filter(cell => cell.reference && cell.reports.some(Boolean)).length;
-  console.log(profile ? `${compared} cells compared as profiles, with no regression verdict` : `${compared} cells compared at a ${margin} % margin, ${result.flagged.length} flagged`);
+  console.log(profile ? `${compared} cells compared as profiles, with no regression verdict, ${result.hard.length} with hard flags` : `${compared} cells compared at a ${margin} % margin, ${result.flagged.length} flagged`);
   if (only.report.length) console.log(`${only.report.length} cells not in the reference: ${only.report.join(', ')}`);
   // A quick run leaves out cells on purpose, such as 2 writers and the largest seeds, so only
   // their count is shown unless ALL=1.
@@ -76,6 +77,6 @@ else
     const rerun = values.report.replace(/(\.json)?$/, '-rerun$1');
     console.log(`rerun the flagged workloads once:\n  make bench PROFILE=${sources[1].profile ?? 'quick'} ONLY=${workloads.join(',')} OUTPUT=${rerun}\n  make bench-compare REFERENCE=${values.reference} REPORT=${values.report},${rerun}`);
   }
-  if (!profile && result.flagged.length) process.exitCode = 1;
+  if ((profile ? result.hard : result.flagged).length) process.exitCode = 1;
 }
 if (failed) process.exitCode = 1;
