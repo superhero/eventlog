@@ -13,7 +13,8 @@ the earlier host, in report format 1.
   - `memory-calibration`
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Approval:** M8 of RFC 0061 is `4,12` with no quota (issue #12).
+- **Approval:** M8 of RFC 0061 is `4,12` with no quota
+  ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
 - **Next step:** Find the cause of the stop of about 1 s in the latency smoke, then run
   `make bench-latency CPUSET=4,12 CGROUP_PARENT=bench.slice` on sds-01 again, with a
   reservation.

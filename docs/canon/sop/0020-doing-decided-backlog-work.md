@@ -20,7 +20,7 @@ work.
 | Blocked                       | `Blocked by` names an item that is not done, or a condition that is not true.                        | yes     |
 | Waits for an external release | The work needs a release that is not available, for example on RDS.                                  | yes     |
 | Needs an approval             | An operation of the list below has no approval, or the item has `Approval: needed`.                  | yes     |
-| Needs a decision              | No document records the decision.                                                                    | yes     |
+| Needs a decision              | No document records the decision, and its RFC has no options yet.                                    | yes     |
 | Waits for the developer       | The next step is an action of the developer, for example a review, or a decision with options ready. | yes     |
 | Decided                       | No class above applies.                                                                              | no      |
 
