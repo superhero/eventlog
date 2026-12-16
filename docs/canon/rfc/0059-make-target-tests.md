@@ -1,7 +1,8 @@
 # RFC 0059: Tests of the make targets and the config commands
 
 2026-12-09 · Developer and Claude Code · Outcome: built; layer 1 passes, and since
-2026-12-11 layer 2 passes 4 of 4 scenarios (see "Server crash in the validation step")
+2026-12-11 layer 2 passes 4 of 4 scenarios (see "Server crash in the validation step");
+`make check-deep` passes on main (2026-12-16)
 
 ## Proposal
 
@@ -330,3 +331,25 @@ crash, and whether a client login can cause it.
   security boundary.
 - **The upgrade is not a security proof.** The fix keeps a client login out of plv8 code. It
   does not depend on the version of plv8.
+
+## `make check-deep` on main after the merge (2026-12-16)
+
+The first run of `make check-deep` on main after the merge with RFC 0058, on the workstation
+m3 (4 CPUs). No other check of this repository ran. Other services on the host gave a load
+of about 5 to 11.
+
+- **Safety:** no recipe of `check-portal`, `chaos` or `check-make-deep` removes a volume of
+  the Compose project `eventlog`. The portal and chaos tests use testcontainers. The make
+  target tests use their own projects `qa-make-<random>`, and remove only these. After the
+  runs, `eventlog_data` and the `eventlog-bench-` volumes were still there.
+- **Run 1 (793 s, failed):** `make chaos` failed 2 of 9 tests, the two examples of "The
+  connection watcher moves the work of a killed consumer in a quiet group". The step read the
+  interval from `every => '<n> seconds'` in the job command, but since RFC 0058 each run of
+  the watcher reads the setting `connection_watcher.interval_ms`. Fixed as a defect: the step
+  reads the setting. `make chaos` then passed 9 of 9 (93 s).
+- **Run 2 (956 s, passed):** `make check` (self-test 11, integration, SDK 44, config 39 and
+  the other suites), `make check-portal` (46 tests and 10 browser tests), `make chaos`
+  (9 of 9) and `make check-make-deep` (4 of 4 scenarios).
+- **Cost:** process time about 31 minutes with the fix (two runs of `make check-deep` and one
+  of `make chaos`). The estimate of 40 minutes for one run was high: one run takes about
+  13 to 16 minutes. AI work: about 100k tokens.
