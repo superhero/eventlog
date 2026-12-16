@@ -280,3 +280,11 @@ so a login with `publisher_log` could run any SQL as `owner_log`, around `indexe
   it.
 
 Tests: `tests/pgtap/index-builder-group.sql`, `tests/access-control.feature`.
+
+### The client use of the group (2026-12-16)
+
+The backlog item `index-builder-group` asked if a client can use the group. The rule above
+is the decision: RFC 0057, "Design", has it as review R2, and the developer accepted that
+design on 2026-12-09. Chapter 5 of the handbook states it ("Index builder"). No RFC records
+an open question about the queue order. Thus the `Done when` of the item is true, and SOP
+0020 removed the item.

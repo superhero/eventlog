@@ -91,7 +91,8 @@ developers who use or change the system.
     login outside the system that has a permission role.
   - The warning about the consumer group `index builder` was removed (2026-12-03). The
     developer will discuss later if a client can use that consumer group. Until then the
-    handbook only says that the index builder is its consumer.
+    handbook only says that the index builder is its consumer. Later, RFC 0057 review R2
+    reserved the group for the system (RFC 0031, "Security fix").
   - Chapter 5 says that a `consumer group unpaced` event starts an assignment pass
     (commit `d833b6f`, 2026-12-03). The developer chose this over a wait for the next
     activity in the consumer group.

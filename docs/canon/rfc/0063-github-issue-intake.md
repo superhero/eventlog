@@ -181,7 +181,11 @@ local database (RFC 0058) is the example.
    records the decision. The developer approved `make reset` in issue #19. The reset is
    done and verified (RFC 0058, "The local database on the workstation"). The commit
    `docs(rfc): record the reset of the local database` removed the item.
-2. **An item that is already done:** none now. Each candidate still fails its `Done when`:
+2. **An item that is already done:** `index-builder-group`. Its `Done when` is true: RFC
+   0031, "Security fix", records the reserved group, the developer accepted it in RFC 0057
+   on 2026-12-09, and chapter 5 of the handbook states it. Its next step asked the
+   developer, but `Done when` decides (SOP 0020). The review fixes removed the item, with
+   the evidence in RFC 0031. Each other candidate still fails its `Done when`:
    - `tests/sdk/` has no scenario for the notification forms 3 and 4.
    - The calibration is still inline in `qa/microbench.js`.
    - `qa/format.js` has no rule for TypeScript or Svelte.
@@ -189,9 +193,6 @@ local database (RFC 0058) is the example.
    - `qa/capacity-core.js` gives no validity for each metric.
    - The adapter in `.agents/qa/worker.js` still runs npm.
 
-   `index-builder-group` is near: RFC 0031 and chapter 5 of the handbook state that the
-   group is reserved for the system. But its next step asks the developer, so the item
-   stays. A removal would relax its criteria.
 3. **An item that needs a decision:** `sequential-event-id-build`. The section "Decision"
    of RFC 0056 says "Open", and the item has `Approval: needed`. The cycle did no work,
    asked no new question and did not change the item.
