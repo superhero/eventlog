@@ -92,6 +92,24 @@ on sds-01, `4,12` are the two threads of one core.
 8. **Record the run** as SOP 0006, step 7 says: the command, the isolation label, the
    `environment` block, and the runtime and the observed use of each resource (RFC 0064).
 
+## The reservation service
+
+`qa/host/` has a service that does steps 2 and 7 for one session, with a lease and a timer
+that restores the CPUs when the session stops (RFC 0061, M10 and M12). It is not installed on
+sds-01 yet. Until it is, use the `sudo` lines of steps 2 and 7.
+
+`qa/host/README.md` is the procedure. Do not copy it here. It gives:
+
+- **Install:** as root, with the approval of the developer, and with no benchmark container.
+  `visudo -cf` checks the sudoers file before the install.
+- **Use:** `acquire` before the first container, `renew` before the lease ends, `release`
+  after the last cleanup. Exit code 5 means that the lease expired: the runs after the expiry
+  are not valid.
+- **Recovery:** the timer restores an expired lease. A failed restore blocks new sessions
+  until `recover` succeeds.
+- **Operator override:** `release` ends a session now. Stop the timer to stop the expiry.
+- **Uninstall:** release each session, disable the timer, and remove the five files.
+
 ## Setting the gate limit
 
 1. With the CPUs reserved and no benchmark container, record about 1 minute of samples of
