@@ -6,12 +6,24 @@ the container (`exec`), and records the collector and the duration of each read 
 No run measured what each collector, the event loop monitor or `pg_stat_statements` costs.
 sds-01 has no `perf` and no `turbostat`, and `perf_event_paranoid` is 2.
 
+Two parts of `qa/microbench.js` do not follow the method yet:
+
+- `STEP=registration` alone starts its own container (`registrationStep`) with no
+  preflight, no start gate, no isolation label, no environment record and no OOM rule.
+- One helper reads `cpu.stat` with `docker exec` at the edges of a measured span, and other
+  steps read `cpu.stat` with `pg_read_file` in the measured database.
+
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured"
 - **Next step:** Write the stages, the materiality limit and the cells in an RFC: first the
   `host` collector against `sql` and `exec` in one CPU-bound and one idle step, then
   `perf stat` for the frequency only if the counters are not sufficient.
-- **Done when:** the RFC gives the paired difference and its spread for each collector in
-  each cell, and the benchmark SOP names the collector that each run must use.
+- **Done when:**
+  - The RFC gives the paired difference and its spread for each collector in each cell, and
+    the benchmark SOP names the collector that each run must use.
+  - `STEP=registration` alone has the preflight, the gate, the label, the environment record
+    and the OOM rule of the other steps.
+  - Each read at the edge of a measured span uses that collector, or the RFC shows that its
+    cost is below the limit.
 - **Estimate:**
   - Process time: unknown. A pilot of each cell gives the first value.
     - `make bench-micro STEP=job-interval`: about 14 minutes (SOP 0006), 3 runs.

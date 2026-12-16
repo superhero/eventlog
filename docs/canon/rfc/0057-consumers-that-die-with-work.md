@@ -339,7 +339,10 @@ and a new connection with backoff after a loss, as a new consumer.
 >   `recovery_notify` 1.01 and `recovery_close_100` 0.98 are valid; `recovery_close_1` 0.96,
 >   `recovery_close_10` 1.08 and `idempotent_cost` 0.979 are not. No decision depends on it.
 >   The report gives the commit `9441f13`, but the run used the code of the next commit, which
->   was not yet committed.
+>   was not yet committed. A report now also records `dirty`.
+> - **The other micro steps (2026-12-16):** `git grep` in `qa/` finds no step that reads an old
+>   commit from git. Only `due-read` (RFC 0062) has an old design, and it reads it from
+>   `qa/due-read-old.sql`, a copy of commit `1dd2da1`.
 
 `make bench-micro STEP=recovery`, `STEP=recovery-notify` and `STEP=recovery-parts`. The
 reference is the code of commit `45c8ffe`, installed in place of the changed routines,

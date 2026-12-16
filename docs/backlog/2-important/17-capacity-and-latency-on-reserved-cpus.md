@@ -17,8 +17,12 @@ the earlier host, in report format 1.
 - **Next step:** Find the cause of the stop of about 1 s in the latency smoke, then run
   `make bench-latency CPUSET=4,12 CGROUP_PARENT=bench.slice` on sds-01 again, with a
   reservation.
-- **Done when:** a smoke of each target on sds-01 passes with no health check, no swap and the
-  CPU list in effect, and a new capacity reference of main in report format 2 exists.
+- **Done when:**
+  - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
+    in effect.
+  - The load generator runs on its own reserved core, not on the CPUs of all other work
+    (RFC 0061, "What stays open"), and the report records its CPUs.
+  - Then a new capacity reference of main in report format 2 exists.
 - **Estimate:**
   - Process time: about 12 minutes for the latency smoke, and the reference run, which is
     unknown on sds-01.
