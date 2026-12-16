@@ -6,14 +6,17 @@ setup yet.
 
 - **Source:** [RFC 0063](../../canon/rfc/0063-github-issue-intake.md),
   [SOP 0018](../../canon/sop/0018-handling-a-github-issue.md),
-  [issue #1](https://github.com/superhero/eventlog/issues/1)
+  [issue #1](https://github.com/superhero/eventlog/issues/1),
+  [issue #19](https://github.com/superhero/eventlog/issues/19) (consolidates #20),
+  [SOP 0020](../../canon/sop/0020-doing-decided-backlog-work.md)
 - **Next step:** The developer reviews the 8 types, the 4 decision labels and the 8 issue
-  forms, and the RFC sections Practice and Decisions.
-- **Done when:** RFC 0063, SOP 0018 and the GitHub setup agree with the review. Each change
-  has a comment on issue #1.
-- **Estimate:** 1 hour.
-  - 30 minutes: the developer reviews the types, the labels and the forms on GitHub.
-  - 30 minutes: change what the review finds, and comment on issue #1.
+  forms, the RFC sections Practice, Decisions and "Decided backlog work", and SOP 0020.
+- **Done when:** RFC 0063, SOP 0018, SOP 0020 and the GitHub setup agree with the review.
+  Each change has a comment on issue #1 or issue #19.
+- **Estimate:**
+  - Process time: none. The review runs no command.
+  - AI work: 30k to 80k tokens: change what the review finds, and comment on the issues.
+    The review by the developer takes about 1 hour (no record).
 
 Notes:
 

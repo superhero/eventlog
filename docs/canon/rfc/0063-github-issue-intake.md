@@ -169,6 +169,34 @@ local database (RFC 0058) is the example.
   backlog work as SOP 0020 says." The orchestrator changed the job of the session. The job
   is local to the session, so a restart of the session needs the same prompt.
 
+**First cycle (2026-12-16):** the three cases of issue #19, each checked in the files.
+
+1. **An item with an approval:** `local-database-name`. RFC 0058, "The database name",
+   records the decision. The developer approved `make reset` in issue #19. The reset is
+   done and verified (RFC 0058, "The local database on the workstation"). The commit
+   `docs(rfc): record the reset of the local database` removed the item.
+2. **An item that is already done:** none now. Each candidate still fails its `Done when`:
+   - `tests/sdk/` has no scenario for the notification forms 3 and 4.
+   - The calibration is still inline in `qa/microbench.js`.
+   - `qa/format.js` has no rule for TypeScript or Svelte.
+   - `qa/concurrent-indexes.js` still calls `pg_reload_conf`.
+   - `qa/capacity-core.js` gives no validity for each metric.
+   - The adapter in `.agents/qa/worker.js` still runs npm.
+
+   `index-builder-group` is near: RFC 0031 and chapter 5 of the handbook state that the
+   group is reserved for the system. But its next step asks the developer, so the item
+   stays. A removal would relax its criteria.
+3. **An item that needs a decision:** `sequential-event-id-build`. The section "Decision"
+   of RFC 0056 says "Open", and the item has `Approval: needed`. The cycle did no work,
+   asked no new question and did not change the item.
+
+The next item that a cycle can do is `check-deep-after-merge`. It is decided, it has no
+`Approval` and no `Blocked by`, and it is routine. It needs a quiet machine and about 40
+minutes for one `make check-deep`.
+
+The cycle did not show the draft rule or the skip of started work on GitHub, because it
+did not change an issue.
+
 **Open points:**
 
 - The developer can examine whether D4 agrees with issue #19. A form can also set `review`
