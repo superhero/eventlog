@@ -8,7 +8,7 @@ import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
+import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
 // the Ajv and Avro engines under the same workloads (tests/schema-validation-latency.feature).
@@ -517,6 +517,8 @@ try
   report.environment.end = await environment();
   report.environment.problems = environmentProblems(limits, environmentStart, report.environment.end);
   report.environment.at_memory_limit = atMemoryLimit(environmentStart, report.environment.end);
+  report.environment.memory = memoryFacts(environmentStart, report.environment.end);
+
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);

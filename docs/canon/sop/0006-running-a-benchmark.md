@@ -145,7 +145,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      period of 100 ms, so a round must last many periods (RFC 0053, RFC 0061).
      `CPUSET=<list>` gives the database those CPUs and no quota, and
      `CGROUP_PARENT=<slice>` puts its container in that systemd slice. The run fails when
-     the CPU list in effect is different (RFC 0061). With a quota other than 0.5,
+     the CPU list in effect is different (RFC 0061). `MEMORY=<GiB>` sets the memory limit
+     (default 1). The report gives the memory facts of the run as changes, and a new OOM kill
+     fails it; limit events alone do not (issue #16). With a quota other than 0.5,
      `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
      alone for a decision, with no other load. It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history

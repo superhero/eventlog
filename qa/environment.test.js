@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { atMemoryLimit, containerProblems, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memorySize, parseDatabaseCounters, sliceName } from './environment.js';
+import { atMemoryLimit, cgroupFiles, containerProblems, cpuList, cpuQuota, environmentProblems, expand, hostLimits, memoryFacts, memorySize, parseDatabaseCounters, sliceName } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -112,7 +112,56 @@ test('a reserved run has a problem when the CPU list, the swap or the quota diff
   assert.match(environmentProblems(reserved, record(reservedFiles), record(throttled(reservedFiles, 6156))).join(), /1 quota pauses/u);
 });
 
+// The memory files of a database container that had a limit event and an OOM kill.
+const memoryFiles = {
+  ...quotaFiles,
+  memory_peak: '1073741824\n',
+  memory_events_local: 'low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n',
+  memory_stat: 'anon 600\nfile 300\nkernel 50\nshmem 200\nworkingset_refault_anon 7\nworkingset_refault_file 12417744\npgscan 42193290\npgsteal 41000000\n',
+  io_stat: '8:0 rbytes=1000 wbytes=2000 rios=10 wios=20 dbytes=0 dios=0\n259:0 rbytes=24 wbytes=48 rios=1 wios=2 dbytes=0 dios=0\n',
+};
+
+test('the cgroup files give the memory, I/O and full pressure counters', () =>
+{
+  const counters = parseDatabaseCounters(memoryFiles);
+  assert.equal(counters.memory_peak, 1073741824);
+  assert.equal(counters.memory_events_oom_kill, 0);
+  assert.equal(counters.memory_events_local_max, 12);
+  assert.equal(counters.memory_events_local_oom_kill, 1);
+  assert.deepEqual([counters.anon, counters.file, counters.kernel, counters.shmem], [600, 300, 50, 200]);
+  assert.deepEqual([counters.workingset_refault_anon, counters.pgsteal], [7, 41000000]);
+  assert.deepEqual([counters.io_read_bytes, counters.io_write_bytes, counters.io_reads, counters.io_writes], [1024, 2048, 11, 22]);
+  assert.equal(counters.io_pressure_full_us, 28402146);
+  assert.equal(parseDatabaseCounters({ ...memoryFiles, io_stat: '' }).io_read_bytes, 0);
+  assert.equal(parseDatabaseCounters({}).io_read_bytes, null);
+  assert.equal(parseDatabaseCounters({}).memory_events_oom_kill, null);
+  // Each key of a row is the text of one cgroup file.
+  assert.deepEqual(Object.keys(cgroupFiles).filter(key => !(key in memoryFiles)), []);
+});
+
+test('the memory facts are the changes of the counters, and the sizes at the end', () =>
+{
+  const later = { ...memoryFiles, memory_events: memoryFiles.memory_events.replace('max 670175', 'max 670180'), io_stat: '8:0 rbytes=1500 wbytes=2000 rios=15 wios=20\n' };
+  const facts = memoryFacts(record(memoryFiles), record(later));
+  assert.equal(facts.at_memory_limit, true);
+  assert.equal(facts.limit_events, 5);
+  assert.equal(facts.oom_kill, 0);
+  assert.equal(facts.io_read_bytes, 476);
+  assert.equal(facts.end.shmem, 200);
+  assert.equal(memoryFacts(record({}), record(later)).limit_events, null);
+});
+
+test('a new OOM kill is a problem, but limit events alone are not', () =>
+{
+  const limited = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 680000') };
+  assert.deepEqual(environmentProblems(defaults, record(quotaFiles), record(limited)), []);
+  const killed = { ...limited, memory_events: limited.memory_events.replace('oom_kill 0', 'oom_kill 2') };
+  assert.match(environmentProblems(defaults, record(quotaFiles), record(killed)).join(), /the database had 2 OOM kills/u);
+  assert.deepEqual(environmentProblems(defaults, record({}), record(killed)), []);
+});
+
 test('a new memory limit event marks the run', () =>
+
 {
   const more = { ...quotaFiles, memory_events: quotaFiles.memory_events.replace('max 670175', 'max 670176') };
   assert.equal(atMemoryLimit(record(quotaFiles), record(more)), true);

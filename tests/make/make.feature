@@ -64,6 +64,7 @@ Feature: The plan of each make target
       | bench-micro       | BUDGET=60                               | --budget 60                                  |
       | bench-micro       | CPUSET=4-6                              | --cpuset 4-6                                 |
       | bench-micro       | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
+      | bench-micro       | MEMORY=4                                | --memory 4                                   |
       | bench-latency     | OUTPUT=out.json                         | npm run qa:latency -- --output out.json      |
       | bench-latency     | BASELINE=base.json                      | --baseline base.json                         |
       | bench-latency     | CPUSET=4,12                             | --cpuset 4,12                                |
@@ -117,6 +118,8 @@ Feature: The plan of each make target
       | bench-micro   |                                | --budget           |
       | bench-micro   |                                | --cpuset           |
       | bench-micro   |                                | --cgroup-parent    |
+      | bench-micro   |                                | --memory           |
+
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
       | bench-latency |                                | --cpuset           |

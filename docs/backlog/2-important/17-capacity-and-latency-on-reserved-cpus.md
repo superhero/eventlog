@@ -6,6 +6,8 @@ database container, and record the environment (issue #12). No smoke ran on sds-
 capacity references are from the earlier host, in report format 1.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
+- **Blocked by:**
+  - memory-calibration
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota (issue #12).
 - **Next step:** On sds-01, run `make bench CPUSET=4,12 CGROUP_PARENT=bench.slice` and
   `make bench-latency` with the same variables, with a reservation.
@@ -21,10 +23,10 @@ capacity references are from the earlier host, in report format 1.
       most 120 minutes (`max-seconds`).
   - AI work: 100k to 200k tokens.
 
-| Resource | Configured limit       | Expected peak          | Observed use |
-| -------- | ---------------------- | ---------------------- | ------------ |
-| CPU      | `4,12`, no quota       | 2 logical CPUs         | unknown      |
-| RAM      | 1 GiB                  | 1 GiB                  | unknown      |
-| Storage  | none                   | 6 GiB for each seed    | unknown      |
-| Time     | 7200 s for each run    | unknown                | unknown      |
-| I/O      | none                   | unknown                | unknown      |
+| Resource | Configured limit    | Expected peak       | Observed use |
+| -------- | ------------------- | ------------------- | ------------ |
+| CPU      | `4,12`, no quota    | 2 logical CPUs      | unknown      |
+| RAM      | 1 GiB               | 1 GiB               | unknown      |
+| Storage  | none                | 6 GiB for each seed | unknown      |
+| Time     | 7200 s for each run | unknown             | unknown      |
+| I/O      | none                | unknown             | unknown      |

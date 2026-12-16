@@ -12,7 +12,7 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { capacityOptions, workloads, percentiles, measuredTotals, resourceCounters, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, databaseCounters, environmentProblems, hostCounters, hostSettings } from './environment.js';
+import { atMemoryLimit, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -1016,6 +1016,8 @@ try
   report.environment.end = await environment();
   report.environment.problems = environmentProblems(options.limits, report.environment.start, report.environment.end);
   report.environment.at_memory_limit = atMemoryLimit(report.environment.start, report.environment.end);
+  report.environment.memory = memoryFacts(report.environment.start, report.environment.end);
+
   if (report.environment.problems.length) throw new Error(`the environment differs from the limits: ${report.environment.problems.join('; ')}`);
   report.status = 'complete';
 

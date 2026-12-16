@@ -13,12 +13,12 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { databaseContainer, verifyDatabaseContainer } from './database-container.js';
-import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, sliceName } from './environment.js';
+import { atMemoryLimit, cpuList, cpuQuota, databaseCounters, environmentProblems, hostCounters, hostSettings, memoryFacts, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -32,7 +32,8 @@ const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
 // quota with a CPU list.
 const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
 
-const limits = { ...databaseLimits, cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
+// The memory limit of the database container in GiB (make bench-micro MEMORY=...).
+const limits = { ...databaseLimits, memoryGiB: memorySize(option('--memory'), databaseLimits.memoryGiB), cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
 // crash delay.
@@ -5651,7 +5652,9 @@ FROM
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
-    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd) },
+    environment: { settings: hostSettings(), container: containerRecord, start: environmentStart, end: environmentEnd, problems, at_memory_limit: atMemoryLimit(environmentStart, environmentEnd),
+      memory: memoryFacts(environmentStart, environmentEnd) },
+
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
       connection: summary(rounds.connection), connection_append: summary(rounds.connection_append), body_check: summary(rounds.body_check) },
     ...selected.has('group-indexes') && { group_indexes_normal: summaries(rounds.group_indexes_normal), group_indexes_dead_letter: summaries(rounds.group_indexes_dead_letter) },

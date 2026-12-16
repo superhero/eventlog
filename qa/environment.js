@@ -165,8 +165,12 @@ export function parseDatabaseCounters(row)
   const limit = text => text === null || text === undefined ? null : text.trim() === 'max' ? 'max' : Number(text.trim());
   const cpu = keyed(row.cpu_stat);
   const events = keyed(row.memory_events);
+  const local = keyed(row.memory_events_local);
   const memory = keyed(row.memory_stat);
   const quota = row.cpu_max ? row.cpu_max.trim().split(/\s+/u) : null;
+  // io.stat has one line for each device, such as "8:0 rbytes=1 wbytes=2 rios=3 wios=4". An
+  // empty file means no I/O yet.
+  const io = key => typeof row.io_stat === 'string' ? [...row.io_stat.matchAll(new RegExp(`\\b${key}=(\\d+)`, 'gu'))].reduce((sum, match) => sum + Number(match[1]), 0) : null;
   return {
     usage_usec: cpu.usage_usec ?? null,
     nr_throttled: cpu.nr_throttled ?? null,
@@ -175,23 +179,60 @@ export function parseDatabaseCounters(row)
     cpu_max: quota === null ? null : quota[0] === 'max' ? 'max' : Number(quota[0]) / Number(quota[1]),
     memory_current: limit(row.memory_current),
     memory_max: limit(row.memory_max),
+    memory_peak: limit(row.memory_peak),
     memory_events_max: events.max ?? null,
+    memory_events_oom: events.oom ?? null,
+    memory_events_oom_kill: events.oom_kill ?? null,
+    memory_events_local_max: local.max ?? null,
+    memory_events_local_oom_kill: local.oom_kill ?? null,
     swap_max: limit(row.swap_max),
     swap_current: limit(row.swap_current),
+    anon: memory.anon ?? null,
+    file: memory.file ?? null,
+    kernel: memory.kernel ?? null,
+    shmem: memory.shmem ?? null,
+    workingset_refault_anon: memory.workingset_refault_anon ?? null,
     workingset_refault_file: memory.workingset_refault_file ?? null,
     pgscan: memory.pgscan ?? null,
+    pgsteal: memory.pgsteal ?? null,
+    io_read_bytes: io('rbytes'),
+    io_write_bytes: io('wbytes'),
+    io_reads: io('rios'),
+    io_writes: io('wios'),
     cpu_pressure_some_us: pressureTotal(row.cpu_pressure),
+    cpu_pressure_full_us: pressureTotal(row.cpu_pressure, 'full'),
     io_pressure_some_us: pressureTotal(row.io_pressure),
+    io_pressure_full_us: pressureTotal(row.io_pressure, 'full'),
     memory_pressure_some_us: pressureTotal(row.memory_pressure),
+    memory_pressure_full_us: pressureTotal(row.memory_pressure, 'full'),
   };
 }
+
+// The cgroup files of the database container, by the key of their text in a row. Each
+// collector reads these files, so their records have the same counters.
+export const cgroupFiles = {
+  cpu_stat: 'cpu.stat', cpuset_effective: 'cpuset.cpus.effective', cpu_max: 'cpu.max', memory_current: 'memory.current', memory_peak: 'memory.peak',
+  memory_max: 'memory.max', memory_events: 'memory.events', memory_events_local: 'memory.events.local', swap_max: 'memory.swap.max',
+  swap_current: 'memory.swap.current', memory_stat: 'memory.stat', io_stat: 'io.stat', cpu_pressure: 'cpu.pressure', io_pressure: 'io.pressure',
+  memory_pressure: 'memory.pressure',
+};
 
 // The cgroup counters of the database container, read in the database.
 export async function databaseCounters(client)
 {
-  const { rows: [row] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS cpu_stat,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpuset.cpus.effective', TRUE) AS cpuset_effective,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.max', TRUE) AS cpu_max,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.current', TRUE) AS memory_current,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.max', TRUE) AS memory_max,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.events', TRUE) AS memory_events,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.swap.max', TRUE) AS swap_max,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.swap.current', TRUE) AS swap_current,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.stat', TRUE) AS memory_stat,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.pressure', TRUE) AS cpu_pressure,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/io.pressure', TRUE) AS io_pressure,\n  pg_catalog.pg_read_file('/sys/fs/cgroup/memory.pressure', TRUE) AS memory_pressure;");
+  const files = Object.entries(cgroupFiles).map(([key, file]) => `  pg_catalog.pg_read_file('/sys/fs/cgroup/${file}', TRUE) AS ${key}`);
+  const text = `SELECT\n${files.join(',\n')};`;
+  const { rows: [row] } = await client.query(text);
   return parseDatabaseCounters(row);
 }
+
+// The change of one counter of the database from the start to the end, or null when one of the
+// two values is not known.
+const change = (start, end, key) =>
+{
+  const before = start?.database?.[key], after = end?.database?.[key];
+  return typeof before === 'number' && typeof after === 'number' ? after - before : null;
+};
 
 // The reasons why the configuration of a run is not the one asked. Each record is
 // { host, database }; end can be the start record.
@@ -210,13 +251,35 @@ export function environmentProblems(limits, start, end)
   }
   const before = start?.database?.nr_throttled, after = end?.database?.nr_throttled;
   if (limits.cpu === null && typeof before === 'number' && typeof after === 'number' && after > before) problems.push(`the database had ${after - before} quota pauses, but no quota was asked`);
+  // A new OOM kill stops a server process, so the run is not valid. Limit events alone are
+  // not a problem (issue #16).
+  const kills = change(start, end, 'memory_events_oom_kill');
+  if (kills > 0) problems.push(`the database had ${kills} OOM kills`);
   return problems;
 }
 
-// True when the database reached its memory limit in the run: its times are then disk times.
-// Null when a count is not known.
+// True when the database was at its memory limit in the run: it tried to go above
+// memory.max, and the kernel reclaimed memory. This is not a proof of disk reads. Null when a
+// count is not known.
 export function atMemoryLimit(start, end)
 {
-  const before = start?.database?.memory_events_max, after = end?.database?.memory_events_max;
-  return typeof before === 'number' && typeof after === 'number' ? after > before : null;
+  const events = change(start, end, 'memory_events_max');
+  return events === null ? null : events > 0;
+}
+
+// The memory facts of a run: the changes of the counters from the start to the end, and the
+// sizes at the end (issue #16). They are facts, not a cause. memory_peak is the largest use in
+// the life of the container, not in the run.
+export function memoryFacts(start, end)
+{
+  const delta = key => change(start, end, key);
+  const gauge = key => end?.database?.[key] ?? null;
+  return {
+    at_memory_limit: atMemoryLimit(start, end), limit_events: delta('memory_events_max'), limit_events_local: delta('memory_events_local_max'),
+    oom: delta('memory_events_oom'), oom_kill: delta('memory_events_oom_kill'), refault_anon: delta('workingset_refault_anon'), refault_file: delta('workingset_refault_file'),
+    pgscan: delta('pgscan'), pgsteal: delta('pgsteal'), io_read_bytes: delta('io_read_bytes'), io_write_bytes: delta('io_write_bytes'), io_reads: delta('io_reads'), io_writes: delta('io_writes'),
+    memory_pressure_some_us: delta('memory_pressure_some_us'), memory_pressure_full_us: delta('memory_pressure_full_us'),
+    io_pressure_some_us: delta('io_pressure_some_us'), io_pressure_full_us: delta('io_pressure_full_us'),
+    end: { memory_current: gauge('memory_current'), memory_peak: gauge('memory_peak'), anon: gauge('anon'), file: gauge('file'), kernel: gauge('kernel'), shmem: gauge('shmem') },
+  };
 }
