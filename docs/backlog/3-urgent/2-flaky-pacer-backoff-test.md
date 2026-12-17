@@ -10,6 +10,10 @@ passed on the rerun each time.
 - **Next step:** Count the tries from the pacer itself, for example from its warnings or a
   counter, not from samples of `pg_stat_activity`.
 - **Done when:** the test counts each try, and passes 10 times in a row under a load of 12.
-- **Estimate:** 3 hours.
-  - 2 hours: count the tries in the test from the pacer.
-  - 1 hour: run it 10 times under load.
+- **Started:** 2026-12-17 ([issue #21](https://github.com/superhero/eventlog/issues/21))
+- **Estimate:**
+  - Process time: about 70 minutes, and the loaded runs, which are unknown.
+    - `make check`: about 10 minutes (RFC 0064), 2 runs.
+    - `make check-integration ONLY=pacer-back-off`: unknown, 1 run unloaded, 10 runs at a
+      load of 12.
+  - AI work: 150k to 300k tokens.

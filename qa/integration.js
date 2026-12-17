@@ -17,6 +17,7 @@ import { validateGroupLockOrder } from './group-lock-order.js';
 import { validateDeadLetterLock, validateDeadLetterSnapshot } from './dead-letter-lock.js';
 import { validatePaceSnapshot } from './pace-snapshot.js';
 import { validatePacer } from './pacer.js';
+import { validatePacerBackOff } from './pacer-back-off.js';
 import { validateValidatorCacheKey } from './validator-cache-key.js';
 import { validateFailedHost } from './failed-host.js';
 import { validateReplayOrder } from './replay-order.js';
@@ -42,6 +43,7 @@ const probes = [
   ['dead-letter-snapshot', (client, network, uri) => validateDeadLetterSnapshot(client, uri)],
   ['pace-snapshot', (client, network, uri) => validatePaceSnapshot(client, uri)],
   ['pacer', (client, network, uri) => validatePacer(client, uri)],
+  ['pacer-back-off', (client, network, uri) => validatePacerBackOff(client, uri)],
   ['validator-cache-key', (client, network, uri) => validateValidatorCacheKey(client, uri)],
   ['failed-host', (client, network, uri) => validateFailedHost(client, network, uri)],
   ['concurrent-indexes', (client, network, uri) => validateConcurrentIndexes(client, uri)],

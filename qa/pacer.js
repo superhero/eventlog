@@ -72,8 +72,7 @@ export async function validatePacer(client, connectionUri)
     assert.equal((await runs()).length, 3, 'the published runs stay');
     const failed = (await client.query("SELECT\n  d.return_message\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.status = 'failed';")).rows;
     assert.deepEqual(failed, [], 'no pacer run failed');
-    await validateBackOff(client, connectionUri);
-    console.log('Pacer passed: the job assigned the due work, ran the missed runs of a schedule in order, and logged a failing group once');
+    console.log('Pacer passed: the job assigned the due work, and ran the missed runs of a schedule in order');
   }
   finally
   {
@@ -103,67 +102,4 @@ async function diagnose(client, eventId)
     lines.push(`${name}:`, ...rows.map(row => `  ${JSON.stringify(row)}`));
   }
   return lines.join('\n');
-}
-
-// A group whose step fails each round is logged once in a run of the pacer, not each round.
-// Another connection holds the group lock, and the pacer's session has a short lock timeout,
-// so each step of the group fails. The observer samples the lock waits of the pacer's backend,
-// so each try is one wait. The pause before the next try is 0.2 s, doubled after each failure,
-// at most 10 s. The run lasts 36 seconds, so the pause reaches the limit twice. The job's own
-// pacer waits for the lock meanwhile, because its session has no lock timeout.
-async function validateBackOff(client, connectionUri)
-{
-  await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-pacer-backoff'::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));");
-  await client.query("CALL log_insert ('system consumer coordination', 'qa-pacer-backoff', 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-pacer-backoff'::TEXT, 'aggregate', 'qa-pacer-backoff'::TEXT, 'event', 'created'::TEXT, 'version', '1.0'::TEXT));");
-  // The deadline lets the job expire the work after the probe.
-  await client.query("CALL log_insert_and_queue_due ('qa-pacer-backoff', '1', 'created', '1.0', '{}'::JSONB, now() - INTERVAL '1 minute', now() + INTERVAL '1 minute');");
-  const holder = new pg.Client({ connectionString: connectionUri, connectionTimeoutMillis: 5000, statement_timeout: 60_000 });
-  const runner = new pg.Client({ connectionString: connectionUri, connectionTimeoutMillis: 5000, statement_timeout: 60_000 });
-  const warnings = [];
-  runner.on('notice', notice =>
-  {
-    if (notice.message.includes('qa-pacer-backoff')) warnings.push(notice.message);
-  });
-  let running = true;
-  let sampling = Promise.resolve();
-  try
-  {
-    await holder.connect();
-    await runner.connect();
-    await holder.query('BEGIN;');
-    await holder.query("CALL consumer_group_lock ('qa-pacer-backoff');");
-    await runner.query("SET lock_timeout = '20ms';");
-    const pid = (await runner.query('SELECT pg_backend_pid() AS pid;')).rows[0].pid;
-    const tries = [];
-    sampling = (async () =>
-    {
-      let waiting = false;
-      while (running)
-      {
-        const { rows } = await client.query("SELECT\n  wait_event_type = 'Lock'\n  AND wait_event = 'advisory' AS waiting\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  pid = $1;", [pid]);
-        const now = rows[0]?.waiting === true;
-        if (now && !waiting) tries.push(performance.now());
-        waiting = now;
-        await delay(5);
-      }
-    })();
-    await runner.query("CALL consumer_queues_pace (INTERVAL '36 seconds');");
-    running = false;
-    await sampling;
-    // Each pause is the planned pause, plus one round of 0.1 s, the lock timeout and the load of the machine.
-    const pauses = tries.slice(1).map((at, index) => (at - tries[index]) / 1000);
-    const planned = [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10];
-    assert.equal(pauses.length, planned.length, `the pacer tries the group ${planned.length + 1} times in 36 seconds: ${JSON.stringify(pauses)}`);
-    planned.forEach((pause, index) => assert.ok(pauses[index] >= pause && pauses[index] < pause + 0.5, `pause ${index + 1} is ${pause} s, doubled from 0.2 s, at most 10 s: ${JSON.stringify(pauses)}`));
-    assert.equal(warnings.length, 1, `a group that fails each round is logged once in a run: ${JSON.stringify(warnings)}`);
-    assert.match(warnings[0], /the pacer step of group qa-pacer-backoff failed: .* \(SQLSTATE 55P03\)/, 'the warning names the group and the failure');
-  }
-  finally
-  {
-    // A failed pacer call leaves the sampler on the observer client, so it stops here.
-    running = false;
-    await sampling.catch(() => undefined);
-    await holder.end();
-    await runner.end();
-  }
 }
