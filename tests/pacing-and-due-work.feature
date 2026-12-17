@@ -283,7 +283,12 @@ Feature: Pacing and due work
 
     @pgtap:pacer
     Scenario: The pacer is private
-      Then no role can execute consumer_queues_pace or consumer_queues_step_groups
+      Then no role can execute consumer_queues_pace, consumer_queues_step_groups or consumer_queues_pace_pause
+
+    @pgtap:pacer
+    Scenario: The pause after a failure doubles up to a limit
+      Then the pause after failure 1 to 9 is 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10 and 10 seconds
+      And the pacer takes the pause of a failed schedule and of a failed group from this function
 
     @qa:pacer
     Scenario: The pacer job assigns committed due work

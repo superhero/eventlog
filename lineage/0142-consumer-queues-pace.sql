@@ -25,7 +25,7 @@ DECLARE
   failed_at TIMESTAMPTZ;
   retry_at TIMESTAMPTZ;
   -- A schedule or group that failed waits before it is tried again: 0.2 s after the first
-  -- failure, doubled after each next one, at most 10 s. Each is logged once in a run, so a
+  -- failure, doubled after each next one, at most 10 s (consumer_queues_pace_pause). Each is logged once in a run, so a
   -- persistent failure logs about once a minute. Each failed try also sends a DEBUG message
   -- with its number, its time and the earliest time of the next try, so a test counts the
   -- tries (issue #21). At the defaults no log and no client gets it. Kept only in the run, so
@@ -70,7 +70,7 @@ BEGIN
         WHEN OTHERS THEN
           failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
           failed_at := pg_catalog.clock_timestamp();
-          retry_at := failed_at + LEAST (10, 0.1 * 2 ^ failures) * INTERVAL '1 second';
+          retry_at := failed_at + consumer_queues_pace_pause (failures);
           waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', retry_at));
           RAISE DEBUG 'the pacer run of schedule % failed at %, try %: the next try is not before %', running, pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
           IF item <> ALL (reported) THEN
@@ -92,7 +92,7 @@ BEGIN
         WHEN OTHERS THEN
           failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
           failed_at := pg_catalog.clock_timestamp();
-          retry_at := failed_at + LEAST (10, 0.1 * 2 ^ failures) * INTERVAL '1 second';
+          retry_at := failed_at + consumer_queues_pace_pause (failures);
           waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', retry_at));
           RAISE DEBUG 'the pacer step of group % failed at %, try %: the next try is not before %', stepped, pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
           IF item <> ALL (reported) THEN

@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (12);
+  plan (14);
 -- The pacer is one system job for all paced and due work (RFC 0035). It runs each minute, and
 -- steps the groups that need it, one group in each transaction.
 SELECT
@@ -94,8 +94,26 @@ SELECT
   ok (NOT has_function_privilege('writer_log', 'consumer_queues_step_groups(TIMESTAMPTZ)', 'EXECUTE')
     AND NOT has_function_privilege('publisher_log', 'consumer_queues_step_groups(TIMESTAMPTZ)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
-    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE'),
-    'the pacer and its list are private');
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE'),
+    'the pacer, its list and its pause are private');
+-- The pause after a failure, as a pure function: 0.2 s after the first failure, doubled after
+-- each next one, at most 10 s (RFC 0035, SOP 0021). The pacer uses it for schedules and groups.
+SELECT
+  results_eq ($$SELECT consumer_queues_pace_pause (failures) FROM pg_catalog.generate_series(1, 9) AS failures ORDER BY failures$$, $$VALUES (INTERVAL '0.2 seconds'), (INTERVAL '0.4 seconds'), (INTERVAL '0.8 seconds'), (INTERVAL '1.6 seconds'), (INTERVAL '3.2 seconds'), (INTERVAL '6.4 seconds'), (INTERVAL '10 seconds'), (INTERVAL '10 seconds'), (INTERVAL '10 seconds')$$, 'the pause after a failure is 0.2 s, doubled after each failure, at most 10 s');
+SELECT
+  ok
+  (
+    (
+      SELECT
+        pg_catalog.array_length(pg_catalog.string_to_array(p.prosrc, 'consumer_queues_pace_pause (failures)'), 1) - 1 = 2
+      FROM
+        pg_catalog.pg_proc AS p
+      WHERE
+        p.proname = 'consumer_queues_pace'
+    ), 'the pacer takes the pause of a failed schedule and of a failed group from the function'
+  );
 -- An unpace assigns the waiting work of the group at once: the paced group has a free
 -- consumer and waiting work (developer).
 CALL log_insert_with_retry ('system consumer coordination', 'qa-pacer-paced', 'consumer group unpaced', '1.0', '{"consumer_group_name":"qa-pacer-paced"}'::JSONB, NULL);
