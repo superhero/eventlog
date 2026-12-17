@@ -61,6 +61,8 @@ Feature: Batch writes
       When each attempt of a batch raises a deadlock
       Then the batch is attempted three times, and the deadlock is raised
       And the error has the original SQLSTATE, message, detail and hint
+      When each attempt of a due batch raises a lock timeout
+      Then the due batch is attempted three times, and the lock timeout is raised
 
     @pgtap:batch-writes
     Scenario Outline: A batch that breaks a rule is rejected

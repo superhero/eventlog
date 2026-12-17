@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (19);
+  plan (22);
 -- The server log is the record of a failed write, so the database keeps none (RFC 0041).
 SELECT
   hasnt_extension ('dblink', 'no extension writes over a second connection');
@@ -55,6 +55,12 @@ SELECT
   throws_ok ($$CALL log_insert_with_retry ('qa-retries', '1', 'created', '1.0', '{"sqlstate":"40001"}'::JSONB, NULL)$$, '40001', 'qa forced failure', 'a serialization failure is raised');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[1]::BIGINT[], 'a serialization failure is attempted once');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL log_insert_with_retry ('qa-retries', '1', 'created', '1.0', '{"sqlstate":"55P03"}'::JSONB, NULL)$$, '55P03', 'qa forced failure', 'a lock timeout is raised after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a lock timeout is attempted three times');
 -- The caller gets every field of the original error, unchanged.
 CREATE FUNCTION pg_temp.qa_raised (ROUTINE TEXT, body JSONB)
   RETURNS TEXT
@@ -141,7 +147,11 @@ SELECT
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a batch with a deadlock is attempted three times');
 SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
   throws_ok ($$CALL log_insert_and_queue_due_batch_with_retry ('qa-retries', ARRAY['1'], 'created', '1.0', ARRAY['{"sqlstate":"55P03"}']::JSONB[], ARRAY[pg_catalog.now()], NULL, NULL)$$, '55P03', 'qa forced failure', 'a lock timeout in a due batch is raised after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a due batch with a lock timeout is attempted three times');
 SELECT
   finish ();
 ROLLBACK;

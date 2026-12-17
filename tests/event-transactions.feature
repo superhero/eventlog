@@ -208,7 +208,8 @@ Feature: Event transactions and concurrent writes
 
   Rule: The wrappers retry deadlocks and lock timeouts before they raise
 
-    @qa:write-api
+    # Not checked: the number of waits and the pauses. The outline below counts the attempts of SQLSTATE 55P03.
+    @qa:write-api @partial
     Scenario: A lock that is never released is raised after three attempts
       Given the observer holds the "order" aggregate lock in an open transaction
       And writer A sets lock_timeout to 100 milliseconds
@@ -216,7 +217,8 @@ Feature: Event transactions and concurrent writes
       Then the append waits for the lock three times, with a pause of 20 then 30 milliseconds between attempts
       And the call raises SQLSTATE 55P03
 
-    @qa:write-api
+    # Not checked: that the append succeeds on a later attempt, not on the first.
+    @qa:write-api @partial
     Scenario: A lock released during the retries lets the append succeed
       Given the observer holds the "order" aggregate lock in an open transaction
       And writer A sets lock_timeout to 100 milliseconds
@@ -234,6 +236,7 @@ Feature: Event transactions and concurrent writes
       Examples:
         | sqlstate | attempts |
         | 40P01    | 3        |
+        | 55P03    | 3        |
         | 40001    | 1        |
 
     @pgtap:write-retry
@@ -243,7 +246,8 @@ Feature: Event transactions and concurrent writes
       Then the wrapper makes 1 attempt
       And the call raises SQLSTATE 23514
 
-    @qa:transactions
+    # Not checked: the number of waits.
+    @qa:transactions @partial
     Scenario Outline: The consumer entry points retry a lock timeout
       Given the observer holds the lock of group "billing" in an open transaction
       And writer A sets lock_timeout to 100 milliseconds
