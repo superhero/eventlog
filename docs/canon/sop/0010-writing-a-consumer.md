@@ -208,8 +208,10 @@ every payload form it can be sent.
    to the group instead, until the recovery limit, if it has no deadline (step 4). Then another
    consumer gets it with a higher attempt number, and the work can run two times. Before you
    start the work of an attempt above 1, find out if an earlier attempt started it, for example
-   with a record of each attempt in your service. What to do with a dead letter depends on your
-   domain (RFC 0029). When your service has dealt with it, mark it as handled:
+   with a record of each attempt and its result, as application events. The guide
+   [Prevent a second side effect](../../manual/guide/prevent-a-second-side-effect.md) shows
+   such a record. What to do with a dead letter depends on your domain (RFC 0029). When your
+   service has dealt with it, mark it as handled:
 
    ```sql
    CALL consumers_handle_dead_letter_with_retry('billing', '<event_id>', NULL);

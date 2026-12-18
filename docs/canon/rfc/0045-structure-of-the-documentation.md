@@ -126,6 +126,13 @@ developers who use or change the system.
     queued event becomes a dead letter.
   - The code of the guide passed the strict type check against `src/sdk/` on 2026-12-04.
     It did not run against a database.
+- **Prevent a second side effect (2026-12-19, Claude Code):** the guide for option E1 of
+  RFC 0057. The name is the situation, and chapter 5 uses the words "Second side effect". The
+  alternative `reconcile-an-unknown-outcome` names only one part. It is not the dropped
+  `continue-the-work-after-a-consumer-stops`: the system cannot know if a side effect
+  occurred, so the user must act. The records go on a pool, with no transaction on the
+  consumer's connection. The code passed the strict type check against `src/sdk/`. It did
+  not run against a database.
 - **Rebuild a projection:** the first name was `rebuild-a-database-from-the-event-stream`.
   "Rebuild a projection state" was dropped, because a projection is already a state.
 - **Trace an incident:** it replaces `find-why-a-write-failed`,

@@ -256,7 +256,8 @@ await startStep('payment', pool, async (consumer, work) =>
   publication locks the aggregate until the commit, so a slow call after it blocks the
   other appends to `payment`.
 - **Idempotency key:** give the event ID of the queued event to the external service. A
-  step can run again after a dead letter. The key prevents a second charge.
+  step can run again after a dead letter. The key prevents a second charge. For a service
+  that takes no key, see the guide "Prevent a second side effect".
 
 The steps of `stock` and `shipping` use the same helper. The step of `shipping` publishes
 no event. It only does its work, and the helper finalizes the queued event.

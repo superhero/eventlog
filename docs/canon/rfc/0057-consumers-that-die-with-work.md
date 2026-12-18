@@ -3,7 +3,7 @@
 2026-12-08 · Developer and Claude Code · Outcome: option A decided and built as
 recovery modes (see "Decision"); the chaos test is built (question 8); the connection
 watcher is a loop (run e, 2026-12-09); option E is E1, E2 rejected (question 5,
-2026-12-14); the other options are open
+2026-12-14), and its guide is written (2026-12-19); the other options are open
 
 ## Problem
 
@@ -153,7 +153,8 @@ and a new connection with backoff after a loss, as a new consumer.
 2. SOP 0010: fix step 10 (R7), and state the trade-off of an early confirmation for a long
    side effect.
 3. Option A, with the attempt number in the notification, and the SDK change.
-4. Option E: document E1 in SOP 0010 and the guides. E2 is rejected (question 5).
+4. Option E: document E1 in SOP 0010 and the guides. E2 is rejected (question 5). Done: the
+   guide [Prevent a second side effect](../../manual/guide/prevent-a-second-side-effect.md).
 5. Option D, with the SDK option.
 6. Option G in the SDK.
 7. Options C, F and H, if the chaos test still shows a need.
@@ -218,6 +219,23 @@ and a new connection with backoff after a loss, as a new consumer.
    - When necessary, record the attempt before the action and the result after it, as
      ordinary application events. An attempt without a result does not prove that the
      action occurred.
+
+   **Result (2026-12-19, Claude Code):** the guide
+   [Prevent a second side effect](../../manual/guide/prevent-a-second-side-effect.md) shows
+   the attempt record before the side effect and the result record after it, as events of an
+   application aggregate, how to select the recovery mode, and how to reconcile an unknown
+   outcome.
+   - The root of the records is the event ID of the queued event (option E).
+   - The attempt record is a claim: its contract is idempotent, and each attempt appends it
+     with a random value. The check of the idempotent append holds the lock of the aggregate,
+     so only one attempt stores the record. A read and then an append would leave a gap,
+     because a process whose connection closed can still run (option A).
+   - One function serves attempt 1, an attempt above 1 and a dead letter. It does not read
+     the attempt number.
+   - The code passed the strict type check against `src/sdk/` (`make check-sdk`). It did not
+     run against a database.
+   - AI work: about 460k tokens, from the usage records of the agents: 266k for the plan and
+     the review, 190k for the implementation.
 6. Option C: a group notification for dead letters, or the read at registration only?
    **Answer (developer, 2026-12-08):** neither. The recovery mode is the automatic handling.
    A dead letter stays for manual work, for example in the portal. Option C is rejected.

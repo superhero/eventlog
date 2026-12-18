@@ -56,6 +56,7 @@ This page tells you how to run the system on your own machine. All work goes thr
 Guides, one for each use case:
 
 - [Create a saga](docs/manual/guide/create-a-saga.md)
+- [Prevent a second side effect](docs/manual/guide/prevent-a-second-side-effect.md)
 - [Rebuild a projection](docs/manual/guide/rebuild-a-projection.md) (planned)
 - [Trace an incident](docs/manual/guide/trace-an-incident.md) (planned)
 
