@@ -78,7 +78,7 @@ Their scenarios need no test tag.
    stays true after a refactor that keeps the behavior. Privileges that name a routine are
    outcomes.
 6. **Tag each scenario with its test.** Put the tags on the line above `Scenario:` or
-   `Scenario Outline:`.
+   `Scenario Outline:`. SOP 0021 tells how to write the test.
 
    | Tag             | Meaning                                                         |
    | --------------- | --------------------------------------------------------------- |

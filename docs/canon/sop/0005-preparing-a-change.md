@@ -16,7 +16,7 @@ document updates that explain it.
    a change to `src/portal/`, the closure, the recovery modes or the connection watcher, also run
    `make check-deep`.
 4. **Update the feature files** if behavior changed, and run their coverage check
-   (SOP 0013).
+   (SOP 0013). Write the tests by SOP 0021.
 5. **Update the documents** in the same change: an SOP if a procedure changed, an ADR if
    a decision changed, an RFC for the discussion behind it, and `make help` if a target
    changed.

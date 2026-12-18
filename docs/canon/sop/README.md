@@ -22,3 +22,4 @@
 | [0018](0018-handling-a-github-issue.md)              | Handling a GitHub issue                              | ADR A01                                    |
 | [0019](0019-running-a-benchmark-on-reserved-cpus.md) | Running a benchmark on reserved CPUs                 | ADR A09                                    |
 | [0020](0020-doing-decided-backlog-work.md)           | Doing decided backlog work                           | ADR A01                                    |
+| [0021](0021-writing-a-test.md)                       | Writing a pgTAP test or an integration probe         | ADR A05, A10                               |
