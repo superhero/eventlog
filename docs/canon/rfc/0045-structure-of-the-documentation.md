@@ -1,7 +1,7 @@
 # RFC 0045: Structure of the documentation
 
 2026-11-29 · Developer and Claude Code · Outcome: merged into `docs/` on 2026-12-02, ADR A01,
-SOP 0015; open: a guide for schedules, the SDK in the handbook
+SOP 0015; open: a guide for schedules, the SDK in the handbook, the transaction of the saga guide
 
 The new documentation was written in `docs-tmp/`, and then merged into `docs/`. The readers are the
 developers who use or change the system.
@@ -158,6 +158,19 @@ developers who use or change the system.
     `docs/overview/`.
   - ADR A01, SOP 0001, AGENTS.md and the indexes use the new paths. ADR A01 names the
     canon, the manual and the overview.
+- **Saga transaction (2026-12-19):** the saga guide opens a transaction on the consumer
+  client and sends `BEGIN`, `COMMIT` and `ROLLBACK` on it (`inTransaction`, `startStep`).
+  SOP 0010, step 5, and `src/sdk/README.md` forbid both. The design above needs it: a step
+  publishes its event and finalizes in one transaction, so a dead letter has no event of the
+  step. The guide sends each statement through one queue, so a review found no fault. The
+  options:
+  - **Option 1 (recommended):** remove the transaction, and make the contracts of the step
+    events idempotent. A second run of a step then publishes nothing. The guide then agrees
+    with SOP 0010 and with "Prevent a second side effect", and uses a feature that exists.
+    It changes the design of this RFC.
+  - **Option 2:** change SOP 0010 and the SDK README to permit a transaction on the consumer
+    client when one queue sends each statement of the consumer.
+  - **Next step:** the developer decides (backlog `saga-guide-transaction`).
 - **Open:**
   - Write the handbook, the guides and the overview.
   - Decide if pacing and schedules (RFC 0035) need a guide.
