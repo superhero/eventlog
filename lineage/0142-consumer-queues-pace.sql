@@ -25,8 +25,8 @@ DECLARE
   failed_at TIMESTAMPTZ;
   retry_at TIMESTAMPTZ;
   -- A schedule or group that failed waits before it is tried again: 0.2 s after the first
-  -- failure, doubled after each next one, at most 10 s (consumer_queues_pace_pause). Each is logged once in a run, so a
-  -- persistent failure logs about once a minute. Each failed try also sends a DEBUG message
+  -- failure, doubled after each next one, at most 10 s (consumer_queues_pace_pause). Each is
+  -- logged once in a run, so a persistent failure logs about once a minute. Each failed try also sends a DEBUG message
   -- with its number, its time and the earliest time of the next try, so a test counts the
   -- tries (issue #21). At the defaults no log and no client gets it. Kept only in the run, so
   -- no event-sourced state changes: the next run starts again.

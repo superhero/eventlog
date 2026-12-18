@@ -7,9 +7,9 @@ import pg from "pg";
 // pacer sends one DEBUG message for each failed try, with its number, its time and the earliest
 // time of the next try, all from the server clock. So the probe counts each try directly, and
 // no sampler can miss a short wait. The pause before the next try is 0.2 s, doubled after each
-// failure, at most 10 s. The run lasts 36 seconds, so the pause reaches the limit twice: try 9
+// failure, at most 10 s. The run lasts 36 seconds, so the pause reaches the limit two times: try 9
 // comes about 33 s after try 1, and try 10 cannot come before 42.6 s. The job's own pacer waits
-// for the lock meanwhile, because its session has no lock timeout.
+// for the lock during that time, because its session has no lock timeout.
 export async function validatePacerBackOff(client, connectionUri)
 {
   console.log(
@@ -43,10 +43,15 @@ export async function validatePacerBackOff(client, connectionUri)
   const tries = [];
   runner.on("notice", notice =>
   {
-    const found = tried.exec(notice.message);
-    if (found)
-      tries.push({ at: micros(found[1]), number: Number(found[2]), until: micros(found[3]) });
-    else if (notice.message.includes("qa-pacer-backoff")) warnings.push(notice.message);
+    // Sort by the level: at debug1 the session can also get messages of the level LOG.
+    if (notice.severity === "DEBUG")
+    {
+      const found = tried.exec(notice.message);
+      if (found)
+        tries.push({ at: micros(found[1]), number: Number(found[2]), until: micros(found[3]) });
+    }
+    else if (notice.severity === "WARNING" && notice.message.includes("qa-pacer-backoff"))
+      warnings.push(notice.message);
   });
   try
   {

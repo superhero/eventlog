@@ -6,7 +6,7 @@ probe counts each try
 ## Job
 
 [Issue #21](https://github.com/superhero/eventlog/issues/21) asks for a fix of the flaky
-pacer back-off test, and a review of the tests that infer an outcome from time. The aim is
+pacer back-off test, and a review of the tests that calculate an outcome from time. The aim is
 assertions that find real defects and do not fail because of the load of the machine. The
 findings of the issue are seed research, not a decision.
 
@@ -50,19 +50,27 @@ missing:
    retry, not an exact schedule. That is true, but in 36 s the margin is wide: try 9 needs
    about 33 s, and try 10 cannot come before 42.6 s. The rule set before the load runs: keep
    the count and the bound of 0.5 s if no run uses more than half of a margin (largest delay
-   after a pause at most 0.25 s, try 9 at most 34.2 s after try 1). The result is in
-   "Verification".
+   after a pause at most 0.25 s, try 9 at most 34.2 s after try 1). The calculation: the 8
+   pauses before try 9 are 32.6 s together, and the run lasts 36 s, so half of that margin of
+   3.4 s gives 34.3 s. The rule uses the lower value 34.2 s, set before the runs. The result is
+   in "Verification".
 4. **Retries: weak, not flaky.** `qa/write-api.js` and `qa/transactions.js` assert that a call
-   with a lock timeout of 100 ms lasts 300 ms or more. This cannot fail from load, but two
-   attempts on a slow machine pass, and four attempts pass too. Fixed now: pgTAP
+   with a lock timeout of 100 ms lasts 300 ms or more. This assertion cannot fail from load,
+   but two attempts on a slow machine pass, and four attempts pass too. Also,
+   `qa/write-api.js` commits the lock from a timer of 150 ms, and the append raises 55P03 at
+   about 350 ms (100 + 20 + 100 + 30 + 100). So a commit that is 200 ms late fails the probe
+   falsely. No run failed for this cause. Fixed now: pgTAP
    `write-retry.sql` counts three attempts of SQLSTATE 55P03 for a single append and for a due
    batch, with the existing sequence. The three scenarios that the probes prove only in part
    have the tag `@partial`. Open: the consumer entry points, and an append that succeeds on a
-   later attempt (backlog `consumer-retry-attempt-count`).
+   later attempt, with no timer (backlog `consumer-retry-attempt-count`).
 5. **Connection watcher: no change.** 41 recorded runs of `qa/connections-closed.js` found the
    closure in at most 1091 ms (limit 3000 ms), with a run length of 4003 to 4076 ms (limit
    5500 ms). No run failed. The run length and "within about one interval" are outcomes of
-   time, so a timing assertion is correct there (SOP 0021, step 7).
+   time, so a timing assertion is correct there (SOP 0021, step 7). The fixed start delay of
+   500 ms cannot fail falsely: a late start of the run only finds the closure sooner. The
+   timed cancel of 1500 ms must come in the sleep of the second interval. It fails falsely only
+   if the first scan takes more than 500 ms, and no recorded run came near that.
 6. **Notifications: no change.** `qa/queue-notifications.js` already ends with a committed
    sentinel and a comparison of the full list, and makes a round trip on the listener before
    each window. `qa/consumer-unregister.js` uses a later notification as the barrier. The
@@ -101,14 +109,17 @@ at a 1-minute load of 12 or more. Each run took 131 to 139 s.
 
 Each run counted 9 tries. The largest delay was 0.120 s (limit of the rule 0.25 s), and try 9
 came at most 33.133 s after try 1 (limit of the rule 34.2 s). So by the rule of decision 3,
-the count of 9 tries and the bound of 0.5 s stay. `make check` passed after each code commit.
+the count of 9 tries and the bound of 0.5 s stay. `make check` passed before each code
+commit: one check for 897063b, and one check for 284c7c7 and 8a63d40 together. After the
+review, the probe sorts the messages by their level, and pgTAP proves that the old expression
+is gone from the pacer; `make check` passed again.
 
 ## Open work
 
 - Backlog `consumer-retry-attempt-count`: count the attempts of the consumer entry points, and
   prove one append that succeeds on a later attempt.
-- The warning and the back-off of a failing schedule have no test (`@untested` in
-  `tests/pacing-and-due-work.feature`).
+- The warning, the DEBUG messages and the back-off of a failing schedule have no test
+  (`@untested` in `tests/pacing-and-due-work.feature`). The same backlog item tracks it.
 
 ## Token use
 

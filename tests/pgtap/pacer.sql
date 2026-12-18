@@ -108,6 +108,7 @@ SELECT
     (
       SELECT
         pg_catalog.array_length(pg_catalog.string_to_array(p.prosrc, 'consumer_queues_pace_pause (failures)'), 1) - 1 = 2
+        AND p.prosrc NOT LIKE '%2 ^ failures%'
       FROM
         pg_catalog.pg_proc AS p
       WHERE

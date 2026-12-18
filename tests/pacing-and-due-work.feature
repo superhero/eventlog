@@ -288,7 +288,7 @@ Feature: Pacing and due work
     @pgtap:pacer
     Scenario: The pause after a failure doubles up to a limit
       Then the pause after failure 1 to 9 is 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10 and 10 seconds
-      And the pacer takes the pause of a failed schedule and of a failed group from this function
+      And a failed schedule and a failed group get the same pause
 
     @qa:pacer
     Scenario: The pacer job assigns committed due work
@@ -323,6 +323,7 @@ Feature: Pacing and due work
       Given schedule "qa-pacer-failing" is due, and its run fails each time
       When the owner runs the pacer
       Then the server log gets one warning for the schedule
+      And the session of the run gets one message of the level DEBUG for each failed try of the schedule
       And the pacer tries the schedule again after a pause that doubles, from 0.2 s up to 10 s
 
   Rule: A replay applies the stored clock decisions
