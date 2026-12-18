@@ -67,3 +67,4 @@
 | [0063](0063-github-issue-intake.md)                   | GitHub issue intake                               | 2026-12-14 to 2026-12-16       | Accepted, SOP 0018. Decided backlog work 2026-12-16, SOP 0020                                   |
 | [0064](0064-estimates-of-process-time-and-ai-work.md) | Estimates of process time and AI work             | 2026-12-15                     | Accepted, the `Estimate` rule of the backlog                                                    |
 | [0065](0065-sustainable-capacity.md)                  | Sustainable capacity                              | 2026-12-16                     | Accepted as a definition; steady-state criteria not set                                         |
+| [0066](0066-deterministic-tests.md)                   | Deterministic tests                               | 2026-12-17                     | Accepted: SOP 0021; the pacer back-off probe counts each try                                    |

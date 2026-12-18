@@ -207,7 +207,9 @@ Decisions taken during the build, where the plan left a detail open.
   doubled after each failure, at most 10 s. The pacer logs each one once in a run, so a
   persistent failure logs about once a minute. The state is a variable of the run, so no
   event-sourced state changes. The pacer takes an optional run time, so a probe runs it for
-  3 s against a held group lock, and gets one warning.
+  3 s against a held group lock, and gets one warning. Since 2026-12-17 the probe
+  `qa/pacer-back-off.js` runs it for 36 s, and counts each try from a DEBUG message of the
+  pacer. The pause is the function `consumer_queues_pace_pause` (RFC 0066).
 - **Replay test.** pgTAP `pacing-replay.sql` builds a history with a paced group, live and
   stepped assignments, due work, expiries and a schedule with three missed runs. It removes
   the history's events and rows, and inserts the stored events again in event_id order. The

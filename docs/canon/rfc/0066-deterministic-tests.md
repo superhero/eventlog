@@ -1,0 +1,118 @@
+# RFC 0066: Deterministic tests
+
+2026-12-17 · Developer and Claude Code · Outcome: Accepted; SOP 0021, the pacer back-off
+probe counts each try
+
+## Job
+
+[Issue #21](https://github.com/superhero/eventlog/issues/21) asks for a fix of the flaky
+pacer back-off test, and a review of the tests that infer an outcome from time. The aim is
+assertions that find real defects and do not fail because of the load of the machine. The
+findings of the issue are seed research, not a decision.
+
+## Evidence
+
+The back-off test sampled `pg_stat_activity` each 5 ms, and counted the waits on the group
+lock. The lock timeout is 20 ms. The check logs of 2026-12-11 to 2026-12-15 have 36 passed
+runs and 7 failed runs. Each failed run has the planned list of pauses with exactly one wait
+missing:
+
+| Run              | Gaps that the sampler saw (s)              | Missing wait |
+| ---------------- | ------------------------------------------ | ------------ |
+| 2026-12-11 13:35 | 0.24, 1.26, 1.65, 3.31, 6.45, 10.12, 10.04 | 3            |
+| 2026-12-12 06:00 | 0.23, 0.43, 0.84, 1.64, 3.28, 16.58, 10.11 | 7            |
+| 2026-12-12 17:42 | 0.43, 0.87, 1.64, 3.30, 6.51, 10.08, 10.11 | 1            |
+| 2026-12-13 11:37 | 0.43, 0.87, 1.65, 3.29, 6.49, 10.03, 10.08 | 1            |
+| 2026-12-15 03:20 | 0.22, 0.46, 0.83, 1.68, 3.32, 16.60, 10.07 | 7            |
+| 2026-12-15 22:09 | 0.24, 1.26, 1.65, 3.29, 6.49, 10.09, 10.10 | 3            |
+| 2026-12-15 23:57 | 0.43, 0.83, 1.65, 3.31, 6.50, 10.10, 10.12 | 1            |
+
+- In each run the pacer made all 9 tries, and the last came about 33.1 s after the first.
+- No gap passed its pause by more than about 0.12 s.
+- So the sampler failed, not the pacer. The count (9 in 36 s) and the bound of the pause plus
+  0.5 s never failed.
+
+## Findings and decisions
+
+1. **Pacer back-off: fixed.** A test-only hook cannot count a try: with the held group lock,
+   the step fails in `consumer_group_lock`, before it writes anything, so a sequence or a QA
+   trigger is never reached. Another injection removes the real lock timeout (SQLSTATE
+   55P03). So the pacer sends one `RAISE DEBUG` message for each failed try of a group or a
+   schedule, with its number, its time and the earliest time of the next try, from one clock
+   read. At the defaults no log and no client gets it. The new probe `qa/pacer-back-off.js`
+   sets `client_min_messages = debug1` in its own session, and counts each try from these
+   messages. The bounds stay, now on the server clock.
+2. **The policy is a pure function.** `consumer_queues_pace_pause (failures)` gives the pause:
+   0.2 s, doubled after each failure, at most 10 s. pgTAP `pacer.sql` proves the values for 1
+   to 9 failures, and that the pacer calls it for schedules and for groups. The behavior does
+   not change.
+3. **The count of 9 tries stays.** The issue says that a back-off gives the earliest time of a
+   retry, not an exact schedule. That is true, but in 36 s the margin is wide: try 9 needs
+   about 33 s, and try 10 cannot come before 42.6 s. The rule set before the load runs: keep
+   the count and the bound of 0.5 s if no run uses more than half of a margin (largest delay
+   after a pause at most 0.25 s, try 9 at most 34.2 s after try 1). The result is in
+   "Verification".
+4. **Retries: weak, not flaky.** `qa/write-api.js` and `qa/transactions.js` assert that a call
+   with a lock timeout of 100 ms lasts 300 ms or more. This cannot fail from load, but two
+   attempts on a slow machine pass, and four attempts pass too. Fixed now: pgTAP
+   `write-retry.sql` counts three attempts of SQLSTATE 55P03 for a single append and for a due
+   batch, with the existing sequence. The three scenarios that the probes prove only in part
+   have the tag `@partial`. Open: the consumer entry points, and an append that succeeds on a
+   later attempt (backlog `consumer-retry-attempt-count`).
+5. **Connection watcher: no change.** 41 recorded runs of `qa/connections-closed.js` found the
+   closure in at most 1091 ms (limit 3000 ms), with a run length of 4003 to 4076 ms (limit
+   5500 ms). No run failed. The run length and "within about one interval" are outcomes of
+   time, so a timing assertion is correct there (SOP 0021, step 7).
+6. **Notifications: no change.** `qa/queue-notifications.js` already ends with a committed
+   sentinel and a comparison of the full list, and makes a round trip on the listener before
+   each window. `qa/consumer-unregister.js` uses a later notification as the barrier. The
+   window of 200 ms in `tests/sdk/consumer.steps.ts` can only pass falsely, and the probe
+   proves the same outcome. The windows before a commit guard what PostgreSQL documents: no
+   delivery before the commit.
+7. **Methodology: SOP 0021.** No SOP covered the test code. SOP 0021 gives the layer, the
+   separation of the policy from the time, direct observation, synchronization on a state, a
+   barrier for silence, and the proof of a timing probe 10 times under load.
+
+## The message of the pacer
+
+A message in production code only for a test needs a reason. The message is DEBUG, so the
+server log gets it only at `log_min_messages = debug1`, and a client only when its session
+asks for it. It costs one `to_char` pair for each failed try, not for each round. It also
+helps an operator: a session that runs the pacer by hand sees each try and its next time.
+
+## Verification
+
+`make check-integration ONLY=pacer-back-off` passed 10 times in a row on the workstation
+(4 CPUs) on 2026-12-17. `yes` processes under `timeout` raised the load, and each run started
+at a 1-minute load of 12 or more. Each run took 131 to 139 s.
+
+| Run | Load at the start (1, 5, 15 min) | Generators | Largest delay after a pause (s) | Try 9 after try 1 (s) |
+| --- | -------------------------------- | ---------- | ------------------------------- | --------------------- |
+| 1   | 12.30, 9.63, 8.12                | 4          | 0.071                           | 32.896                |
+| 2   | 12.15, 10.75, 8.76               | 4          | 0.097                           | 33.112                |
+| 3   | 12.48, 10.98, 9.14               | 5          | 0.100                           | 33.113                |
+| 4   | 16.02, 13.19, 10.22              | 5          | 0.088                           | 33.055                |
+| 5   | 16.34, 14.10, 10.94              | 5          | 0.103                           | 33.095                |
+| 6   | 15.70, 14.12, 11.53              | 7          | 0.120                           | 33.106                |
+| 7   | 14.64, 15.00, 12.26              | 7          | 0.100                           | 33.019                |
+| 8   | 15.79, 15.99, 13.06              | 7          | 0.115                           | 33.120                |
+| 9   | 13.63, 14.94, 13.05              | 7          | 0.119                           | 33.133                |
+| 10  | 15.90, 15.71, 13.63              | 7          | 0.100                           | 33.043                |
+
+Each run counted 9 tries. The largest delay was 0.120 s (limit of the rule 0.25 s), and try 9
+came at most 33.133 s after try 1 (limit of the rule 34.2 s). So by the rule of decision 3,
+the count of 9 tries and the bound of 0.5 s stay. `make check` passed after each code commit.
+
+## Open work
+
+- Backlog `consumer-retry-attempt-count`: count the attempts of the consumer entry points, and
+  prove one append that succeeds on a later attempt.
+- The warning and the back-off of a failing schedule have no test (`@untested` in
+  `tests/pacing-and-due-work.feature`).
+
+## Token use
+
+The estimate of the backlog item was 150k to 300k tokens. The work used about 500k: about
+270k for the plan, about 160k for the implementation, and the review. A stop of the login
+interrupted the implementation for about 44 hours; the process time of the work was about
+2 hours.
