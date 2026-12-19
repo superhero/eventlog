@@ -190,6 +190,10 @@ await consumersRegisterWithRetry(consumer, 'payment');
 
 - **Pool:** the records go on the pool, so each record commits alone. Do not open a
   transaction on the consumer's connection.
+- **Stay online:** with `startConsumer` of the SDK, the service does not stop after a lost
+  connection. It connects again as a new consumer, and the handler gets a stop signal for the
+  side effect (see the SDK README, "Connect again after a loss"). The records stay necessary,
+  because a process whose connection closed can still run for a short time.
 
 ## Reconcile an unknown outcome
 

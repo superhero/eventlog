@@ -22,6 +22,11 @@ every payload form it can be sent.
    - libpq: `keepalives=1 keepalives_idle=30 keepalives_interval=10 keepalives_count=3 tcp_user_timeout=60000`;
    - node-postgres: `keepAlive: true, keepAliveInitialDelayMillis: 30000`.
 
+   node-postgres cannot set the interval or the count of the probes, so Node.js finds a
+   silent loss on an idle connection after about 40 s. In TypeScript, `startConsumer` of the
+   SDK does steps 1 to 4, and connects again as a new consumer after a loss
+   (`src/sdk/README.md`, "Connect again after a loss").
+
    The server ends the process of a client that stops to answer after about 60 s. The
    database sets this default. To change it for a network, use
    `ALTER ROLE <login> SET tcp_keepalives_idle = <seconds>`, and the same for
@@ -227,7 +232,8 @@ every payload form it can be sent.
    CALL consumers_unregister_with_retry('billing', NULL);
    ```
 
-   Unregister on the consumer's connection. The consumer row
+   Unregister on the consumer's connection. `stop()` of the SDK helper unregisters each
+   group, waits for the handlers, then closes the connection. The consumer row
    stays, with its offline time. Work that the consumer did not confirm waits again, in its
    place in the publication order, and goes to the next free consumer of the group. Confirmed work stays
    with the consumer. The append entry point rejects `consumer unregistered`.

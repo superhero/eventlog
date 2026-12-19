@@ -124,6 +124,63 @@ When the connection of a consumer closes, a system job, the connection watcher, 
 within a few seconds. Then its work goes back to the group, or becomes a dead letter, as the
 recovery mode says, also when no new event comes. Nothing in the SDK starts it.
 
+### Connect again after a loss
+
+`startConsumer` keeps a consumer online (RFC 0057, option G). It connects, identifies the
+connection, listens, and registers it in its groups, in that order. After a lost connection,
+it waits, then connects again as a new consumer, with a new consumer ID (ADR B05). The helper
+does not complete, confirm or finalize: the handler does.
+
+```ts
+import pg from 'pg';
+import { completeNotification, consumerClientDefaults, consumersConfirmWithRetry, finalizeEvent, startConsumer } from '@eventlog/sdk';
+
+const readerPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const consumer = await startConsumer({
+  createClient: () => new pg.Client({ ...consumerClientDefaults, connectionString: process.env.DATABASE_URL }),
+  groups: ['billing'],
+  handler: async (notification, { client, consumerId, signal }) =>
+  {
+    const work = await completeNotification(client, readerPool, notification);
+    await consumersConfirmWithRetry(client, 'billing', work.eventId);
+    // Give the signal to the side effect: it aborts when this connection is lost.
+    await chargeOrder(work, signal);
+    await finalizeEvent(client, { consumerGroupName: 'billing', eventId: work.eventId, consumerId });
+  },
+  onError: error => console.error(error),
+});
+process.once('SIGTERM', () => void consumer.stop());
+```
+
+- **Client:** `createClient` makes a new client for each connection, because a node-postgres
+  client connects one time only. Spread `consumerClientDefaults` into its options: the
+  keepalives of SOP 0010, step 1, and a connection time limit of 10 s.
+- **Signal:** each call of the handler gets the client, the consumer ID and the stop signal
+  of its own connection. The signal aborts when that connection is lost, with a
+  `ConsumerConnectionLostError`. The group can then give the work to another consumer, so stop
+  the side effect, and do not finalize. A stop does not abort the signal.
+- **Wait:** after a loss, the wait is from half the ceiling to the ceiling. The ceiling is
+  `reconnect.baseMilliseconds` (default 200) after the first failure, doubled after each next
+  failure, at most `reconnect.capMilliseconds` (default 10000). `reconnectDelay` calculates
+  it.
+- **Errors:** `onError` gets each lost connection, each failed connection attempt and each
+  error of a handler. The helper does not report the error of a handler whose signal aborted.
+  A failure of the first connection rejects `startConsumer`, because it is a configuration
+  error.
+- **Stop:** `stop()` unregisters the consumer from its groups, waits for the handlers of its
+  connection, and closes the connection. During a wait, it stops the wait. After the
+  unregistration, a handler of released work fails with `UnassignedWorkError` or SQLSTATE
+  55000. Skip it.
+- **Unregistered:** when another connection unregisters the consumer, `onUnregistered` gets
+  the notification and the context. Without it, `onError` gets a
+  `ConsumerUnregisteredError`. The helper does not register again.
+- **Limits:**
+  - Node.js finds a silent loss on an idle connection after about 40 s. node-postgres cannot
+    set the interval or the count of the probes, and has no `tcp_user_timeout`. A statement
+    that waits for a silent server waits for the limit of the operating system.
+  - `stop()` has no time limit. A handler that does not end blocks it.
+  - The helper does not wait for the handlers of a lost connection before it connects again.
+
 `tests/chaos/consumer.ts` is a small consumer with these functions, with client keepalives
 and an `onUnregistered` handler. It stops at once when its connection is lost or another
 connection unregisters it. It does not connect again. `make chaos` kills such consumers, and

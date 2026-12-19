@@ -3,7 +3,8 @@
 2026-12-08 · Developer and Claude Code · Outcome: option A decided and built as
 recovery modes (see "Decision"); the chaos test is built (question 8); the connection
 watcher is a loop (run e, 2026-12-09); option E is E1, E2 rejected (question 5,
-2026-12-14), and its guide is written (2026-12-19); the other options are open
+2026-12-14), and its guide is written (2026-12-19); option G is built in the SDK
+(2026-12-19); the other options are open
 
 ## Problem
 
@@ -156,7 +157,7 @@ and a new connection with backoff after a loss, as a new consumer.
 4. Option E: document E1 in SOP 0010 and the guides. E2 is rejected (question 5). Done: the
    guide [Prevent a second side effect](../../manual/guide/prevent-a-second-side-effect.md).
 5. Option D, with the SDK option.
-6. Option G in the SDK.
+6. Option G in the SDK. Built: `startConsumer` ("Option G: the consumer helper").
 7. Options C, F and H, if the chaos test still shows a need.
 
 ## Benchmarks and tests
@@ -333,6 +334,60 @@ and a new connection with backoff after a loss, as a new consumer.
 - Unconfirmed work with a deadline is recovered, and expires at a step after its deadline,
   as a released item does (RFC 0035). It did not start, so this is correct.
 - Options B to H stay open.
+
+## Option G: the consumer helper (Claude Code decided, 2026-12-19)
+
+The SDK has `startConsumer` (`src/sdk/consumer.ts`). It connects, identifies the connection,
+listens and registers it in its groups. After a lost connection, it waits, then connects
+again as a new consumer. Each call of the handler gets the client, the consumer ID and the
+stop signal of its connection. The developer can accept or change the design below.
+
+| Part         | Decision                                                                                                                                                                            | Reason                                                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Client       | `createClient: () => Client`, a new client for each connection. The SDK exports `consumerClientDefaults`.                                                                           | RFC 0046: the application gives the client, and the SDK imports only the types of `pg`. A client connects one time only. |
+| Alternative  | `connection: ClientConfig`, and the SDK makes the client. Not built.                                                                                                                | The helper could then guarantee the keepalives, but it changes RFC 0046. The developer can choose it.                    |
+| Wait         | From half the ceiling to the ceiling. The ceiling is 200 ms after the first failure, doubled after each, at most 10 s.                                                              | The pause of the pacer (`lineage/0190`) has the same values. The jitter spreads the consumers that lost one server.      |
+| Signal       | An `AbortSignal` for each connection. It aborts at the first `'error'` or `'end'` of the client, or at a fatal error of a handler (severity FATAL or PANIC, or SQLSTATE class 57P). | Node.js `AbortController`. node-postgres gives the fatal error to the active query before it emits `'error'`.            |
+| Stop         | Unlisten, unregister each group, wait for the handlers, close. The signal does not abort.                                                                                           | The work in flight finishes (option F). A loss during the stop aborts the signal.                                        |
+| Errors       | `onError` is necessary. A failure of the first connection rejects the start.                                                                                                        | A wrong password or a missing role is a configuration error.                                                             |
+| Confirmation | The handler completes, confirms and finalizes.                                                                                                                                      | The application keeps its confirmation policy (SOP 0010, step 8).                                                        |
+
+Sources:
+
+- node-postgres, <https://node-postgres.com/apis/client>: `keepAlive`,
+  `keepAliveInitialDelayMillis`, `connectionTimeoutMillis` (no limit by default), and the
+  events `'error'` and `'end'`. The installed `pg` 8.23.1 (`lib/client.js`) shows that a client
+  connects one time only, and that a terminated connection emits `'error'` two times, then
+  `'end'`.
+- Node.js, <https://nodejs.org/api/net.html> (`socket.setKeepAlive`: 10 probes of 1 s by
+  default), <https://nodejs.org/api/globals.html> (`AbortController`) and
+  <https://nodejs.org/api/timers.html> (`setTimeout` of `timers/promises` with a signal).
+- PostgreSQL, <https://www.postgresql.org/docs/current/sql-listen.html>: a new session must
+  listen again. <https://www.postgresql.org/docs/current/functions-admin.html>:
+  `pg_terminate_backend` with a timeout waits until the process is gone.
+- AWS Builders' Library, "Timeouts, retries and backoff with jitter": exponential backoff, a
+  cap and jitter. It gives no formula, so the formula is a choice.
+
+Tests: `tests/sdk/consumer-helper.feature`, 24 scenarios, in `make check`. The test gives the
+helper its wait and its random value, so no step waits for or asserts a time (SOP 0021). The
+owner ends the server process with `pg_terminate_backend`. The scenarios passed 3 times in a
+row with `make check-sdk` (about 95 s each). Four changes of the helper each made
+scenarios fail, so the scenarios can find them: no abort at a loss (2 scenarios), a fixed wait
+(8), a stop that does not wait for the handlers (1), and a report of the fatal error of a
+handler (1).
+
+Limits:
+
+- Node.js finds a silent loss on an idle connection after about 40 s (30 s, then 10 probes
+  of 1 s). node-postgres cannot set the interval or the count, and has no
+  `tcp_user_timeout`. A statement that waits for a silent server waits for the limit of the
+  operating system. The helper adds no heartbeat.
+- `stop()` has no time limit. A handler that does not end blocks it (option F, backlog
+  `graceful-stop-and-dead-letter-tools`).
+- The helper does not wait for the handlers of a lost connection before it connects again.
+- A new connection can register before the old server process ends. Then the connection
+  watcher finds the closure within about one interval, not the registration.
+- No test covers a restart of the server.
 
 ## Benchmark plan (SOP 0006, ADR A09)
 

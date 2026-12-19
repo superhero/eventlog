@@ -29,6 +29,9 @@
   the routine apply.
 - **Connections.** The consumer functions take a client, not a pool, because the connection
   ID is the consumer ID (ADR B05).
+- **Consumer helper (2026-12-19).** `startConsumer` takes a function that makes a new client
+  for each connection, not a client config. So the application still gives the client, and
+  the SDK imports only the types of `pg` (RFC 0057, "Option G: the consumer helper").
 - **Latency.** The lists return an INTERVAL. node-postgres gives it as an object without a
   standard type, so the SDK returns milliseconds as a number.
 - **Roots.** The root of a coordination event is the normalized name of its group or

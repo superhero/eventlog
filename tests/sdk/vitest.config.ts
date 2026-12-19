@@ -11,7 +11,7 @@ export default defineConfig({
     include: ['tests/sdk/*.feature'],
     globalSetup: ['tests/sdk/database.ts'],
     // world.ts defines the parameter type {login}, so it must load before the steps.
-    setupFiles: ['tests/sdk/world.ts', 'tests/sdk/log.steps.ts', 'tests/sdk/consumer.steps.ts', 'tests/sdk/system-events.steps.ts', 'tests/sdk/admin.steps.ts', 'tests/sdk/settings.steps.ts'],
+    setupFiles: ['tests/sdk/world.ts', 'tests/sdk/log.steps.ts', 'tests/sdk/consumer.steps.ts', 'tests/sdk/consumer-helper.steps.ts', 'tests/sdk/system-events.steps.ts', 'tests/sdk/admin.steps.ts', 'tests/sdk/settings.steps.ts'],
     environment: 'node',
     pool: 'forks',
     // The scenario of the chain of a client reports its cost (src/sdk/serial.ts). false is the
