@@ -1,12 +1,9 @@
-import { setTimeout as sleep } from "node:timers/promises";
-import type { Client } from "pg";
-import type { EventNotification, UnregisteredNotification } from "./notifications.js";
-import { listen } from "./notifications.js";
-import {
-  connectionsIdentify,
-  consumersRegisterWithRetry,
-  consumersUnregisterWithRetry,
-} from "./routines.js";
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Client } from 'pg';
+import { listen } from './notifications.js';
+import type { EventNotification, UnregisteredNotification } from './notifications.js';
+import { connectionsIdentify, consumersRegisterWithRetry, consumersUnregisterWithRetry } from './routines.js';
+import { query } from './serial.js';
 
 // A consumer that connects again after a lost connection (RFC 0057, option G). After a loss it
 // waits, then connects again as a new consumer: a new connection is a new consumer (ADR B05).
@@ -18,11 +15,7 @@ import {
 // step 1. node-postgres cannot set the interval or the count of the probes, so Node.js finds a
 // silent loss on an idle connection after about 40 s (30 s, then 10 probes of 1 s). Each
 // connection attempt has a time limit of 10 s, the cap of the wait.
-export const consumerClientDefaults = {
-  keepAlive: true,
-  keepAliveInitialDelayMillis: 30_000,
-  connectionTimeoutMillis: 10_000,
-} as const;
+export const consumerClientDefaults = { keepAlive: true, keepAliveInitialDelayMillis: 30_000, connectionTimeoutMillis: 10_000 } as const;
 
 export interface ConsumerContext
 {
@@ -56,16 +49,15 @@ export interface ConsumerOptions
   // One or more groups. The helper registers the consumer in this order.
   groups: readonly string[];
   handler: (notification: EventNotification, context: ConsumerContext) => void | Promise<void>;
-  // Gets each error: a lost connection, a failed connection attempt, an error of a handler.
+  // Gets each error: a lost connection, a failed connection attempt, an error of a handler or
+  // of a callback.
   onError: (error: unknown) => void;
-  // Called after each registration, also the first.
+  // Called after each registration, also the first. An error goes to onError, and the
+  // connection stays.
   onOnline?: (context: ConsumerContext) => void;
   // Another connection unregistered the consumer. Without it, onError gets a
   // ConsumerUnregisteredError. The helper does not register again.
-  onUnregistered?: (
-    notification: UnregisteredNotification,
-    context: ConsumerContext,
-  ) => void | Promise<void>;
+  onUnregistered?: (notification: UnregisteredNotification, context: ConsumerContext) => void | Promise<void>;
   reconnect?: ReconnectOptions;
 }
 
@@ -82,13 +74,8 @@ export class ConsumerConnectionLostError extends Error
 {
   constructor(readonly consumerId: string | null, cause: unknown)
   {
-    super(
-      `the connection of consumer ${consumerId ?? "(not identified)"} was lost: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`,
-      { cause },
-    );
-    this.name = "ConsumerConnectionLostError";
+    super(`the connection of consumer ${consumerId ?? '(not identified)'} was lost: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'ConsumerConnectionLostError';
   }
 }
 
@@ -96,11 +83,7 @@ export class ConsumerConnectionLostError extends Error
 // base, doubled after each failure, at most the cap. The wait is from half the ceiling to the
 // ceiling, so it is never zero, and consumers that lost the same server do not connect at the
 // same time.
-export function reconnectDelay(
-  failures: number,
-  options: Pick<ReconnectOptions, "baseMilliseconds" | "capMilliseconds"> = {},
-  random: () => number = Math.random,
-): number
+export function reconnectDelay(failures: number, options: Pick<ReconnectOptions, 'baseMilliseconds' | 'capMilliseconds'> = {}, random: () => number = Math.random): number
 {
   const base = options.baseMilliseconds ?? 200;
   const cap = options.capMilliseconds ?? 10_000;
@@ -108,15 +91,15 @@ export function reconnectDelay(
   return Math.round(ceiling / 2 + random() * ceiling / 2);
 }
 
-// A statement that a lost connection rejects: the server ended the process (SQLSTATE class
-// 57P) or the session (severity FATAL or PANIC). The severity can be a translation, so the
-// code is also tested.
+// An error that a lost connection can give: the server ended the process (SQLSTATE class 57P)
+// or the session (severity FATAL or PANIC). The severity can be a translation, so the code is
+// also tested. The error can also come from another connection, for example a pool, so the
+// helper tests its own connection before it calls it a loss.
 function isFatal(error: unknown): boolean
 {
-  if (error === null || typeof error !== "object") return false;
+  if (error === null || typeof error !== 'object') return false;
   const { severity, code } = error as { severity?: unknown; code?: unknown };
-  return severity === "FATAL" || severity === "PANIC"
-    || (typeof code === "string" && code.startsWith("57P"));
+  return severity === 'FATAL' || severity === 'PANIC' || (typeof code === 'string' && code.startsWith('57P'));
 }
 
 const ignore = (): void => undefined;
@@ -127,8 +110,8 @@ class Connection
   readonly controller = new AbortController();
   readonly handlers = new Set<Promise<void>>();
   readonly lost: Promise<ConsumerConnectionLostError>;
+  readonly registered: string[] = [];
   consumerId: string | null = null;
-  context?: ConsumerContext;
   unlisten?: () => Promise<void>;
   // Set just before the helper ends the client, so that the end is not a loss.
   closing = false;
@@ -139,17 +122,29 @@ class Connection
     this.lost = new Promise(resolve => void (this.markLost = resolve));
     // node-postgres can emit "error" two times and then "end" for one loss. The "error"
     // listener stays, so that no later error stops the process.
-    client.on("error", error => this.lose(error));
-    client.on("end", () => this.lose(new Error("the connection ended")));
+    client.on('error', error => this.lose(error));
+    client.on('end', () => this.lose(new Error('the connection ended')));
+  }
+
+  get signal(): AbortSignal
+  {
+    return this.controller.signal;
   }
 
   // The loss starts at the first sign. The signal aborts at once, in the same call.
   lose(cause: unknown): void
   {
-    if (this.closing || this.controller.signal.aborted) return;
+    if (this.closing || this.signal.aborted) return;
     const reason = new ConsumerConnectionLostError(this.consumerId, cause);
     this.controller.abort(reason);
     this.markLost(reason);
+  }
+
+  // Tests the connection with a statement in the chain of the client (serial.ts). A fatal error
+  // of another connection does not end this one.
+  async alive(): Promise<boolean>
+  {
+    return query(this.client, 'SELECT 1').then(() => true, () => false);
   }
 
   async end(): Promise<void>
@@ -163,19 +158,55 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
 {
   const base = options.reconnect?.baseMilliseconds ?? 200;
   const cap = options.reconnect?.capMilliseconds ?? 10_000;
-  if (!options.groups.length) throw new RangeError("a consumer needs one or more groups");
+  if (!options.groups.length) throw new RangeError('a consumer needs one or more groups');
   if (!(base > 0)) throw new RangeError(`the base wait must be above 0 ms: ${base}`);
-  if (!(cap >= base))
-    throw new RangeError(`the cap of the wait must be the base wait or more: ${cap} < ${base}`);
+  if (!(cap >= base)) throw new RangeError(`the cap of the wait must be the base wait or more: ${cap} < ${base}`);
   const random = options.reconnect?.random ?? Math.random;
-  const wait = options.reconnect?.wait
-    ?? ((milliseconds: number, signal: AbortSignal) => sleep(milliseconds, undefined, { signal }));
+  const wait = options.reconnect?.wait ?? ((milliseconds: number, signal: AbortSignal) => sleep(milliseconds, undefined, { signal }));
   const stopping = new AbortController();
-  const stopRequested = new Promise<null>(resolve =>
-    stopping.signal.addEventListener("abort", () => resolve(null), { once: true })
-  );
+  const stopRequested = new Promise<null>(resolve => stopping.signal.addEventListener('abort', () => resolve(null), { once: true }));
 
-  // Connects, identifies, listens and registers. A failure ends the client and rejects.
+  // Each callback of the application runs here: an error of onError is ignored, and an error of
+  // another callback goes to onError.
+  const report = (error: unknown): void =>
+  {
+    try
+    {
+      options.onError(error);
+    }
+    catch
+    {
+      // onError has no place to report its own error.
+    }
+  };
+  const call = (callback: () => void): void =>
+  {
+    try
+    {
+      callback();
+    }
+    catch (error)
+    {
+      report(error);
+    }
+  };
+
+  // An error of a handler, of onUnregistered or of a statement of the helper on a connection.
+  // After a loss, the error is a result of the loss. A fatal error is a loss only when the
+  // connection does not answer.
+  const fail = async (connection: Connection, error: unknown): Promise<void> =>
+  {
+    if (connection.signal.aborted) return;
+    if (isFatal(error) && !await connection.alive())
+    {
+      connection.lose(error);
+      return;
+    }
+    if (!connection.signal.aborted) report(error);
+  };
+
+  // Connects, identifies, listens and registers. A failure unregisters the groups that it
+  // registered, ends the client and rejects.
   const open = async (): Promise<Connection> =>
   {
     const connection = new Connection(options.createClient());
@@ -185,54 +216,46 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
       await client.connect();
       const consumerId = await connectionsIdentify(client);
       connection.consumerId = consumerId;
-      const context: ConsumerContext = { client, consumerId, signal: connection.controller.signal };
-      connection.context = context;
+      const context: ConsumerContext = { client, consumerId, signal: connection.signal };
       const run = (notification: EventNotification): void =>
       {
         const handled: Promise<void> = Promise.resolve()
           .then(() => options.handler(notification, context))
-          .catch((error: unknown) =>
-          {
-            if (isFatal(error)) connection.lose(error);
-            // The error of a handler whose connection is lost is a result of the loss.
-            else if (!context.signal.aborted) options.onError(error);
-          })
+          .catch((error: unknown) => fail(connection, error))
           .finally(() => void connection.handlers.delete(handled));
         connection.handlers.add(handled);
       };
       const onUnregistered = options.onUnregistered;
-      connection.unlisten = await listen(
-        client,
-        consumerId,
-        run,
-        options.onError,
-        onUnregistered ? notification => onUnregistered(notification, context) : undefined,
-      );
-      for (const group of options.groups) await consumersRegisterWithRetry(client, group);
-      options.onOnline?.(context);
+      connection.unlisten = await listen(client, consumerId, run, error => void fail(connection, error), onUnregistered ? notification => onUnregistered(notification, context) : undefined);
+      for (const group of options.groups)
+      {
+        await consumersRegisterWithRetry(client, group);
+        connection.registered.push(group);
+      }
+      const onOnline = options.onOnline;
+      if (onOnline) call(() => onOnline(context));
       return connection;
     }
     catch (error)
     {
-      // A registration can assign work before the next group fails.
+      // A registration can assign work before the next group fails. The unregistration gives
+      // the unconfirmed work back at once.
       connection.lose(error);
+      for (const group of connection.registered) await consumersUnregisterWithRetry(client, group).catch(ignore);
       await connection.end();
       throw error;
     }
   };
 
-  // The stop of a connection that is online. A loss during the stop aborts its signal.
+  // The stop of a connection that is online. A loss during the stop aborts its signal, and
+  // onError gets it one time.
   const close = async (connection: Connection): Promise<void> =>
   {
-    const report = (error: unknown): void =>
-    {
-      if (!connection.controller.signal.aborted) options.onError(error);
-    };
-    await connection.unlisten?.().catch(report);
-    for (const group of options.groups)
-      await consumersUnregisterWithRetry(connection.client, group).catch(report);
+    await connection.unlisten?.().catch((error: unknown) => fail(connection, error));
+    for (const group of options.groups) await consumersUnregisterWithRetry(connection.client, group).catch((error: unknown) => fail(connection, error));
     await Promise.allSettled([...connection.handlers]);
     await connection.end();
+    if (connection.signal.aborted) report(connection.signal.reason);
   };
 
   // Keeps a connection online until the stop.
@@ -247,21 +270,20 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
         await close(current);
         return;
       }
-      options.onError(lost);
+      report(lost);
       await current.end();
       let failures = 1;
       for (;;)
       {
+        if (stopping.signal.aborted) return;
         try
         {
-          await wait(
-            reconnectDelay(failures, { baseMilliseconds: base, capMilliseconds: cap }, random),
-            stopping.signal,
-          );
+          await wait(reconnectDelay(failures, { baseMilliseconds: base, capMilliseconds: cap }, random), stopping.signal);
         }
-        catch
+        catch (error)
         {
           if (stopping.signal.aborted) return;
+          report(error);
         }
         if (stopping.signal.aborted) return;
         try
@@ -271,7 +293,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
         }
         catch (error)
         {
-          options.onError(error);
+          report(error);
           failures += 1;
         }
       }
@@ -279,7 +301,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
   };
 
   const first = await open();
-  const supervised = supervise(first).catch((error: unknown) => options.onError(error));
+  const supervised = supervise(first).catch(report);
   let stopped: Promise<void> | undefined;
   return {
     stop(): Promise<void>

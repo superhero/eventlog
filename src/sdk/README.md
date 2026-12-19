@@ -163,8 +163,12 @@ process.once('SIGTERM', () => void consumer.stop());
   `reconnect.baseMilliseconds` (default 200) after the first failure, doubled after each next
   failure, at most `reconnect.capMilliseconds` (default 10000). `reconnectDelay` calculates
   it.
-- **Errors:** `onError` gets each lost connection, each failed connection attempt and each
-  error of a handler. The helper does not report the error of a handler whose signal aborted.
+- **Errors:** `onError` gets each lost connection, each failed connection attempt, each error
+  of a handler and each error of a callback, such as `onOnline`. The helper does not report the
+  error of a handler whose signal aborted. A fatal error of a handler (severity FATAL or PANIC,
+  or SQLSTATE class 57P) is a lost connection only when `SELECT 1` on the consumer client also
+  fails. Otherwise it came from another connection, for example a pool, and goes to `onError`.
+  A loss during `stop()` aborts the signal, and `onError` gets it one time.
   A failure of the first connection rejects `startConsumer`, because it is a configuration
   error.
 - **Stop:** `stop()` unregisters the consumer from its groups, waits for the handlers of its
@@ -181,7 +185,7 @@ process.once('SIGTERM', () => void consumer.stop());
   - `stop()` has no time limit. A handler that does not end blocks it.
   - The helper does not wait for the handlers of a lost connection before it connects again.
 
-`tests/chaos/consumer.ts` is a small consumer with `startConsumer` (below). After a lost
+`tests/chaos/consumer.ts` is a small consumer with `startConsumer` (above). After a lost
 connection, it stops the side effect and connects again as a new consumer. It stops when
 another connection unregisters it. `make chaos` kills such consumers, and
 shows which work each recovery mode finalizes, makes a dead letter, or runs two times (RFC

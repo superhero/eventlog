@@ -113,6 +113,12 @@ Feature: Keep a consumer online with the SDK
       When the test ends the connection of the helper
       Then the helper waits 50 milliseconds before it connects again
 
+    Scenario: A fatal error of another connection is not a lost connection
+      Given the helper starts in group "tasks", with a handler that fails with a fatal error of another connection
+      When the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      Then onError gets the fatal error of the handler, and the stop signal is not aborted
+      And the helper made 1 connection
+
   Rule: Stop
 
     Scenario: A stop unregisters the consumer and closes its connection
@@ -139,6 +145,28 @@ Feature: Keep a consumer online with the SDK
       And the helper waits 100 milliseconds before it connects again
       When the application stops the helper
       Then the stop ends
+      And the helper made 1 connection
+
+    Scenario: A stop during a connection attempt after a loss leaves no consumer online
+      Given the helper starts in group "tasks"
+      And the helper stops itself when it makes its next connection
+      When the test ends the connection of the helper
+      And the test lets the helper continue
+      Then the stop ends
+      And group "tasks" has no online consumer
+      And no server process of the helper stays
+      And the helper made 2 connections
+
+    Scenario: A loss during a stop aborts the stop signal, and onError gets it one time
+      Given the helper starts in group "tasks", with a handler that holds each event
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper
+      Then group "tasks" has no online consumer
+      When the test ends the connection of the helper during the stop
+      Then the stop ends
+      And the stop signal of the held event aborts, with a ConsumerConnectionLostError of that consumer ID
+      And the helper reports that error to onError one time
       And the helper made 1 connection
 
   Rule: Reports to the application

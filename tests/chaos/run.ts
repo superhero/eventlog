@@ -23,10 +23,9 @@ export interface Consumer
   child: ChildProcess;
   settings: ConsumerSettings;
   replace: boolean;
-  // The consumer ID of the current connection, and the IDs of the connections that the test
-  // ended with pg_terminate_backend.
+  // The consumer ID of the current connection. The IDs of the connections that the test ended
+  // with pg_terminate_backend are in ChaosRun.terminated.
   consumerId?: string;
-  closed: string[];
   registered: boolean;
   alive: boolean;
   killedBy?: KillMethod;
@@ -125,7 +124,7 @@ export class ChaosRun
     const child = fork(new URL('./consumer.ts', import.meta.url), [], { env: { ...process.env, CHAOS_SETTINGS: JSON.stringify(settings) }, execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     let ready: (consumer: Consumer) => void = () => undefined;
     const started = new Promise<Consumer>(done => ready = done);
-    const consumer: Consumer = { child, settings, replace: options.replace ?? true, closed: [], registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())) };
+    const consumer: Consumer = { child, settings, replace: options.replace ?? true, registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())) };
     this.consumers.push(consumer);
     child.on('message', (message: ConsumerMessage) =>
     {
@@ -143,20 +142,25 @@ export class ChaosRun
     return started;
   }
 
+  // A message with a new consumer ID comes from a new connection of the same process. The old
+  // connection is closed, and its work is no longer in flight in this process.
+  private connected(consumer: Consumer, consumerId: string): void
+  {
+    if (consumer.consumerId === consumerId) return;
+    if (consumer.consumerId)
+    {
+      consumer.holds.clear();
+      delete consumer.killedBy;
+    }
+    consumer.consumerId = consumerId;
+  }
+
   private receive(consumer: Consumer, message: ConsumerMessage): void
   {
+    if ('consumerId' in message) this.connected(consumer, message.consumerId);
     switch (message.type)
     {
       case 'registered':
-        // A new connection of the same process: the old one is closed, and its work is no
-        // longer in flight in this consumer.
-        if (consumer.consumerId && consumer.consumerId !== message.consumerId)
-        {
-          consumer.closed.push(consumer.consumerId);
-          consumer.holds.clear();
-          delete consumer.killedBy;
-        }
-        consumer.consumerId = message.consumerId;
         consumer.registered = true;
         return;
       case 'finalized':
@@ -177,7 +181,7 @@ export class ChaosRun
         const records = message.type === 'task' ? this.tasks : this.taken;
         const key = pair(message.group, message.eventId);
         records.set(key, [...records.get(key) ?? [], { consumerId: message.consumerId, attempt: message.attempt, at: Date.now() }]);
-        if (message.consumerId === consumer.consumerId) consumer.holds.add(key);
+        consumer.holds.add(key);
         this.fire(consumer, message);
         if (message.type === 'taken' && !this.started.has(key))
         {
@@ -405,7 +409,7 @@ export class ChaosRun
     const rows = await this.rows(group);
     // The consumers that died: the last consumer of each process that died, and each connection
     // that pg_terminate_backend ended.
-    const dead = new Set([...this.deaths().map(consumer => consumer.consumerId), ...this.consumers.flatMap(consumer => consumer.closed)]);
+    const dead = new Set([...this.deaths().map(consumer => consumer.consumerId), ...this.terminated]);
     const causes = new Map<string, string>();
     const problems: string[] = [];
     for (const row of rows)
