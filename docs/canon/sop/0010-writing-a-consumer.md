@@ -276,5 +276,6 @@ every payload form it can be sent.
 
    `make chaos` kills real consumer processes, and shows these outcomes for each mode
    (RFC 0057, "The chaos test"). `tests/chaos/consumer.ts` is a small consumer that follows
-   this SOP: it confirms, records the attempt before the side effect starts, and stops when
-   its connection is lost or another connection unregisters it.
+   this SOP with the SDK helper `startConsumer`: it confirms, records the attempt before the
+   side effect starts, and stops the side effect when its connection is lost. Then it connects
+   again as a new consumer. It stops when another connection unregisters it.

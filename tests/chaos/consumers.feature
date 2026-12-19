@@ -7,8 +7,8 @@ Feature: Consumers that die with work
   question 8). A stand-in consumer is a process that uses the SDK as SOP 0010 says. For each
   item, it confirms, records the side effect with the test, "does the task" (a random wait of
   300 to 600 ms), and finalizes. The consumer sends the event ID and the attempt number, and
-  waits until the test has them before the task starts. The test adds the consumer ID of the
-  process to the record. A consumer that "confirms late" waits 300 to 600 ms before it
+  waits until the test has them before the task starts. Each message names the consumer ID of
+  its connection. A consumer that "confirms late" waits 300 to 600 ms before it
   confirms. A consumer that "works serially" does one item at a time. A poison item stops each
   consumer that takes it at once, before the confirmation. A poison item "in its task" stops
   the consumer after the confirmation, when the task starts.
@@ -21,8 +21,9 @@ Feature: Consumers that die with work
   pg_terminate_backend. A targeted kill fires on the first message of a consumer that matches
   it, one kill after the other. A random kill fires when the consumers took 5 to 60 % of the
   work, takes a consumer that has work in flight, and waits until one has. Each targeted and
-  random kill must fire. When a consumer dies, the test starts a new one in its group, except
-  in the scenarios of the connection watcher. A run ends when each event is finalized or is a
+  random kill must fire. After pg_terminate_backend, the stand-in connects again as a new
+  consumer in the same process, with the SDK helper startConsumer. After SIGKILL, the test
+  starts a new process in its group, except in the scenarios of the connection watcher. A run ends when each event is finalized or is a
   dead letter: the test waits for that state, not for a fixed time. Then the test reads the
   outcome of each event from the database.
 

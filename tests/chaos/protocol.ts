@@ -46,14 +46,15 @@ export interface ProducerSettings
 // The messages of a consumer. The index is the place of the item in the input of the producer,
 // from the event body. The test records each message when it arrives. A consumer sends
 // "task" before the side effect starts, and waits until the message is sent, so the record of
-// a side effect is never lost (RFC 0057, option E1).
+// a side effect is never lost (RFC 0057, option E1). One process can be several consumers: after
+// a lost connection, it connects again as a new consumer, and sends "registered" with the new
+// consumer ID. Each message of the work names the consumer of its connection.
 export type ConsumerMessage =
-  | { type: 'identified'; consumerId: string; backendPid: number }
-  | { type: 'registered' }
-  | { type: 'taken'; eventId: string; group: string; attempt: number; index: number }
-  | { type: 'confirmed'; eventId: string; group: string; attempt: number }
-  | { type: 'task'; eventId: string; group: string; attempt: number; index: number }
-  | { type: 'finalized'; eventId: string; group: string }
+  | { type: 'registered'; consumerId: string }
+  | { type: 'taken'; consumerId: string; eventId: string; group: string; attempt: number; index: number }
+  | { type: 'confirmed'; consumerId: string; eventId: string; group: string; attempt: number }
+  | { type: 'task'; consumerId: string; eventId: string; group: string; attempt: number; index: number }
+  | { type: 'finalized'; consumerId: string; eventId: string; group: string }
   | { type: 'failed'; message: string };
 
 export type ProducerMessage =
@@ -61,7 +62,6 @@ export type ProducerMessage =
   | { type: 'done' };
 
 // The exit codes of a stand-in. A poison item ends the consumer with SIGKILL, as a crash.
-export const exitLost = 3;
 export const exitFailed = 4;
 export const exitUnregistered = 5;
 

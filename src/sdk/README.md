@@ -181,9 +181,9 @@ process.once('SIGTERM', () => void consumer.stop());
   - `stop()` has no time limit. A handler that does not end blocks it.
   - The helper does not wait for the handlers of a lost connection before it connects again.
 
-`tests/chaos/consumer.ts` is a small consumer with these functions, with client keepalives
-and an `onUnregistered` handler. It stops at once when its connection is lost or another
-connection unregisters it. It does not connect again. `make chaos` kills such consumers, and
+`tests/chaos/consumer.ts` is a small consumer with `startConsumer` (below). After a lost
+connection, it stops the side effect and connects again as a new consumer. It stops when
+another connection unregisters it. `make chaos` kills such consumers, and
 shows which work each recovery mode finalizes, makes a dead letter, or runs two times (RFC
 0057).
 

@@ -1,17 +1,19 @@
 // The supervisor of a chaos run (RFC 0057, question 8). It starts the stand-in processes, kills
 // them, starts new consumers in their place, records each side effect, and reads the outcome
-// of each event from the database at the end.
+// of each event from the database at the end. A kill with SIGKILL ends the process, and a new
+// process starts. A kill with pg_terminate_backend ends only the connection: the SDK helper of
+// the process connects again as a new consumer (RFC 0057, option G).
 import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type pg from 'pg';
-import { delay, exitLost, exitUnregistered, random, settleMilliseconds } from './protocol.ts';
+import { delay, exitUnregistered, random, settleMilliseconds } from './protocol.ts';
 import type { ConfirmProfile, ConsumerMessage, ConsumerSettings, ProducerItem, ProducerMessage, ProducerSettings } from './protocol.ts';
 
 export type RecoveryMode = 'NO_RECOVERY' | 'ACK_RECOVERY' | 'DLQ_RECOVERY';
 export type KillMethod = 'SIGKILL' | 'terminate';
-// How a consumer died: killed by the test, stopped by a poison item, a lost connection without
-// a kill, an unregistration, a failure, or stopped at the end of the run.
-export type DeathCause = KillMethod | 'poison' | 'lost' | 'unregistered' | 'failed' | 'stopped';
+// How a consumer process died: killed by the test, stopped by a poison item, an unregistration,
+// a failure, or stopped at the end of the run. A pg_terminate_backend does not end the process.
+export type DeathCause = 'SIGKILL' | 'poison' | 'unregistered' | 'failed' | 'stopped';
 // The targeted kills: in a task of an item without a deadline, in a task of an item with a
 // deadline, and before the confirmation of a consumer that confirms late.
 export type Target = 'task' | 'deadline task' | 'before confirmation';
@@ -21,8 +23,10 @@ export interface Consumer
   child: ChildProcess;
   settings: ConsumerSettings;
   replace: boolean;
+  // The consumer ID of the current connection, and the IDs of the connections that the test
+  // ended with pg_terminate_backend.
   consumerId?: string;
-  backendPid?: number;
+  closed: string[];
   registered: boolean;
   alive: boolean;
   killedBy?: KillMethod;
@@ -80,6 +84,8 @@ export class ChaosRun
   readonly failures: string[] = [];
   // The random kills: the group of the victim, the method, and the events in flight.
   readonly kills: { group: string; method: KillMethod; holds: number }[] = [];
+  // The consumer IDs of the connections that pg_terminate_backend ended.
+  readonly terminated: string[] = [];
   items: ProducerItem[] = [];
   private readonly plan: { target: Target; method: KillMethod }[] = [];
   private readonly timers: NodeJS.Timeout[] = [];
@@ -119,7 +125,7 @@ export class ChaosRun
     const child = fork(new URL('./consumer.ts', import.meta.url), [], { env: { ...process.env, CHAOS_SETTINGS: JSON.stringify(settings) }, execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     let ready: (consumer: Consumer) => void = () => undefined;
     const started = new Promise<Consumer>(done => ready = done);
-    const consumer: Consumer = { child, settings, replace: options.replace ?? true, registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())) };
+    const consumer: Consumer = { child, settings, replace: options.replace ?? true, closed: [], registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())) };
     this.consumers.push(consumer);
     child.on('message', (message: ConsumerMessage) =>
     {
@@ -129,8 +135,8 @@ export class ChaosRun
     child.once('exit', (code, signal) =>
     {
       consumer.alive = false;
-      consumer.cause = consumer.killedBy ?? (consumer.stopped ? 'stopped' : signal === 'SIGKILL' ? 'poison' : code === exitLost ? 'lost' : code === exitUnregistered ? 'unregistered' : 'failed');
-      if (consumer.cause === 'lost' || consumer.cause === 'unregistered' || consumer.cause === 'failed') this.failures.push(`consumer ${consumer.consumerId ?? child.pid} ended with code ${code} (${consumer.cause}) and no kill`);
+      consumer.cause = consumer.killedBy === 'SIGKILL' ? 'SIGKILL' : consumer.stopped ? 'stopped' : signal === 'SIGKILL' ? 'poison' : code === exitUnregistered ? 'unregistered' : 'failed';
+      if (consumer.cause === 'unregistered' || consumer.cause === 'failed') this.failures.push(`consumer ${consumer.consumerId ?? child.pid} ended with code ${code} (${consumer.cause}) and no kill`);
       ready(consumer);
       if (this.supervising && consumer.replace) void this.startConsumer(group, profile, options);
     });
@@ -141,11 +147,16 @@ export class ChaosRun
   {
     switch (message.type)
     {
-      case 'identified':
-        consumer.consumerId = message.consumerId;
-        consumer.backendPid = message.backendPid;
-        return;
       case 'registered':
+        // A new connection of the same process: the old one is closed, and its work is no
+        // longer in flight in this consumer.
+        if (consumer.consumerId && consumer.consumerId !== message.consumerId)
+        {
+          consumer.closed.push(consumer.consumerId);
+          consumer.holds.clear();
+          delete consumer.killedBy;
+        }
+        consumer.consumerId = message.consumerId;
         consumer.registered = true;
         return;
       case 'finalized':
@@ -154,7 +165,7 @@ export class ChaosRun
       case 'confirmed':
       {
         const key = pair(message.group, message.eventId);
-        this.confirmations.set(key, [...this.confirmations.get(key) ?? [], { consumerId: consumer.consumerId ?? '', attempt: message.attempt, at: Date.now() }]);
+        this.confirmations.set(key, [...this.confirmations.get(key) ?? [], { consumerId: message.consumerId, attempt: message.attempt, at: Date.now() }]);
         return;
       }
       case 'failed':
@@ -165,8 +176,8 @@ export class ChaosRun
       {
         const records = message.type === 'task' ? this.tasks : this.taken;
         const key = pair(message.group, message.eventId);
-        records.set(key, [...records.get(key) ?? [], { consumerId: consumer.consumerId ?? '', attempt: message.attempt, at: Date.now() }]);
-        consumer.holds.add(key);
+        records.set(key, [...records.get(key) ?? [], { consumerId: message.consumerId, attempt: message.attempt, at: Date.now() }]);
+        if (message.consumerId === consumer.consumerId) consumer.holds.add(key);
         this.fire(consumer, message);
         if (message.type === 'taken' && !this.started.has(key))
         {
@@ -197,7 +208,7 @@ export class ChaosRun
       : message.type === 'task' && Boolean(item.deadline) === (step.target === 'deadline task');
     if (!matches) return;
     this.plan.shift();
-    this.targets.set(step.target, { group: message.group, eventId: message.eventId, consumerId: consumer.consumerId ?? '' });
+    this.targets.set(step.target, { group: message.group, eventId: message.eventId, consumerId: message.consumerId });
     void this.kill(consumer, step.method);
   }
 
@@ -215,16 +226,19 @@ export class ChaosRun
   {
     if (!consumer.alive || consumer.killedBy) return;
     consumer.killedBy = method;
-    if (method === 'SIGKILL' || !consumer.backendPid) consumer.child.kill('SIGKILL');
+    const consumerId = consumer.consumerId;
+    if (method === 'SIGKILL' || !consumerId) consumer.child.kill('SIGKILL');
     else
     {
-      const pid = consumer.backendPid;
+      this.terminated.push(consumerId);
       this.terminating = this.terminating.then(async () =>
       {
         try
         {
-          const { rows } = await this.killer.query<{ terminated: boolean }>('SELECT pg_catalog.pg_terminate_backend ($1) AS terminated', [pid]);
-          if (rows[0]?.terminated !== true) this.failures.push(`pg_terminate_backend did not end backend ${pid} of consumer ${consumer.consumerId}`);
+          // The server process of the consumer ID, from its record (connections). The process of
+          // the stand-in stays, and connects again as a new consumer.
+          const { rows } = await this.killer.query<{ terminated: boolean }>('SELECT\n  pg_catalog.pg_terminate_backend (a.pid) AS terminated\nFROM\n  connections AS c\n  JOIN pg_catalog.pg_stat_activity AS a ON a.pid = c.pg_backend_pid\n    AND a.backend_start = c.pg_backend_start\nWHERE\n  c.connection_id = $1', [consumerId]);
+          if (rows[0]?.terminated !== true) this.failures.push(`pg_terminate_backend did not end the connection of consumer ${consumerId}`);
         }
         catch (error)
         {
@@ -389,7 +403,9 @@ export class ChaosRun
   async outcome(group: string, mode: RecoveryMode, limit: number): Promise<Outcome>
   {
     const rows = await this.rows(group);
-    const dead = new Set(this.deaths().map(consumer => consumer.consumerId));
+    // The consumers that died: the last consumer of each process that died, and each connection
+    // that pg_terminate_backend ended.
+    const dead = new Set([...this.deaths().map(consumer => consumer.consumerId), ...this.consumers.flatMap(consumer => consumer.closed)]);
     const causes = new Map<string, string>();
     const problems: string[] = [];
     for (const row of rows)

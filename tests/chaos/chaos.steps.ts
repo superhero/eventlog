@@ -556,5 +556,5 @@ Then('the test reports the totals of each group', async (world: ChaosWorld) =>
     'events in flight': run.kills.filter(kill => kill.group === group.name).reduce((sum, kill) => sum + kill.holds, 0),
   }));
   report('Random kills in each group', kills);
-  report('Deaths', [{ SIGKILL: deaths.filter(consumer => consumer.cause === 'SIGKILL').length, pg_terminate_backend: deaths.filter(consumer => consumer.cause === 'terminate').length, poison: deaths.filter(consumer => consumer.cause === 'poison').length, consumers: run.consumers.length }]);
+  report('Deaths', [{ SIGKILL: deaths.filter(consumer => consumer.cause === 'SIGKILL').length, pg_terminate_backend: run.terminated.length, poison: deaths.filter(consumer => consumer.cause === 'poison').length, 'consumer processes': run.consumers.length, consumers: run.consumers.length + run.terminated.length }]);
 });
