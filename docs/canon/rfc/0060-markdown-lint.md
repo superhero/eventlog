@@ -28,8 +28,8 @@ when they help.
   `make lint` reports the Markdown findings too.
 - `make depend-audit` reports one moderate finding that the new packages bring: `katex`,
   through `micromark-extension-math`. markdownlint reads only the files of this project, and
-  renders no math. The other findings were there before. The backlog item of the audit
-  findings holds the decision.
+  renders no math. The other findings were there before. RFC 0025, "Audit (2026-12-21,
+  issue #27)", holds the decision.
 
 ## First run (2026-12-10)
 

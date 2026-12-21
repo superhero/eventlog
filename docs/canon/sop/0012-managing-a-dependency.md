@@ -56,3 +56,6 @@ When a review is due, for example before a release or every few months:
 4. When you update `pg`, set the pin of `pg-connection-string` to the version that the new
    `pg` resolves. The loader reads `pg.url` with it, as node-postgres does (RFC 0058).
    Otherwise `make lint` fails.
+5. When no pin brings the fixed version of a transitive package, and the fixed version is
+   in the range that its parent permits, add an exact entry to `overrides` in
+   `package.json`. Record the reason and the condition to remove the entry in RFC 0025.

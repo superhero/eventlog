@@ -1,6 +1,7 @@
 # RFC 0025: Dependencies
 
-2026-11-18 · Developer and Claude Code · Outcome: ADR A08, SOP 0012
+2026-11-18 to 2026-12-21 · Developer and Claude Code · Outcome: ADR A08, SOP 0012; audit of
+2026-12-21: no critical finding
 
 - **Developer:** fewer dependencies is better, but the project must depend on the best
   tool for the job. A balance.
@@ -53,3 +54,39 @@
   `minimatch` and `picomatch` under testcontainers and ESLint. None in a runtime package.
 - npm's fix downgrades testcontainers and the ESLint plugin to older major versions. Not
   applied. The tools only read the project's own files. Wait for upstream releases.
+
+## Audit (2026-12-21, issue #27)
+
+- **Before:** `make depend-audit` reported 18 findings (2 critical, 12 moderate, 4 low), all
+  in build and QA tools. None is in the plv8 bundles, the SDK or the portal bundles.
+- **After:** 8 findings (4 moderate, 4 low), none critical and none high.
+
+| Package                                                        | Severity | Brought in by                                                     | Decision                                                                                                 |
+| -------------------------------------------------------------- | -------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `vite` 8.3.2                                                   | critical | direct                                                            | Update to 8.4.4. 8.3.7 and later have the fix.                                                           |
+| `cross-spawn` 7.0.6                                            | critical | `eslint`; `glob` under `testcontainers`                           | Update to 7.1.2 with `overrides`.                                                                        |
+| `minimatch` 10.2.6 and 9.0.9                                   | moderate | `eslint`, `@eslint/config-array`; `glob` under `testcontainers`   | Update `eslint` to 10.17.0. The lock file resolves `minimatch` 11.0.21.                                  |
+| `glob` 10.5.0, with `archiver`, `archiver-utils`, `zip-stream` | moderate | `testcontainers` 12.2.1 > `archiver` 7.0.1                        | Update `testcontainers` and `@testcontainers/postgresql` to 12.2.3, which use `tar-fs` and `tar-stream`. |
+| `uuid` 11.0.5                                                  | moderate | `quickpickle` > `@cucumber/messages` 27.2.0                       | Wait for upstream.                                                                                       |
+| `katex` 0.16.47                                                | low      | `markdownlint-cli2` > `markdownlint` > `micromark-extension-math` | Wait for upstream.                                                                                       |
+
+- **`overrides`:** `cross-spawn` 7.1.2. `eslint` 10.17.0 permits `^7.0.6`, and
+  `make depend-update` keeps a locked version that is in the range. Thus no pin brings the
+  fix. Remove the entry when the range of `eslint` excludes 7.1.0 and earlier.
+- **`uuid`:** the finding is in v3, v5 and v6 with a buffer. `@cucumber/messages` calls only
+  v4. `quickpickle` 1.12.0 has the same range. The fixed 11.1.1 is outside the exact range of
+  `@cucumber/messages`, so no override.
+- **`katex`:** `markdownlint` loads only the syntax part of `micromark-extension-math`, which
+  does not load `katex`. The fixed 0.18.2 is outside `^0.16`. The fix of npm is a downgrade
+  to `markdownlint-cli2` 0.16.0. Not applied.
+- **Why the findings cannot be used here:** the scripts run only `vite build`, and Vitest
+  runs the Vite server in middleware mode with no port. `cross-spawn` has a finding on
+  Windows only. `minimatch` and `glob` read only the files and the patterns of this project.
+- **Lock file:** `rolldown` changes from 1.2 to 1.5.1, so the web bundle of the portal can
+  change. `testcontainers` 12.2.3 removes 6 packages from the tree.
+- **Checks:** `make depend`, `make portal` and `make check-deep` (1,053 s)
+  passed. Not run:
+  `make bench-latency` and the registration step of `make bench-micro`, which use the changed
+  copy path of `testcontainers`. They use the same call as the sites that ran.
+- **Effect on the benchmarks:** `package-lock.json` is in the structure hash of
+  `qa/capacity.js`. Thus the next benchmark run builds new seeds in a new volume.
