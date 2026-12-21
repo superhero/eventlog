@@ -318,13 +318,15 @@ Feature: Pacing and due work
       And each next try comes after its pause, and less than 0.5 s after it
       And the pacer tries the group 9 times
 
-    @untested
+    @qa:pacer-failing-schedule
     Scenario: A failing schedule is logged once in a run of the pacer
-      Given schedule "qa-pacer-failing" is due, and its run fails each time
-      When the owner runs the pacer
-      Then the server log gets one warning for the schedule
-      And the session of the run gets one message of the level DEBUG for each failed try of the schedule
-      And the pacer tries the schedule again after a pause that doubles, from 0.2 s up to 10 s
+      Given schedule "qa-pacer-failing" is due, and another connection holds its schedule lock
+      When the owner runs the pacer with a lock timeout of 20 ms until try 7 of the schedule
+      Then the server log gets one warning for the schedule, with SQLSTATE 55P03
+      And the session of the run gets one message of the level DEBUG for each failed try, with its number, its time and the earliest time of the next try
+      And the pauses are 0.2 s, doubled after each failure, at most 10 s
+      And no try comes before the end of the pause before it
+      And no "schedule run" is appended
 
   Rule: A replay applies the stored clock decisions
 
