@@ -1,8 +1,8 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14 · Developer and Claude Code ·
-Outcome: steps 1 and 2 done, the NUMERIC option measured (issue #4), the developer decides
-on the build
+2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21 · Developer
+and Claude Code · Outcome: the developer chose the NUMERIC key (issue #28); the build waits for
+its approval; the correction design has open questions
 
 ## Proposal
 
@@ -498,6 +498,9 @@ These need the build, or a design that the developer approves first:
 - The value in JavaScript without `Number`, and the replay.
 - The full system (step 3 of "Benchmark plan"), on the build branch, before the merge.
 
+"Corrections (issue #28)" (2026-12-21) gives the conflicts of a correction and the questions
+for the developer.
+
 ### Method (set 2026-12-14, before the first run)
 
 The steps of "Benchmark plan" get two designs more. The other designs stay in the same run,
@@ -679,13 +682,169 @@ Each size is the table with its indexes, in MB, from step 2.
   clock step back (see "Open design items").
 - The developer decides between now, option B and the NUMERIC key.
 
+## Corrections (issue #28)
+
+[Issue #28](https://github.com/superhero/eventlog/issues/28) of the developer (2026-12-21)
+chooses the `NUMERIC` key (see "Decision"). It also tells how a correction works:
+
+- A correction goes between two events with exact positions, also after a later event is
+  published.
+- A correction uses the usual flow: publication, queue assignment and consumer
+  notification. Its ID gives its place in the history. The publication makes it available
+  to the subscribed consumer groups.
+- A regression test proves that a late correction gets to the consumer group, and shows at
+  the correct position in the history.
+
+### The evidence
+
+- The numbers of the issue agree with "Results of the NUMERIC runs". The read costs of the
+  issue are against `BIGINT`. Against the UUID of now, the roots pages are 14 to 16 % dearer.
+- No run measured the write of a correction. `numeric_frac` appended integers, and its
+  times stay in the order of the positions (see "Method" of "NUMERIC event ID (issue #4)").
+- Against option B, the gain of the `NUMERIC` key is only the corrections.
+
+### The position
+
+The issue gives the example 1.5 between 1 and 2. The rule of "The rule for a position"
+gives 1.1 at that place, and issue #4 excludes midpoints. Thus the example of the issue is
+position 1.1 in this RFC.
+
+### Conflicts
+
+A live projection applies the events in commit order, and a replay applies them in event ID
+order. ADR B02 makes the two orders equal. A correction breaks that rule, because its ID is
+lower than the IDs of events that committed before it. The conflicts below are in three
+classes. The files are those of the code of 2026-12-21.
+
+**Class 1: the code of now changes or drops a correction.**
+
+- **No entry point.** `log_insert` makes the ID (`lineage/0024-log-insert-group-locks.sql`).
+  No caller can give a position (SOP 0002, step 3).
+- **Connection.** The trigger gives a new ID to an event when its connection ID is higher
+  than its event ID (`lineage/0066-on-event-appended.sql`). A correction from a later
+  connection then loses its position.
+- **Idempotent contract.** The append skips an idempotent event that the root has
+  (`sql/5-procedure.sql`, `aggregate_root_event_id` in `sql/3-functions.sql`). The caller
+  then gets the ID of the event that exists.
+- **Place in the queue.** The queue order is the event ID order
+  (`lineage/0150-consumer-queues-next-waiting.sql`,
+  `lineage/0057-consumer-queues-assign-waiting.sql`, and the term "queued event" in the
+  ubiquitous language). A published correction goes before the events after its position
+  that wait, and after those that are assigned.
+- **Pacer.** The step compares a due time with the time of the lowest event ID that waits
+  (`lineage/0057-consumer-queues-assign-waiting.sql`). A correction has a low ID and a late
+  time.
+
+**Class 2: a check or a constraint fails.**
+
+- **Contract.** `qa/replay-order.js` fails when the contract was registered after the
+  position. A replay in ID order fails too: in the insert into the projection
+  (`sql/4-triggers.sql`) and in the validation of the contract (`sql/5-procedure.sql`).
+- **Connection.** The foreign key on `connection_id` is not deferrable
+  (`sql/2-tables-and-indexes.sql`). A replay in ID order inserts the correction before its
+  connection exists. The foreign key of the contract is deferrable.
+- **Time ranges.** The search for the first position of a time needs the times in the order
+  of the positions (see "Open design items"). A late correction breaks that order.
+- **Roots page.** The created and the updated time come from the first and the last event ID
+  of the root (`lineage/0161-aggregate-read-roots.sql`). A correction before the first event
+  gives a created time after the updated time.
+
+**Class 3: only a rule of a document breaks.**
+
+- ADR B02: the replay order is the commit order. The full replay is not built, so no check
+  finds this.
+- ADR B05: the "connection registered" event gets an ID before the event that needed it.
+- ADR B01: clients only append events.
+- Chapter 4 of the handbook: the same events in the same order always give the same
+  projections.
+- The system does not reconcile the state of a consumer. A consumer that keeps an ordered
+  state gets the correction after the events that it already handled.
+
+### What is compatible
+
+- The `event queued` and `event assigned` events of a correction get usual integers. Thus the
+  queue replays the same, and the rule of `qa/replay-order.js` for queued events holds.
+- The matched groups are stored in the event, so a replay does not match them again.
+- The `aggregates` projection is a plain insert. The timeline sorts by event ID
+  (`lineage/0162-aggregate-read-events.sql`), so the correction shows at its position.
+- No ID and no reference of another event changes.
+
+### Risks of the key, also with no correction
+
+- **Text form.** `1.10::NUMERIC::TEXT` is `1.10`, and it is equal to `1.1`. As text, `'10'`
+  sorts before `'9'`. The event ID is text in the roots of the coordination events
+  (`lineage/0035-log-insert-and-queue.sql`, `lineage/0057-consumer-queues-assign-waiting.sql`),
+  in JSON keys and their order, in the text comparisons of `qa/replay-order.js`, and in the
+  key of the guide "Prevent a second side effect". Thus the key needs one canonical form:
+  `scale = min_scale`, and `event_id < 'Infinity'`, which also rejects `NaN`.
+- **JSON number.** `jsonb_build_array` makes a `NUMERIC` a JSON number
+  (`lineage/0044-event-notification-form.sql`). `JSON.parse` then gives a `Number`
+  (`src/sdk/notifications.ts`). The ID must be text in each payload. The SDK types are
+  `string` already.
+- **Schemas.** The system contracts have a UUID pattern for `event_id` (`sql/9-init.sql`).
+- **Bounds.** The UUID bounds `ffffffff-...` and `00000000-...` have no `NUMERIC` equal
+  (`lineage/0057-consumer-queues-assign-waiting.sql`).
+- **Channel.** The notification channel is `consumer_` and the consumer ID
+  (`lineage/0062-consumer-queues-notify.sql`). The consumer ID is an event ID. A sequence
+  value is easy to find, and `LISTEN` needs no privilege. Option B has the same risk.
+- **Rule of a position.** It exists only in JavaScript (`between()` in `qa/backlog.js`). A
+  correction needs it in SQL.
+- **Locks.** The positions are global, and the locks are for each aggregate or group. Only
+  the primary key stops two equal positions. The retry wrapper catches only `40P01` and
+  `55P03` (SOP 0002, step 4).
+
+### Questions about corrections
+
+Each recommendation is the recommendation of Claude Code, not an answer of the developer.
+
+| #   | Question                     | Options                                                                                                                                                              | Recommendation                                                                                       |
+| --- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 0   | Order of the work            | (a) Answer questions 1 to 6, then approve the build. (b) Approve the build of the key now, with integers only.                                                       | (a). The answers cost little, and the gain of the key is only the corrections.                       |
+| 1   | Who gives the position       | (a) The caller names the event before it, and the system calculates the position with the rule. (b) The caller gives the exact position.                             | (a). The example of the issue then gets 1.1.                                                         |
+| 2   | Which events                 | (a) Only aggregates that are not system aggregates, with the contract in force at the position, never an integer, never after the last event. (b) No limit.          | (a). The system projections then keep ADR B02. An idempotent event that the root has gives an error. |
+| 3   | Connection (ADR B05)         | (a) Keep the reference: the foreign key becomes deferrable, and the trigger keeps the position. (b) No connection on the row, and a system event records the writer. | (a). The foreign key of the contract is the precedent.                                               |
+| 4   | Place in the queue           | (a) Event ID order, as the term says now. (b) Publication order, with a second order column.                                                                         | (a). Issue #4 excludes a second order column.                                                        |
+| 5   | Time ranges                  | (a) By position: the search uses integers only, with no index on `recorded_at`. (b) By recorded time, with a B-tree index that is not measured.                      | (a). The BRIN index was removed (see "Step 2: times").                                               |
+| 6   | Two corrections at one place | (a) One advisory lock for all corrections. (b) A retry after a key conflict.                                                                                         | (a). Corrections are rare, and step 4 of SOP 0002 stays the same.                                    |
+
+These rules need no new decision:
+
+- A correction is a separate entry point with its own permission role (ADR C04). Issue #4
+  asks for authorized correction entry points, and no correction through an ordinary append.
+- The notification form does not change (issue #28). A fractional ID shows a correction.
+
+### The regression test
+
+Events 1, 2 and 3 of one root are published. Then a correction is published after event 1.
+
+- pgTAP proves the `event queued` row, the position 1.1 from the rule, the timeline order
+  1, 1.1, 2, 3, and that no other ID changed.
+- A probe or an SDK scenario proves that a consumer on a different connection gets the
+  notification (SOP 0021, step 1).
+- The rules of `qa/replay-order.js` hold on a log with the correction.
+- An ordinary append cannot give a position.
+
+### Documents that change with the build
+
+ADR B02, ADR B05, SOP 0002, RFC 0055, the ubiquitous language and chapters 3 and 4 of the
+handbook change with the build, not now (SOP 0014, rule 6).
+
 ## Decision
 
-Open. Steps 1 and 2 are done. The developer has not decided yet. The text below is a
-proposal, not a decision.
+Decision of the developer (2026-12-21, [issue #28](https://github.com/superhero/eventlog/issues/28)):
+the `NUMERIC` key. The issue says: "I recommend PostgreSQL `NUMERIC` for `event_id`. It
+supports both ordinary sequence values and exact positions between consecutive IDs in a
+single ordering scheme."
 
-The NUMERIC option (issue #4) is measured too (see "NUMERIC against uuid and bigint").
-The developer decides between now, option B and the NUMERIC key.
+- Option B is not built. The proposal of 2026-12-12 below stays as the record.
+- Points 2 and 3 of that proposal apply to the `NUMERIC` key: no index on `recorded_at`,
+  and the roots page reads the created time from the log row of the first event.
+- Point 5 applies too: step 3 runs as a gate on the build branch, before the merge, with
+  `statistics_read_assignment` at 1 million events. It compares the `NUMERIC` key against
+  now. As in "Limits" of "NUMERIC event ID (issue #4)", it has no upper limit for the
+  `NUMERIC` key. The developer reviews the results before the merge.
+- The build needs an approval of the developer. Issue #28 names the choice of the key, not
+  the build. Thus questions 0 to 6 of "Corrections (issue #28)" come first.
 
 ### Proposal (2026-12-12, not agreed)
 
