@@ -1,8 +1,8 @@
 # RFC 0058: Central configuration
 
-2026-12-09 to 2026-12-16 · Developer and Claude Code · Outcome: first version built
-(2026-12-09); benchmarks measured (2026-12-11); the hot-path settings are next; the local
-database reset (2026-12-16)
+2026-12-09 to 2026-12-21 · Developer and Claude Code · Outcome: first version built
+(2026-12-09); benchmarks measured (2026-12-11); the local database reset (2026-12-16); build
+settings and runtime settings decided (2026-12-21, issue #22), the design is open
 
 ## Proposal
 
@@ -282,6 +282,10 @@ steps above.
 The hot-path values (body limit, batch limit, write retry) waited for the `setting-read`
 benchmark. It chose a table lookup ("Benchmark results (2026-12-11)").
 
+> [!NOTE]
+> 2026-12-21: the hot-path values are build settings now, with no lookup in a call. See
+> "Build settings and runtime settings (2026-12-21)".
+
 ### More candidates from a new scan (2026-12-09)
 
 The scan of `sql/` and `lineage/` found no other values than the inventory. One candidate
@@ -315,6 +319,11 @@ row limit stays `10000`, as a constant.
 This recommendation departs from "First build" ("The other candidates follow with the steps
 above"). It agrees with answer 1 and "Framework for a new setting": the inventory is a
 baseline, not a full list. If the developer accepts it, "First build" changes.
+
+> [!NOTE]
+> 2026-12-21: the developer did not accept "all stay constants". Each policy value becomes a
+> build setting or a runtime setting (issue #22). See "Build settings and runtime settings
+> (2026-12-21)".
 
 ## Layer (b)
 
@@ -418,7 +427,9 @@ The times in µs are wall times at 0.5 CPU on sds-01, with the quota pauses.
   below the control spread (14 % for one append, 7 % for the batch). The read alone costs
   about 16.6 µs (`setting-retry`), so the expected cost is about 2 % of one append on this
   host, and this run cannot measure it. The lookup does not pass the former limit of 1.02 on
-  the append (1.062); the developer replaced that limit before the run.
+  the append (1.062); the developer replaced that limit before the run. Note of 2026-12-21:
+  the developer made the hot-path values build settings (issue #22), so no call reads them.
+  The 16.6 µs stays the measured cost of one read of a runtime setting.
 - **`setting-cache`:** the check by time and no check do not see a change in the next call,
   so they are removed. The lookup above makes a cache unnecessary. A note only, because the
   times come from different runs: the version check (16.2 µs) and the lookup (16.6 µs in
@@ -458,7 +469,9 @@ The times in µs are wall times at 0.5 CPU on sds-01, with the quota pauses.
 1. Which candidates become settings? All, or only the job intervals, the pacer values and
    the recovery defaults? **Answer (developer, 2026-12-09):** the inventory is the baseline.
    The important part is a framework to add settings later (see "Framework for a new
-   setting").
+   setting"). **Answer (developer, 2026-12-21, issue #22):** each policy value is central,
+   also when it changes rarely. It is a build setting by default, or a runtime setting (see
+   "Build settings and runtime settings (2026-12-21)").
 2. A changed recovery default: does it apply to existing subscriptions? Now the projection
    stores the default in the row (`lineage/0013:12`). To follow the setting, the row must
    store NULL for "default". **Answer (developer, 2026-12-09):** no. A default applies when a
@@ -591,7 +604,8 @@ not checked yet.
 | L3  | SOP 0017 was not followed for the kinds                                                                  | The glossary has the term "Setting kind" with each value. A lint test refuses `x-kind: call`. The pgTAP description uses the upper-case kinds.                                                                                                                                      |
 
 Open: the hot-path values (body limit, batch limit, write retry). The benchmark steps ran on
-2026-12-11 and chose a table lookup in each call ("Benchmark results (2026-12-11)").
+2026-12-11 and chose a table lookup in each call ("Benchmark results (2026-12-11)"). Note of
+2026-12-21: they are build settings now, with no lookup (issue #22).
 
 Notes on the benchmark steps, written before a run:
 
@@ -764,7 +778,281 @@ time only. The approval was used one time, for this Compose project only.
   already". Port 5433 listens, and the listener on 5432 did not change.
 - **Cost:** about 2 minutes of process time, and about 300k tokens with the plan.
 
+## Build settings and runtime settings (2026-12-21)
+
+The developer decided this in [issue #22](https://github.com/superhero/eventlog/issues/22).
+The design stays open. Each "Recommendation (Claude Code)" below is a proposal for the
+developer, not a decision.
+
+### Decision of the developer
+
+1. Each policy value is central, also when it changes rarely. This replaces the
+   recommendation "keep all of these values as constants" of "Options for the remaining
+   values (2026-12-16)".
+2. The config has two top-level objects, `build` and `runtime`. They tell when a value is
+   resolved.
+3. **`build` is the default.** The typed value becomes part of the registered definitions.
+   A dependent value is derived one time. External limits and invariants limit the valid
+   values.
+4. **`runtime`** applies only when the flexibility is worth its cost, or when its cost is
+   negligible. Each runtime setting has an owner and an effective time, for example the
+   process start, the database setup, a change of a job schedule or the next run.
+5. The table below is the baseline.
+6. The scenarios of "Evidence" are the intended result of the build.
+
+| Area                       | Build                                                                                           | Runtime                                                                                                                          |
+| -------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Limits and writes          | Largest event body, batch size, highest row limit of a read, write retry attempts and pause     | none                                                                                                                             |
+| Recovery                   | Default mode and limit                                                                          | none                                                                                                                             |
+| Pacer                      | Back-off of failures, round sleep, schedules in each round, run length (see "Pacer run length") | Job schedule                                                                                                                     |
+| Connection watcher         | End of the run in the minute                                                                    | Interval between scans                                                                                                           |
+| Indexing and housekeeping  | Wait poll of the index builder, run-log retention                                               | Index builder schedule                                                                                                           |
+| Infrastructure and clients | none                                                                                            | TCP keepalives and user timeout, connection and setup settings, portal settings, server parameters with their present procedures |
+
+The baseline changes these parts of the built system:
+
+- `recovery.default_mode` and `recovery.default_limit` are runtime keys of the kind `CALL`
+  now (`config.schema.json:14-25`). The append reads them (`lineage/0008:133`,
+  `lineage/0153:54`), and so does the recovery of a group with no match
+  (`lineage/0177:35`, `lineage/0177:40`). They become build settings.
+- `pacer.run_length_seconds` is a runtime key of the kind `RUN` now
+  (`config.schema.json:45-51`, `lineage/0142:19`). It becomes a build setting, until the
+  developer decides "Pacer run length".
+- The pacer job schedule is a constant now (`lineage/0143:7`). It becomes a runtime setting.
+- The hot path gets no table lookup. The value of 16.6 µs stays the measured cost of one read
+  of a runtime setting ("Benchmark results (2026-12-11)").
+
+### Terms
+
+- **Build setting:** a setting whose value is part of a registered definition.
+- **Runtime setting:** a setting whose value an owner resolves after the registration, at an
+  effective time.
+- "Build" is not `make all` or the image build. `build.js:118-132` writes the keys of the
+  kinds `DATABASE` and `SERVER` during `make all`, but the baseline puts them in `runtime`.
+- This RFC writes "runtime setting" and "at run time". RFC 0064 uses "runtime" for the
+  duration of a command.
+
+### Map of each value
+
+| Value                         | Now                                                                                                              | Class                                                              |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Event body limit              | `lineage/0003:12`, already one function                                                                          | build                                                              |
+| Batch size                    | `lineage/0154:29-30`, `lineage/0155:34-35`, `lineage/0156:33-34`                                                 | build                                                              |
+| Write retry                   | `attempt >= 3` and `pg_sleep(0.01 * attempt)` in 14 files, for example `lineage/0008:154` and `lineage/0008:160` | build                                                              |
+| Highest row limit             | `row_limit > 10000` in 8 routines, for example `lineage/0043:33`                                                 | build                                                              |
+| Recovery defaults             | the setting reads above, and the column defaults at `lineage/0009:19-20`                                         | build                                                              |
+| Pacer back-off                | `lineage/0190:12`                                                                                                | build                                                              |
+| Pacer round sleep             | `lineage/0142:107`                                                                                               | build. It also waits for the item `pacer-drain-with-few-consumers` |
+| Pacer schedules in each round | `lineage/0142:61`                                                                                                | build                                                              |
+| Pacer run length              | `lineage/0142:19`                                                                                                | build, until "Pacer run length" is decided                         |
+| Pacer job schedule            | `lineage/0143:7`                                                                                                 | runtime (new)                                                      |
+| Watcher end of run            | `lineage/0180:48`                                                                                                | build                                                              |
+| Watcher interval              | `lineage/0180:56`                                                                                                | runtime, as now                                                    |
+| Index builder wait poll       | `lineage/0102:168`, `lineage/0102:242`                                                                           | build                                                              |
+| Run-log retention             | `lineage/0142:47`, `lineage/0180:77`, `lineage/0102:80`                                                          | build                                                              |
+| Index builder schedule        | `lineage/0103:9`, key `index_builder.interval_seconds`                                                           | runtime, as now                                                    |
+| `pg.*` and `portal.*`         | `config.schema.json`                                                                                             | runtime, as now                                                    |
+
+The section "Candidates for layer (a)" gives 13 files for the write retry. The count on
+2026-12-21 is 14.
+
+The baseline does not place these values. They stay open:
+
+- the watcher job schedule (`lineage/0181:10`);
+- the interval of the temporary build job (`lineage/0102:160`). The issue says only that its
+  purpose is different from the index builder schedule;
+- the kind `CALL`, which has no key in the baseline;
+- how a build key shows its class: only the object, or also `x-kind`.
+
+### Pacer run length
+
+The issue asks for a review: keep the pacer run length at run time, with its schedule. The
+test for each option: which schedule values are useful while the run length is fixed?
+
+| Option                                       | Result                                                                                                                                                       | Cost                                                                                                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. Build (the baseline)                      | The run length is 59 s at most, so each gap of 60 s or more is valid. But only "each minute" keeps the pacer active. A longer gap adds a time with no pacer. | A change of the time between two runs (5 s by default) needs a new build and a `routine replaced` event. One more key moves from runtime to build. |
+| B. Runtime, with the schedule (the proposal) | The operator changes both in one `make config` transaction (`src/config/cli.js:72-89`). The key, its variable, its event and its contract stay.              | One read in each run. `watcher-setting` measured 28.6 µs for such a read.                                                                          |
+| C. Runtime schedule only, run length derived | The run length is the gap less a build margin. No pair that is not valid can exist.                                                                          | The key `pacer.run_length_seconds` goes away. The operator cannot set the run length alone.                                                        |
+
+**Recommendation (Claude Code): B, in its simple form B1.**
+
+- **B1:** the run length keeps its range 1 to 59 and its contract. The schedule is an
+  integer of minutes. Then each pair is valid, and no check between two keys is necessary.
+  This agrees with the rule of the issue: the run length must fit in the shortest gap of the
+  schedule.
+- **B2 (later, if necessary):** a run length above 59 s. It needs a new major contract
+  version (ADR D02, D05), and a check of the pair at the append. A projection cannot do that
+  check (SOP 0016), and `system_settings_change` appends one event (`lineage/0186:12`).
+- The cost is negligible by the rule of the developer. The runtime schedule is useful only
+  with a runtime run length. One less key moves to `build`, so there is one less case to
+  reconcile.
+
+### Job timing
+
+- The pacer checks its end only at the start of a round (`lineage/0142:49`). A round runs up
+  to 100 schedules and each due group. Thus a run can end after its end time.
+- pg_cron queues a due run and starts it when the earlier run ends (README of pg_cron 1.6.7).
+  The README does not give the depth of that queue, and does not describe
+  `cron.alter_job`. Both are not verified.
+- The projection writes the schedule as `'%s seconds'` (`lineage/0184:20`), and the lint
+  permits 1 to 59 (`qa/settings.js:31`). This form cannot give the cadence of `* * * * *`.
+- The watcher ends at second 59 of the minute (`lineage/0180:48`). After a late start, it does
+  one shorter run, or one round (`lineage/0180:116`). An interval longer than the time that is
+  left does no harm (`lineage/0180:123`). Thus no check between the watcher keys is
+  necessary.
+
+Options for the form of the pacer schedule:
+
+- **(a) Integer minutes.** The projection writes a cron expression. The contract fixes the
+  job and the unit with `const`.
+- **(b) An enum of fixed expressions.**
+- **(c) Free cron text.** Rejected, because a job input must be typed (RFC 0057, review R2).
+
+**Recommendation (Claude Code): (a),** with only the values that divide 60, so that each gap
+is equal. For example, `*/7` gives a gap of 4 minutes at the hour.
+
+### Identity and migration
+
+- The key is `section.name`, from two levels (`src/config/settings.js:33-42`).
+- A third level breaks five places: the variable name (`src/config/settings.js:44-47`
+  replaces only the first dot), the event name (`src/config/settings.js:51-55`), the lint
+  (`qa/settings.js:14`), the INI header (`src/config/settings.js:119`) and `build.js:93`.
+- The key is a `const` in each contract (`src/config/settings.js:334-346`). It is also the
+  root of the events (`lineage/0186:12`, `build.js:105-110`). If the key holds `build` or
+  `runtime`, a move of the pacer run length renames its variable, its event and the root.
+- A file key that is not in the schema fails (`checkFileKeys`,
+  `src/config/settings.js:185-198`). A variable of a key that is not in the schema is ignored
+  with no message, because the loader reads only the keys of the schema.
+- The build appends a first event for each setting contract (`build.js:105-110`). A database
+  that has the events cannot remove the contract (ADR D02). There, a write to a moved key
+  stays valid, and nothing reads it. A new database gets no contract for a build key, so the
+  write fails.
+- The wizard writes two levels (`src/config/cli.js:224`), and does not read an old file
+  (`src/config/cli.js:168`).
+
+**Recommendations (Claude Code):**
+
+1. **Identifier:** keep `section.name`, unique across both objects, with a lint check. The
+   object is only a group in the file.
+2. **Old layout in JSON, YAML and INI:** refuse it, with a message that names the new place.
+   Do not read both layouts. A key in two places is an error, as two config files of one
+   environment are (`src/config/settings.js:137-143`). The INI form is `[build.pacer]`.
+3. **Old variable:** `make config` reports a build key whose value is different from the
+   build as "pending until a new build". It does not ignore it.
+4. **A key that moves to `build`:** the upgrade compares the stored value with the build
+   value. A difference stops the upgrade before each change, and the message gives both
+   values. The entry point refuses a key that is not a runtime key.
+
+### Registration and replay
+
+- `build.js:63-81` makes the lineage events before it loads the settings at `build.js:86`.
+  The definition is the file text (`build.js:75`).
+- `make format` and `make lint` read `lineage/` as SQL (`qa/format.js:15`). Thus a
+  placeholder must be valid SQL.
+- `build/config.build.json` records the build values with no secret already
+  (`build.js:86-96`). It is not in the database. The lint keeps the secrets in the kind
+  `PROCESS` (`qa/settings.js:23`). A credential must stay out of the definitions and the
+  build record.
+- The structure has no kind `table altered` (RFC 0030, fact 2). Thus a build value can be only
+  in a routine, and the column defaults of `lineage/0009:19-20` must go.
+- No step appends only the changed events (RFC 0030, fact 3). SOP 0011 tells apart a new setup
+  and a change after a deployment.
+- A `routine replaced` event with no change of the definition fails
+  (`sql/4-triggers.sql:494-499`). This is the base of "no redundant changes".
+- The replay inserts the stored event bodies (`qa/replay-structure.js:123-137`,
+  `qa/replay-structure.js:180-181`). It compares the routines by md5
+  (`qa/replay-structure.js:88`) and the jobs (`qa/replay-structure.js:111-118`). Both sides
+  use the same build now.
+
+Requirements: the inputs are valid before the render, only typed values enter a definition,
+no secret enters a definition, and a record keeps each build value that is not a secret.
+
+- **R1:** render a literal into each routine, with a placeholder call that is valid SQL. The
+  lint can scan it, as it scans `system_setting_value` (`qa/settings.js:48`).
+- **R2:** one generated function for each value, as `event_body_limit` is now
+  (`lineage/0003`).
+
+**Recommendation (Claude Code): R1.** The issue describes it, and it adds no call to a write
+path.
+
+### Evidence
+
+| Scenario                                                     | Exists now                                                                                                                                         | Missing                                                                                 | Possible under ADR A03                                               |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| 1. Build two times, then change only a batch limit           | `qa-build` uses the defaults only (`Makefile:28-32`). `loadSettings` takes `root` and `environment` (`src/config/settings.js:266`)                 | The render step, and a fixture outside the root                                         | Yes                                                                  |
+| 2. Upgrade, apply again, replay with other local settings    | The replay check. The append stores the recovery defaults in the body (`lineage/0008:129-134`). The fallback is at `lineage/0177:3-10`             | An upgrade step. A replay with a kernel from other settings                             | The replay: yes. The upgrade waits for RFC 0030, or needs a decision |
+| 3. A highest row limit below the request of the portal       | `src/portal/server/api.ts:202` asks for 10000, with no probe row as at `src/portal/server/api.ts:183` and `:209`. The handbook range is 1 to 10000 | A read in pages, or a build check that fails                                            | Yes                                                                  |
+| 4. A runtime change, then a pair of values that is not valid | One transaction in the CLI (`src/config/cli.js:72-89`). The output gives the changed keys and a parameter report                                   | "Applied" and "pending" in the output. The same result through `system_settings_change` | Yes                                                                  |
+| 5. Change the pacer back-off                                 | Fixed pauses in `qa/pacer-back-off.js:66` and `tests/pgtap/pacer.sql:103-104`                                                                      | Expected pauses that come from the fixture, not from the function                       | Yes. The default timing scenario of issue #23 stays the same         |
+
+### Self-hosted PostgreSQL and RDS
+
+| Class                | Owner                                                     | Effective time                   | Self-hosted                                                                                          | RDS                                                                                                                 |
+| -------------------- | --------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Build                | The build. After a deployment, a login with `deriver_log` | The registration                 | `build/init/9-lineage.sql`, at the first start of the container (`compose.yaml:15-21`, `Dockerfile`) | The same file, by the setup administrator. No document gives a procedure for the init SQL on RDS                    |
+| `RUN` and `SCHEDULE` | A login with `writer_setting`, through `make config`      | The next run, or the commit      | The same                                                                                             | The same                                                                                                            |
+| `DATABASE`           | The setup administrator                                   | The setup, then each new session | `build/init/1-settings.sql` (`build.js:118-119`)                                                     | The same file. Not checked on a live instance (item `rds-probes`)                                                   |
+| `SERVER`             | The image, or the parameter group                         | A start of the server            | `build/postgresql.conf` goes into the sample file (`Dockerfile`), so only a new cluster gets it      | The parameter group, and a restart (handbook, chapter 1). `make config` only reports (`src/config/settings.js:401`) |
+| `PROCESS`            | The operator of the program                               | The start of the process         | The same                                                                                             | The same                                                                                                            |
+
+### Resource estimates
+
+The two backlog items hold the estimates, in the form of RFC 0064. No benchmark run is
+planned, so they have no resource table. "Capacity baseline" names the one condition that
+adds a run.
+
+### Capacity baseline
+
+The item of the hot-path settings waited for a capacity reference of main on the reserved
+CPUs. The test: at the defaults, do the rendered definitions add work to a write path?
+
+- **With R1: no.** A successful append runs the same statements. The text of the batch error
+  can change. The branch for a subscription (`lineage/0008:133`, `lineage/0153:54`) loses two
+  reads.
+
+**Recommendation (Claude Code): the capacity baseline does not block the item any more.**
+
+1. The baseline was there to limit the cost of the lookup. The decision removes the lookup.
+2. The item says that a quick run with a margin of 25 % cannot show a cost of 2 %.
+3. A comparison of the rendered definitions at the defaults with main is stronger evidence.
+   Scenario 1 gives it.
+4. If a definition of a write path gets new work, for example with R2, ADR A09 asks for the
+   isolated step first. Only then the reference run applies again.
+
+If the developer keeps the baseline, the item gets `Blocked by:
+capacity-and-latency-on-reserved-cpus`, and that item gets the same `Blocks`.
+
+### Documents that change with the build
+
+These documents describe the built system. They change with the build, not now (SOP 0014,
+rule 6):
+
+- SOP 0016, steps 1, 4 and 6, and SOP 0011, step 2;
+- the terms "Setting" and "Setting kind" of the ubiquitous language;
+- ADR A12, the text on `SCHEDULE`;
+- the handbook.
+
+After a deployment, a change of a build setting needs `deriver_log`, not `writer_setting`
+(ADR C04, ADR B04). This is the owner of a build setting.
+
+### Open for the developer
+
+- the pacer run length ("Pacer run length"), recommendation B1;
+- the form of the pacer schedule ("Job timing"), recommendation (a);
+- the values that the baseline does not place ("Map of each value");
+- the identifiers, the old config files and a key that moves to `build` ("Identity and
+  migration");
+- the render step ("Registration and replay"), recommendation R1;
+- the upgrade step: now, or with RFC 0030 (ADR A03 defers it);
+- the capacity baseline ("Capacity baseline"), recommendation: no block.
+
 ## Decision
 
 The developer answered all questions (2026-12-09). The first version is built. It is
 checked when `make check` runs. The benchmarks ran on 2026-12-11.
+
+On 2026-12-21 the developer decided that each policy value is central, as a build setting by
+default or as a runtime setting, with the baseline of "Build settings and runtime settings
+(2026-12-21)" (issue #22). The hot-path values become build settings, with no lookup in a
+call. The design of the build stays open: "Open for the developer" lists the decisions.

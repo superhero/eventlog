@@ -1,21 +1,28 @@
-As an operator, I want to change the body limit, the batch limit and the write retry (attempts
-and pause) as settings, so that I do not need a new structure for each change.
+As an operator, I want the body limit, the batch limit, the highest row limit and the write
+retry as build settings, so that one config file holds them and no call reads a setting.
 
-Now these values are constants in the lineage. The benchmarks of RFC 0058 chose a table lookup
-in each call: about 16.6 µs for one read, about 2 % of one append on sds-01.
+Now these values are constants in the lineage. The schema has two levels and no `build`
+object. The developer decided on 2026-12-21 that they are build settings (issue #22).
 
-- **Source:** [RFC 0058](../../canon/rfc/0058-central-configuration.md), "Benchmark results
-  (2026-12-11)"
-- **Blocked by:** the first full capacity run of main on sds-01 with the reserved CPUs
-  (RFC 0061). The newest full run is from another host and cannot be the reference.
-- **Next step:** Add the four settings to the schema, and read each with
-  `system_setting_value`.
-- **Done when:** the four values are settings, `make check` passes, and a quick capacity run
-  against the full run of main shows no error and no large regression (SOP 0006). A quick run
-  with a margin of 25 % cannot show a cost of 2 %; the isolated step is the evidence for that.
-- **Estimate:** 10 hours.
-  - 6 hours: the settings, and the lookups in the 14 lineage files that hold the retry, with
-    the tests.
-  - 4 hours: the quick capacity run and `make bench-compare`.
+- **Source:** [RFC 0058](../../canon/rfc/0058-central-configuration.md), "Build settings and
+  runtime settings (2026-12-21)"
+- **Blocks:**
+  - `remaining-settings`
+- **Next step:** The developer decides the open points of RFC 0058, "Open for the
+  developer": the identifiers, the old config files, the render step and the capacity
+  baseline.
+- **Done when:**
+  - The schema, the defaults and the loader have the objects `build` and `runtime`.
+  - The four values are build settings.
+  - Scenario 1 of RFC 0058, "Evidence", passes with a fixture that reads no file and no
+    variable of the developer.
+  - RFC 0058 lists each difference between the rendered definitions at the defaults and
+    main, and no difference adds work to a write path.
+  - `make check` passes.
+- **Estimate:**
+  - Process time: about 40 minutes.
+    - `make check`: about 10 minutes (RFC 0064), 4 runs.
+  - AI work: 500k to 1,000k tokens.
 
-Read a limit one time for each call or batch, not for each item.
+If the developer keeps the capacity baseline, add `Blocked by:
+capacity-and-latency-on-reserved-cpus`, and the same `Blocks` in that item.
