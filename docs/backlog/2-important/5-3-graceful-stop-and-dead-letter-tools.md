@@ -10,11 +10,13 @@ limit on confirmed work for a hung consumer, stays open (ADR E04).
   `tests/chaos/consumers.feature` (SOP 0013).
 - **Done when:** the scenarios pass in `make chaos`, and RFC 0057 records for B, F and H a
   need or no need, from their results.
-- **Estimate:** 1 day.
-  - 2 hours: write the scenarios.
-  - 4 hours: build their steps in `tests/chaos/`.
-  - 1 hour: run `make chaos`, and decide with the developer.
-  - 1 hour: record the decision in RFC 0057.
+- **Started:** 2026-12-21
+- **Estimate:**
+  - Process time: about 80 minutes.
+    - `make chaos`: 77 to 121 s now (RFC 0057), about 3 to 5 minutes with the new
+      scenarios; about 9 runs while the steps are built, 4 mutation runs and 3 runs in a row.
+    - `make lint`: about 165 s (RFC 0064), 5 runs.
+  - AI work: 550k to 900k tokens, with the plan and the reviews. Option G used 760k.
 
 F adds an entry point that gives back confirmed work that did not start. The SDK helper
 `startConsumer` has a `stop()` with no time limit: a handler that does not end blocks it. A

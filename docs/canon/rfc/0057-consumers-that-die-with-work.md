@@ -1078,6 +1078,34 @@ Scenarios, and a default run (seed 57, 2026-12-09):
   `pg_terminate_backend` ends only the connection, and the stand-in connects again with the
   SDK helper (option G).
 
+### Graceful stop, hung consumer, long side effect and restart (2026-12-21)
+
+Backlog `graceful-stop-and-dead-letter-tools` (issue #27). The chaos test gets scenarios for a
+graceful stop, a hung consumer, a long side effect, the dead letters of an incident and a crash
+of the server. Their results tell if options B, F and H have a need. The rules below were set
+before the first run.
+
+- **Gates, not durations.** The task of a gated item waits for a message of the test, or for
+  the stop signal of its connection. The gate applies to attempt 1 only. A side effect that
+  "does not end" is a gate that the test never opens. No new step asserts a time. Each time
+  limit only stops a test that hangs (SOP 0021, step 4).
+- **A stop:** the test sends a message, the stand-in calls `stop()` of `startConsumer`, and
+  ends with code 0. A stop is not a death. A stand-in whose confirmation is refused with
+  SQLSTATE 55000 starts no task, and tells the test (SOP 0010, step 9).
+- **"The stop has not ended":** the stand-in answers a message of the test after the given
+  state, and sent no end of the stop before that answer. The IPC channel keeps the order of
+  the messages (SOP 0021, step 5).
+
+| Scenario                            | What it shows                                                                                                           | Need, set before the run                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1: a graceful stop, three modes    | The confirmed task finishes, the unconfirmed and the waiting work go back with no recovery, and no task repeats.        | F: pass in the three modes shows no need for a stop whose handlers end. A dead letter, a recovery, a second task or an accepted confirmation does not agree with "the graceful stop works today": a stop condition (SOP 0020), or a fix of a confirmed low-risk defect.                                                                                    |
+| S2: a stop with a hung handler      | `stop()` stays pending. A kill then gives the task the outcome of a kill in a task.                                     | F, time limit: a stop that is pending shows that the helper cannot end a stop alone. An outcome equal to a kill in a task shows that the database needs no tool.                                                                                                                                                                                           |
+| S3: a hung consumer                 | The system gives the hung work no outcome. The ongoing list shows it, and the end of its connection applies the mode.   | B: a need when the hung work has no outcome and the list does not show it, or the end of the connection does not apply the mode. No need when the list shows it and the end applies the mode: then only the automatic finding is missing, which is a decision (question 6). An outcome without an action does not agree with "Not done": a stop condition. |
+| S4: a long side effect              | A task in flight during a closure pass that recovers other work, then it ends.                                          | B: S3 and S4 are the same to the database until the end. A fact for question 6, not a need.                                                                                                                                                                                                                                                                |
+| S5: confirmed work not started      | A consumer that confirms ahead and stops: its confirmed work that did not start stays with it.                          | F, the entry point: a need only for a consumer that confirms ahead.                                                                                                                                                                                                                                                                                        |
+| S6: the dead letters of an incident | The list finds each dead letter and tells confirmed from unconfirmed, one call handles each, the statistics count them. | H: pass shows no need. No scenario can show a need for a handled reason. A bulk handle is tested only at the sizes of the runs.                                                                                                                                                                                                                            |
+| S7: a crash of the server           | Each consumer process connects again, and its work gets the outcome of its mode.                                        | Pass: option G also survives a restart, and no need for B or F. A consumer that does not come back is a defect of G.                                                                                                                                                                                                                                       |
+
 ## Open questions for the developer
 
 1. The limit of 3 for `ACK_RECOVERY` now makes unconfirmed work a dead letter after 3
