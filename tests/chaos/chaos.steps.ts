@@ -574,6 +574,8 @@ When('the test kills consumer {string} while the connection watcher runs, and no
     assert.ok(Date.now() < runningBy, 'no run of the connection watcher started within 70 seconds');
     await delay(200);
   }
+  // A process that ended during the wait would make the kill a silent no-op.
+  assert.ok(victim.alive, `the process of consumer ${consumer} runs when the watcher runs`);
   world.killedAt = Date.now();
   await (await world.run()).kill(victim, 'SIGKILL');
 });
