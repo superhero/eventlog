@@ -16,10 +16,15 @@ export async function validateJobsAfterSetup(client, limit = 60_000)
     await delay(250);
     first = await firstRun();
   }
-  if (!first) throw new Error(`qa/jobs-after-setup.js: pg_cron started no run of "index builder" within ${limit / 1000} s of the setup, with no configuration reload`);
-  // The configuration was loaded only at the start of the server. A later reload would make the
-  // proof void.
+  if (!first)
+  {
+    const runs = (await client.query("SELECT\n  d.status,\n  d.return_message\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'index builder';")).rows;
+    const job = (await client.query("SELECT\n  j.jobid,\n  j.schedule,\n  j.active\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'index builder';")).rows[0];
+    throw new Error(`qa/jobs-after-setup.js: pg_cron started no run of "index builder" within ${limit / 1000} s of the setup, with no configuration reload (RFC 0041). Job: ${JSON.stringify(job ?? null)}. Run rows: ${JSON.stringify(runs)}`);
+  }
+  // The configuration was loaded only at the start of the server, before its start time. A later
+  // reload would make the proof void.
   const { loaded, started } = (await client.query("SELECT\n  pg_catalog.pg_conf_load_time() AS loaded,\n  pg_catalog.pg_postmaster_start_time() AS started;")).rows[0];
-  if (loaded.getTime() - started.getTime() > 10_000) throw new Error(`qa/jobs-after-setup.js: the configuration was loaded again at ${loaded.toISOString()}, after the start at ${started.toISOString()}, so the run does not prove that no reload is necessary`);
+  if (loaded.getTime() > started.getTime()) throw new Error(`qa/jobs-after-setup.js: the configuration was loaded again at ${loaded.toISOString()}, after the start at ${started.toISOString()}, so the run does not prove that no reload is necessary`);
   console.log(`Jobs after the setup passed: the first run of "index builder" started at ${first.toISOString()}, with no configuration reload`);
 }

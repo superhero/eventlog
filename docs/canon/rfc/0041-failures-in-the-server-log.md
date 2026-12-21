@@ -141,6 +141,9 @@ The source shows one way to lose a change of the jobs. No run showed it.
   not in 1.6.7.
 - A reload sets the cache of the launcher to not valid directly (`pg_cron.c`), so it always
   repairs the state. This agrees with the symptom of 2026-11-28.
+- The cause of the symptom of 2026-11-28 is not found. The experiment cannot test the setup
+  of that date. The lineage commit of today has 2,778 messages, so a reset from it alone is
+  not possible today.
 
 ### Experiment
 
@@ -161,8 +164,11 @@ The "idle" runs had the load of other sessions.
 | Load, no DEBUG4 | 18.7              | 2,778                    | not logged | 9.993 s                    |
 
 - The whole setup has 97 commits with 7,209 messages. The largest commit is the lineage,
-  with 2,778 messages in each run where `pg_waldump` read the whole record. This is below the
-  4,096 of the queue, so one commit alone cannot reset the launcher.
+  with 2,778 messages. This is below the 4,096 of the queue, so one commit alone cannot reset
+  the launcher.
+- `pg_waldump` stopped at the end of the WAL in 2 of the 8 runs. In Load 1 it read the whole
+  commit record. In the run of `concurrent-indexes` it did not, and it counted 2,644
+  messages.
 - `make check-integration ONLY=concurrent-indexes` passed with the reload removed, under the
   same load (17.9 at the start). Its first run of `index builder` came 10.006 s after the
   commit of the lineage.
@@ -174,7 +180,8 @@ The "idle" runs had the load of other sessions.
 - `qa/concurrent-indexes.js` does not reload the configuration.
 - New probe `qa/jobs-after-setup.js`. Each integration run waits for the first run row of
   `index builder` before it changes a job, and fails if no row comes in 60 s, or if the
-  configuration was loaded after the start of the server.
+  configuration was loaded after the start of the server. It adds about 10 s to each run of
+  `make check-integration`.
 - `qa/due-drain.js` keeps its fallback reload and the report field `pacer_reloaded`, because
   the cause above can occur on a host that is busy for a long time. Its comment names the
   cause. Three saved reports have `pacer_reloaded: false`.
@@ -183,10 +190,11 @@ The "idle" runs had the load of other sessions.
 
 - **A:** after the lineage, the owner calls `cron.alter_job (jobid, active => active)` for
   each job in a second transaction. This sends the invalidation again.
-- **B:** a reload as the last setup step. It needs the right to call `pg_reload_conf()`.
-- **C:** the lineage in smaller transactions.
-- **D:** pg_cron 1.6.8. It waits for an RDS release.
-- **E:** no change, and a reboot after the setup on RDS, as AWS advises.
+- **B:** a reload as the last setup step. It repairs the state with no use of the
+  invalidation queue. It needs the right to call `pg_reload_conf()`.
+- **C:** the lineage in smaller transactions. This prevents the reset only for the setup.
+- **D:** pg_cron 1.6.8. It corrects the callback. It waits for an RDS release.
+- **E:** no change, and a reboot only if the jobs do not run after the setup.
 
 A repair must not depend on an invalidation that can commit before the launcher reads the
 reset. A also has that limit. Only B and D remove the cause.
@@ -199,6 +207,10 @@ pg_cron 1.6.8. Take B if the RDS check shows a lost job and the main user can re
 The same cause can lose a later change: a `cron.schedule` or `cron.unschedule` of a build
 job, or a `cron.alter_job` from a setting (lineage 0184). Each needs a reset of the launcher,
 which needs about 4,096 messages while the launcher waits.
+
+The lineage commit uses 2,778 of the about 4,032 messages that can come before a reset. When
+it comes near 4,096, the loss becomes probable in the setup, and `qa/jobs-after-setup.js` then
+fails.
 
 ### RDS check (not done)
 
@@ -215,9 +227,11 @@ No RDS work is done: the RDS probes need an approval, because an instance costs 
 
 ### Cost
 
-- Process time: about 33 minutes. 9 runs of `make check-integration` with one probe, about
-  1.8 minutes each (16 minutes), `make check` 1 run (13 minutes), and `make format` 2 runs.
-- AI work: unknown here. The commit that records the review of the item gives it.
+- Process time: about 31 minutes. The 8 runs of the experiment with `make check-integration`,
+  about 1.8 minutes each (14 minutes), `make check` 1 run (13 minutes), and `make format` 2
+  runs.
+- AI work: about 600k tokens: the plan 252k, the implementation 296k, and the review about
+  50k.
 
 Sources: [pg_cron 1.6.7](https://github.com/citusdata/pg_cron/tree/v1.6.7),
 [pg_cron pull request 406](https://github.com/citusdata/pg_cron/pull/406),

@@ -16,7 +16,7 @@ reset of the launcher.
 - **Done when:** RFC 0041 records whether a job runs without a reload, locally and on RDS,
   and the probe has no reload, or RFC 0041 records why the reload stays.
 - **Estimate:**
-  - Process time: about 30 minutes on RDS, unknown, 1 setup of a new database.
-    - The QA part is done: `make check-integration` 13 runs of about 2 minutes, and
+  - Process time: unknown, 1 setup of a new database on RDS.
+    - The QA part is done: `make check-integration` 8 runs of about 1.8 minutes, and
       `make check` 1 run (2026-12-21).
   - AI work: 50k to 100k tokens for the RDS part.
