@@ -452,9 +452,10 @@ decides:
   3. a read projection with the root and the event, only if these sort columns stay
      expensive.
 - **D4.** The evidence: correctness (compare the group and the event ID together, with a tie
-  at the page cut, and a consistent final group tie-breaker where needed), performance (the cells of this RFC against their upper limits, plus a
-  group with an aggregate and sparse matches), parallel workers (the descending order without
-  workers), and cost (queue throughput, a failure burst, storage and replay).
+  at the page cut, and a consistent final group tie-breaker where needed), performance (the
+  cells of this RFC against their upper limits, plus a group with an aggregate and sparse
+  matches), parallel workers (the descending order without workers), and cost (queue
+  throughput, a failure burst, storage and replay).
 
 The issue does not change `lineage/0083`, and it adds no index and no projection to the
 lineage.
@@ -564,8 +565,8 @@ Each later stage gets its method in this RFC before its run.
 - **S8. Method.** The rounds of this RFC after smoke 4: the calls in two stages, a round of
   1200 ms, a balanced order, 28 or 14 rounds, and the control from 0.98 to 1.02. The
   environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
-  0019, no quota, 1 GiB. A report with `environment.problems` is not evidence. A run with the label `pinned` is not
-  evidence.
+  0019, no quota, 1 GiB. A report with `environment.problems` is not evidence. A run with
+  the label `pinned` is not evidence.
 - **S9. Runs,** through the adapter, one step only, with the defaults of the adapter.
   - Smoke, not evidence: `node .agents/qa/swarm.js micro dead-letter-history
     rfc0053-history-smoke --sizes 1 --cpuset 4-6 --cgroup-parent bench.slice`. The gate:
