@@ -47,6 +47,8 @@ export class ChaosWorld extends QuickPickleWorld
   readonly itemOf = new Map<string, string>();
   deadLetters: sdk.DeadLetter[] = [];
   handleCalls = 0;
+  // The consumer ID of each consumer before a restart of the server.
+  readonly before = new Map<Consumer, string | undefined>();
 
   name(value: string): string
   {
@@ -100,6 +102,52 @@ export class ChaosWorld extends QuickPickleWorld
     const found = this.named.get(name);
     assert.ok(found, `no consumer ${name}`);
     return found;
+  }
+
+  // Crashes the server: a server process ends with SIGKILL, so PostgreSQL ends all connections,
+  // recovers and starts again, in the same container, with the same port. The owner of the
+  // disposable test database is a superuser, so COPY TO PROGRAM can run the kill. Then the
+  // test connects again, and gives the run its new owner and killer connections.
+  async crash(): Promise<void>
+  {
+    const ignore = (): void => undefined;
+    const clients = [this.ownerClient, this.killerClient, this.writerClient, this.readerClient, this.administratorClient].filter(client => client !== undefined);
+    for (const client of clients) client.on('error', ignore);
+    const crasher = await this.client();
+    crasher.on('error', ignore);
+    await crasher.query("COPY (SELECT 1) TO PROGRAM 'kill -9 $PPID'").then(
+      () => assert.fail('the server process did not end'),
+      (error: unknown) => console.log(`The crash ended the statement: ${error instanceof Error ? error.message : String(error)}`),
+    );
+    for (const client of [crasher, ...clients]) await client.end().catch(ignore);
+    delete this.ownerClient;
+    delete this.killerClient;
+    delete this.writerClient;
+    delete this.readerClient;
+    delete this.administratorClient;
+    const deadline = Date.now() + 120_000;
+    for (;;)
+    {
+      const client = new pg.Client({ connectionString: this.uri(), statement_timeout: 30_000, lock_timeout: 5000 });
+      client.on('error', ignore);
+      try
+      {
+        await client.connect();
+        await client.query('SELECT 1');
+        this.ownerClient = client;
+        break;
+      }
+      catch (error)
+      {
+        await client.end().catch(ignore);
+        assert.ok(Date.now() < deadline, `the server did not start again within 120 s: ${String(error)}`);
+        await delay(200);
+      }
+    }
+    this.killerClient = await this.client();
+    const run = await this.run();
+    run.owner = this.ownerClient;
+    run.killer = this.killerClient;
   }
 
   // The event ID of item n, from any producer of the run.
@@ -652,21 +700,21 @@ Given(/^the producer published 1 more item, with a side effect that (?:the test 
 });
 
 // The task of item n runs with attempt 1 on the consumer.
-async function startedTask(world: ChaosWorld, consumer: string, index: number): Promise<void>
+async function startedTask(world: ChaosWorld, consumer: string, index: number, group = only(world)): Promise<void>
 {
   const run = await world.run();
   const eventId = await world.item(index);
   const owner = world.consumer(consumer);
-  await run.until(async () => run.tasksOf(only(world), eventId), tasks => tasks.some(task => task.consumerId === owner.consumerId && task.attempt === 1), `consumer ${consumer} starts the task of item ${index}`);
+  await run.until(async () => run.tasksOf(group, eventId), tasks => tasks.some(task => task.consumerId === owner.consumerId && task.attempt === 1), `consumer ${consumer} starts the task of item ${index}`);
 }
 
 // Item n is assigned to the consumer, not confirmed, and the helper gave it to the handler.
-async function holdsUnconfirmed(world: ChaosWorld, consumer: string, index: number): Promise<void>
+async function holdsUnconfirmed(world: ChaosWorld, consumer: string, index: number, group = only(world)): Promise<void>
 {
   const run = await world.run();
   const eventId = await world.item(index);
   const owner = world.consumer(consumer);
-  await run.until(() => run.row(only(world), eventId), found => found?.consumerId === owner.consumerId && found?.confirmed === false && owner.notified.has(eventId), `consumer ${consumer} holds item ${index} unconfirmed`);
+  await run.until(() => run.row(group, eventId), found => found?.consumerId === owner.consumerId && found?.confirmed === false && owner.notified.has(eventId), `consumer ${consumer} holds item ${index} unconfirmed`);
 }
 
 Given('consumer {string} started the task of item {int}, holds item {int} unconfirmed, and item {int} waits', async (world: ChaosWorld, consumer: string, task: number, held: number, waiting: number) =>
@@ -834,11 +882,12 @@ function reached(state: string, row: QueueRow | undefined, tasks: number): boole
 }
 
 // Waits until the item reaches the state, and prints its row.
-async function reaches(world: ChaosWorld, eventId: string, state: string, describe: string): Promise<void>
+async function reaches(world: ChaosWorld, eventId: string, state: string, describe: string, group = only(world)): Promise<void>
 {
   const run = await world.run();
-  const group = only(world);
-  const found = await run.until(async () => ({ row: await run.row(group, eventId), tasks: run.tasksOf(group, eventId).length }), value => reached(state, value.row, value.tasks), `${describe} is "${state}"`);
+  // After a restart of the server, the closure waits for a new registration, so the limit is
+  // higher than the default.
+  const found = await run.until(async () => ({ row: await run.row(group, eventId), tasks: run.tasksOf(group, eventId).length }), value => reached(state, value.row, value.tasks), `${describe} is "${state}"`, 120_000);
   report(`${describe}: ${state}`, [{ ...found.row, tasks: found.tasks }]);
 }
 
@@ -958,4 +1007,64 @@ Then('the connection made {int} calls, and each dead letter has one {string}', a
 Then('the dead-letter list of group {string} is empty', async (world: ChaosWorld, name: string) =>
 {
   assert.deepEqual(await sdk.consumerQueueReadDeadLetters(await world.reader(), { groupFilter: world.group(name).name }), []);
+});
+
+Then('items {int} and {int} stay confirmed with consumer {string}, and no event of group {string} is released', async (world: ChaosWorld, first: number, second: number, consumer: string, name: string) =>
+{
+  for (const index of [first, second]) await staysConfirmed(world, await world.item(index), consumer);
+  assert.equal(await (await world.run()).released(world.group(name).name), 0, `no event of group ${name} is released`);
+});
+
+Then('items {int} and {int} of group {string} are {string}, and consumer {string} started no task for them', async (world: ChaosWorld, first: number, second: number, _name: string, state: string, consumer: string) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  // "confirmed dead letters" is the plural of "a confirmed dead letter".
+  const single = state === 'confirmed dead letters' ? 'a confirmed dead letter' : state;
+  for (const index of [first, second])
+  {
+    const eventId = await world.item(index);
+    await reaches(world, eventId, single, `item ${index}`);
+    assert.deepEqual(run.tasksOf(only(world), eventId).filter(task => task.consumerId === owner.consumerId), [], `consumer ${consumer} started no task for item ${index}`);
+  }
+});
+
+Given('1 consumer in each group works serially', async (world: ChaosWorld) =>
+{
+  const run = await world.run();
+  for (const [key, group] of world.groups) world.named.set(key, await run.startConsumer(group.name, 'serial', { replace: false }));
+});
+
+Given('in each group, the consumer started the task of item {int}, and holds item {int} unconfirmed', async (world: ChaosWorld, task: number, held: number) =>
+{
+  for (const [key, group] of world.groups)
+  {
+    await startedTask(world, key, task, group.name);
+    await holdsUnconfirmed(world, key, held, group.name);
+  }
+});
+
+When('the server crashes and starts again, and all its connections end', async (world: ChaosWorld) =>
+{
+  const run = await world.run();
+  // Each stand-in first answers that it expects the errors of the restart.
+  for (const consumer of run.consumers) if (consumer.alive) await run.expectRestart(consumer);
+  for (const consumer of run.consumers) if (consumer.alive) world.before.set(consumer, consumer.consumerId);
+  run.restarted();
+  await world.crash();
+});
+
+Then('each consumer process connects again as a new consumer, and no process ends', async (world: ChaosWorld) =>
+{
+  const run = await world.run();
+  for (const [consumer, before] of world.before) await run.until(async () => consumer.consumerId, after => after !== before, `the consumer of group ${consumer.settings.group} connects again`, 120_000);
+  report('The consumers after the restart', [...world.before].map(([consumer, before]) => ({ group: consumer.settings.group, before, after: consumer.consumerId, alive: consumer.alive, 'failed attempts': consumer.attemptFailures })));
+  assert.deepEqual([...world.before.keys()].filter(consumer => !consumer.alive), [], 'no consumer process ends');
+});
+
+Then('in group {string}, item {int} is {string}, and item {int} is {string}', async (world: ChaosWorld, name: string, first: number, firstState: string, second: number, secondState: string) =>
+{
+  const group = world.group(name).name;
+  await reaches(world, await world.item(first), firstState, `item ${first} of group ${name}`, group);
+  await reaches(world, await world.item(second), secondState, `item ${second} of group ${name}`, group);
 });

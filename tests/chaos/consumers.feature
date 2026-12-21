@@ -213,6 +213,39 @@ Feature: Consumers that die with work
         | ACK_RECOVERY | finalized with attempt 2   | a confirmed dead letter                 |
         | DLQ_RECOVERY | finalized with attempt 2   | finalized with attempt 2, after 2 tasks |
 
+    Scenario: A long side effect stays with its consumer while the connection watcher recovers other work
+      Given group "tasks" subscribes to the tasks with the default recovery mode and limit
+      And consumer "C" in group "tasks" holds its work unconfirmed
+      And the producer published 1 item, and consumer "C" holds it
+      And consumer "A" in group "tasks" confirms early
+      And the producer published 1 more item, with a side effect that the test ends, and consumer "A" started its task
+      And consumer "B" registers in group "tasks"
+      When the test kills consumer "C" while the connection watcher runs, and no new event comes
+      Then the item of consumer "C" is "finalized with attempt 2"
+      And the item of consumer "A" stays confirmed with consumer "A", and consumer "A" stays online
+      When the test ends the side effect of consumer "A"
+      Then the item of consumer "A" is "finalized with attempt 1, after 1 task"
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
+
+    Scenario Outline: Confirmed work that did not start stays with a consumer that stops
+      Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+      And consumer "A" in group "tasks" confirms each item at once, and does one task at a time
+      And the producer published 3 items, of which item 1 has a side effect that does not end
+      And consumer "A" started the task of item 1, and confirmed items 2 and 3
+      And consumer "B" registers in group "tasks"
+      When the test stops consumer "A"
+      Then consumer "A" is unregistered from group "tasks", and its connection stays open
+      And items 2 and 3 stay confirmed with consumer "A", and no event of group "tasks" is released
+      And the stop of consumer "A" has not ended
+      When the test kills consumer "A" while the connection watcher runs, and no new event comes
+      Then items 2 and 3 of group "tasks" are "<items 2 and 3>", and consumer "A" started no task for them
+
+      Examples:
+        | mode         | items 2 and 3                          |
+        | NO_RECOVERY  | confirmed dead letters                 |
+        | ACK_RECOVERY | confirmed dead letters                 |
+        | DLQ_RECOVERY | finalized with attempt 2, after 1 task |
+
   Rule: The dead letters of an incident
 
     Scenario: A service finds and handles each dead letter with one call for each
@@ -229,3 +262,19 @@ Feature: Consumers that die with work
       Then the connection made 2 calls, and each dead letter has one "dead letter handled"
       And the dead-letter list of group "tasks" is empty
       And the dead-letter statistics still count 2 dead letters of the aggregate
+
+  Rule: A restart of the server
+
+    Scenario: After a crash and a new start of the server, each consumer connects again, and its work gets the outcome of its recovery mode
+      Given group "no" subscribes to the tasks with recovery mode "NO_RECOVERY"
+      And group "ack" subscribes to the tasks with recovery mode "ACK_RECOVERY"
+      And group "dlq" subscribes to the tasks with recovery mode "DLQ_RECOVERY"
+      And 1 consumer in each group works serially
+      And the producer published 2 items, of which item 1 has a side effect that does not end
+      And in each group, the consumer started the task of item 1, and holds item 2 unconfirmed
+      When the server crashes and starts again, and all its connections end
+      Then each consumer process connects again as a new consumer, and no process ends
+      And in group "no", item 1 is "a confirmed dead letter", and item 2 is "an unconfirmed dead letter"
+      And in group "ack", item 1 is "a confirmed dead letter", and item 2 is "finalized with attempt 2"
+      And in group "dlq", item 1 is "finalized with attempt 2, after 2 tasks", and item 2 is "finalized with attempt 2"
+      And in each group, each event is finalized once or is a dead letter with its cause
