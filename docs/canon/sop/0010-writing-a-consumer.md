@@ -122,8 +122,8 @@ every payload form it can be sent.
 
    An assignment in more than one group in the same transaction gives one notification
    that lists the groups. Assignments at different times give one notification each. All
-   recipients of an event in one transaction get the same form. When the seventh element is
-   `true`, fetch the omitted values with
+   recipients of an event in one transaction get the same first seven elements. When the
+   seventh element is `true`, fetch the omitted values with
    `SELECT * FROM event_read ('<event_id>');`. This needs `reader_log`. Read on a
    connection that sees the committed state of the primary. When the
    eighth element is `null`, fetch your groups for the event with
