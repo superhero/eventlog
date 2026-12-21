@@ -197,7 +197,8 @@ The "idle" runs had the load of other sessions.
 - **E:** no change, and a reboot only if the jobs do not run after the setup.
 
 A repair must not depend on an invalidation that can commit before the launcher reads the
-reset. A also has that limit. Only B and D remove the cause.
+reset. A also has that limit. Only D removes the cause.
+B repairs the state with no use of the invalidation queue.
 
 **Recommendation (Claude Code):** E now, because no run showed a reset. Take D when RDS has
 pg_cron 1.6.8. Take B if the RDS check shows a lost job and the main user can reload.
