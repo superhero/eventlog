@@ -452,7 +452,7 @@ decides:
   3. a read projection with the root and the event, only if these sort columns stay
      expensive.
 - **D4.** The evidence: correctness (compare the group and the event ID together, with a tie
-  at the page cut), performance (the cells of this RFC against their upper limits, plus a
+  at the page cut, and a consistent final group tie-breaker where needed), performance (the cells of this RFC against their upper limits, plus a
   group with an aggregate and sparse matches), parallel workers (the descending order without
   workers), and cost (queue throughput, a failure burst, storage and replay).
 
@@ -500,16 +500,23 @@ Each later stage gets its method in this RFC before its run.
 - **S1. Step.** A new step `dead-letter-history` in `qa/microbench.js`. The step
   `dead-letter-sort` does not change: its seed checks exact counts. `SIZES` as for
   `dead-letter-sort`, default 10.
-- **S2. Seed.** The seed of `dead-letter-sort`, with no change. Then tie rows: for each list
-  (open and handled), each filter with no group (none, large aggregate, small aggregate) and
-  each direction of the time order, the event at rank 1000 gets a queue row in two more
-  groups. The rows have the same aggregate, dead-lettered time, confirmed time and handled
-  time. The tie covers ranks 1000 to 1002: the cut of the portal (1000) and the cut of the
-  read (1001). The seed inserts them in descending group order, so the heap order is against
-  the tie-breaker. Then `VACUUM (FREEZE, ANALYZE)` one time. The seed check stops the run if:
-  - the counts are not the base plus the tie rows;
-  - a handled row is not confirmed and dead-lettered;
-  - ranks 1000 to 1002 of an order are not one event in three groups.
+- **S2. Seed.** The seed of `dead-letter-sort`, with no change. Then tie rows, only for the
+  cells of S4 with no group filter: the open list with no filter and with the large
+  aggregate, and the handled list with no filter, the large aggregate and the small
+  aggregate.
+  - For each of these cells and each direction of the time order, the event at rank 1000
+    gets a queue row in two more groups. The rows have the same aggregate, dead-lettered
+    time, confirmed time and handled time. The tie covers ranks 1000 to 1002: the cut of the
+    portal (1000) and the cut of the read (1001).
+  - In a cell with fewer than 1002 rows, the tie is at the middle rank.
+  - The seed makes the ties from the widest filter to the narrowest, each from the rows as
+    they are then. If the ranks of an order are already one event in three groups, the seed
+    adds no row.
+  - The seed inserts the rows in descending group order, so the heap order is against the
+    tie-breaker. Then `VACUUM (FREEZE, ANALYZE)` one time.
+  - The seed check stops the run if the counts are not the base plus the tie rows, if a
+    handled row is not confirmed and dead-lettered, or if the tie ranks of an order (1000 to
+    1002, or the middle rank) are not one event in three groups.
 - **S3. Two indexes of the benchmark only, never in `lineage/`.** Each has a second term in
   its predicate that the built routine does not imply. Thus the built routine cannot use it,
   and the reference and the candidates run in one database, round by round (expectation,
@@ -541,7 +548,7 @@ Each later stage gets its method in this RFC before its run.
     `index2_incremental` and `index2_incremental_desc` (the index with two keys, and the
     group key by an incremental sort), `index3`, `index3_desc`, `index3_serial` and
     `index3_desc_serial` (the index with three keys, in the order time, event ID, group),
-    and `merge` and `merge_desc` (F4). With no group filter, the aggregate is an equality.
+    and `merge` and `merge_desc` (F4). In each candidate, the aggregate filter is an equality.
   - Not in the step, from the round times of run b: the built `_serial` designs and the built
     `dead_lettered_desc` in the three handled cells with no group filter. The records show
     them not fit, and they cost about 22 to 26 minutes. If more time is necessary, remove the
@@ -557,7 +564,8 @@ Each later stage gets its method in this RFC before its run.
 - **S8. Method.** The rounds of this RFC after smoke 4: the calls in two stages, a round of
   1200 ms, a balanced order, 28 or 14 rounds, and the control from 0.98 to 1.02. The
   environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
-  0019, no quota, 1 GiB. A report with `environment.problems` is not evidence.
+  0019, no quota, 1 GiB. A report with `environment.problems` is not evidence. A run with the label `pinned` is not
+  evidence.
 - **S9. Runs,** through the adapter, one step only, with the defaults of the adapter.
   - Smoke, not evidence: `node .agents/qa/swarm.js micro dead-letter-history
     rfc0053-history-smoke --sizes 1 --cpuset 4-6 --cgroup-parent bench.slice`. The gate:

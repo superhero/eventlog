@@ -21,12 +21,13 @@ alternatives before the decision, with the history of all groups first.
     - S10 and stages 2 and 3: unknown.
   - AI work: 350k to 600k tokens.
 
-| Resource | Configured limit    | Expected peak  | Observed use |
-| -------- | ------------------- | -------------- | ------------ |
-| CPU      | `4-6`, no quota     | 3 logical CPUs | unknown      |
-| RAM      | 1 GiB               | 1 GiB          | unknown      |
-| Storage  | none                | unknown        | unknown      |
-| Time     | 7200 s for each run | 90 minutes     | unknown      |
-| I/O      | none                | unknown        | unknown      |
+| Resource | Configured limit              | Expected peak  | Observed use |
+| -------- | ----------------------------- | -------------- | ------------ |
+| CPU      | `4-6`, no quota               | 3 logical CPUs | unknown      |
+| RAM      | 1 GiB                         | 1 GiB          | unknown      |
+| Storage  | none                          | unknown        | unknown      |
+| Time     | 125 minutes (adapter timeout) | 90 minutes     | unknown      |
+| I/O      | none                          | unknown        | unknown      |
 
-The runs use the CPU reservation of SOP 0019. Add `Started` with the first commit of the step.
+The runs use the CPU reservation of SOP 0019. With no active CPU reservation, the agent stops
+and sets `Blocked by` (SOP 0020). Add `Started` with the first commit of the step.
