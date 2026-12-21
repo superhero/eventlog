@@ -509,7 +509,8 @@ Each later stage gets its method in this RFC before its run.
     gets a queue row in two more groups. The rows have the same aggregate, dead-lettered
     time, confirmed time and handled time. The tie covers ranks 1000 to 1002: the cut of the
     portal (1000) and the cut of the read (1001).
-  - In a cell with fewer than 1002 rows, the tie is at the middle rank.
+  - In a cell with fewer than 2000 rows, the tie is at the middle rank.
+    One tie then serves the two directions.
   - The seed makes the ties from the widest filter to the narrowest, each from the rows as
     they are then. If the ranks of an order are already one event in three groups, the seed
     adds no row.
