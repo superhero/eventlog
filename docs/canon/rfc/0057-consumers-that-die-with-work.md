@@ -4,7 +4,9 @@
 recovery modes (see "Decision"); the chaos test is built (question 8); the connection
 watcher is a loop (run e, 2026-12-09); option E is E1, E2 rejected (question 5,
 2026-12-14), and its guide is written (2026-12-19); option G is built in the SDK
-(2026-12-19); the other options are open
+(2026-12-19); the chaos test covers a graceful stop, a hung consumer and a crash of the
+server, and B, F and H have a result and a recommendation (2026-12-21, questions 5 to 7); the
+other options are open
 
 ## Problem
 
@@ -158,7 +160,9 @@ and a new connection with backoff after a loss, as a new consumer.
    guide [Prevent a second side effect](../../manual/guide/prevent-a-second-side-effect.md).
 5. Option D, with the SDK option.
 6. Option G in the SDK. Built: `startConsumer` ("Option G: the consumer helper").
-7. Options C, F and H, if the chaos test still shows a need.
+7. Options C, F and H, if the chaos test still shows a need. Result (2026-12-21): see
+   "Graceful stop, hung consumer, long side effect and restart". The developer decides B, F
+   and H (questions 5 to 7).
 
 ## Benchmarks and tests
 
@@ -256,7 +260,7 @@ and a new connection with backoff after a loss, as a new consumer.
    **Answer (developer, 2026-12-08):** yes, with a feature file of scenarios that prove the
    expected recoveries, dead letters and failures for each recovery mode. The feature file
    must run in `make check-sdk` or in a new harness, not only exist (AGENTS.md). Built:
-   `make chaos` runs `tests/chaos/consumers.feature`, and `make check` runs it (see "The
+   `make chaos` runs `tests/chaos/consumers.feature`, and `make check-deep` runs it (see "The
    chaos test" in "Tests (RFC 0057)").
 9. Does RFC 0056 keep the lock of the aggregate that option D needs?
    **Answer (2026-12-08):** yes. Option B of RFC 0056 makes the number after the aggregate
@@ -328,7 +332,7 @@ and a new connection with backoff after a loss, as a new consumer.
 ### Not done
 
 - The connection watcher does not find a hung consumer whose connection stays open. Option
-  B, a time limit on confirmed work, stays open (ADR E04).
+  B, a time limit on confirmed work, stays open (ADR E04, question 6).
 - The idempotent property has no "last event ID" condition (open question 4 asked for
   both). Only "the root has this event" is built.
 - Unconfirmed work with a deadline is recovered, and expires at a step after its deadline,
@@ -385,12 +389,12 @@ Limits:
   of 1 s). node-postgres cannot set the interval or the count, and has no
   `tcp_user_timeout`. A statement that waits for a silent server waits for the limit of the
   operating system. The helper adds no heartbeat.
-- `stop()` has no time limit. A handler that does not end blocks it (option F, backlog
-  `graceful-stop-and-dead-letter-tools`).
+- `stop()` has no time limit. A handler that does not end blocks it (option F, question 5).
 - The helper does not wait for the handlers of a lost connection before it connects again.
 - A new connection can register before the old server process ends. Then the connection
   watcher finds the closure within about one interval, not the registration.
-- No test covers a restart of the server.
+- The chaos test covers a crash of the server, in the same container (S7, 2026-12-21). It does
+  not cover a stop and a start of the container.
 
 AI work, from the usage records of the agents: about 760k tokens. 264k for the plan, 124k for
 the reviews, 369k for the implementation and its fixes. The estimate of the backlog item was 400k to
@@ -1073,10 +1077,12 @@ Scenarios, and a default run (seed 57, 2026-12-09):
   for confirmed work failed the poison task ("3 recoveries, more than the limit of 2"). In the
   test, random kills planned after the end of the work failed the three-mode run ("each random
   kill fired").
-- Not covered: a graceful stop (option F), a restart of the server (R6), a hung consumer with
-  an open connection (option B), and long side effects. Since 2026-12-19, a
-  `pg_terminate_backend` ends only the connection, and the stand-in connects again with the
-  SDK helper (option G).
+- Since 2026-12-19, a `pg_terminate_backend` ends only the connection, and the stand-in
+  connects again with the SDK helper (option G). Since 2026-12-21, the chaos test covers a
+  graceful stop, a hung consumer, a long side effect, confirmed work that did not start, the
+  dead letters of an incident and a crash of the server (see the next section). Not covered:
+  a long time on the clock (the 40 s of the keepalives), a silent network loss, a handler that
+  ignores its stop signal, and a stop and a start of the container.
 
 ### Graceful stop, hung consumer, long side effect and restart (2026-12-21)
 
@@ -1106,6 +1112,45 @@ before the first run.
 | S6: the dead letters of an incident | The list finds each dead letter and tells confirmed from unconfirmed, one call handles each, the statistics count them. | H: pass shows no need. No scenario can show a need for a handled reason. A bulk handle is tested only at the sizes of the runs.                                                                                                                                                                                                                            |
 | S7: a crash of the server           | Each consumer process connects again, and its work gets the outcome of its mode.                                        | Pass: option G also survives a restart, and no need for B or F. A consumer that does not come back is a defect of G.                                                                                                                                                                                                                                       |
 
+#### Results (2026-12-21)
+
+`make chaos` passed with the 24 tests: the 9 tests before, and the new 15 (S1, S2, S3 and S5 with
+the three modes each, S4, S6 and S7). Each new test took 2.3 to 6.1 s. A whole run took
+126 to 160 s in 3 runs in a row (`make chaos`, with the build), and the tests alone 116 to 162 s
+in the runs before.
+
+| Scenario                            | Result                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S1: a graceful stop, three modes    | In each mode, consumer A was offline with its connection open, item 1 stayed confirmed with A, and items 2 and 3 waited with no recovery. A finalized item 1 after its stop, and ended with code 0. The database refused the confirmation of item 2 by A with SQLSTATE 55000, and A started no task. B finalized items 2 and 3 with attempt 1. No dead letter, no recovery.          |
+| S2: a stop with a hung handler      | `stop()` stayed pending. B got item 2 from the unregistration, and finalized it with attempt 1. After the kill of A: `NO_RECOVERY` and `ACK_RECOVERY` made item 1 a confirmed dead letter; `DLQ_RECOVERY` finalized it with attempt 2, after 2 tasks. This is the outcome of a kill in a task.                                                                                       |
+| S3: a hung consumer                 | After the closure pass that found consumer C, the item of A stayed confirmed with A, and A stayed online. The ongoing list showed it with its confirmation time. An unregistration by another connection did not change it. After `pg_terminate_backend` of A: a confirmed dead letter (`NO_RECOVERY`, `ACK_RECOVERY`), or finalized with attempt 2, after 2 tasks (`DLQ_RECOVERY`). |
+| S4: a long side effect              | The item of C was finalized with attempt 2 while the task of A ran. The item of A stayed confirmed, and after the end of the side effect it was finalized with attempt 1, after 1 task.                                                                                                                                                                                              |
+| S5: confirmed work not started      | The stop released no event: items 2 and 3 stayed confirmed with A, and the stop stayed pending. After the kill: confirmed dead letters with no task (`NO_RECOVERY`, `ACK_RECOVERY`), or finalized with attempt 2, after 1 task (`DLQ_RECOVERY`).                                                                                                                                     |
+| S6: the dead letters of an incident | The list of the group showed items 1 and 2 with consumer A, a confirmation time for item 1 and SQL NULL for item 2. The statistics counted 2 dead letters. 2 calls handled them (22 ms). Then the list was empty, and the statistics still counted 2.                                                                                                                                |
+| S7: a crash of the server           | `COPY (SELECT 1) TO PROGRAM 'kill -9 $PPID'` ended a server process, and PostgreSQL ended all connections and started again in the same container. Each of the 3 consumer processes reported 3 failed attempts, then connected again as a new consumer. No process ended. Each item got the outcome of its mode at the new registration.                                             |
+
+Checks that the new assertions can fail (each mutation was removed after its run):
+
+- The stand-in reports the task before the confirmation: S1 failed at "starts no task for it"
+  in the three modes, and the old scenarios failed their outcome checks.
+- The stand-in reports the end of the stop before `stop()` ends: S1, S2 and S5 failed at "the
+  stop of consumer "A" has not ended" (9 tests).
+- The gate opens by itself: S1 to S7 failed (15 tests), for example S3 at "stays confirmed with
+  consumer "A"".
+- The stand-in ends at a failed connection attempt during a restart: only S7 failed.
+
+| Option                                           | Verdict                                                                                                                                                                                                                                                           | Limits                                                                                                                                             |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F: a stop whose handlers end                     | Shows no need (S1).                                                                                                                                                                                                                                               | One consumer, one group, three items.                                                                                                              |
+| F: a time limit of the stop                      | Shows a need (S2). The application cannot end a pending stop, except with an exit of the process. The database needs no tool: a kill gives the outcome of the mode.                                                                                               | Only the SDK helper is tested. A handler that ignores its stop signal is not tested.                                                               |
+| F: an entry point that gives back confirmed work | Shows a need only for a consumer that confirms ahead (S5). A consumer that confirms when the work starts has no such work.                                                                                                                                        | The cost of a dead letter with no task is not measured.                                                                                            |
+| B: a time limit on confirmed work                | Shows no need by the rule (S3): the ongoing list shows the hung work, and the end of its connection applies the mode. Only an automatic finding is missing, which is a decision (question 6). S4 shows that the database cannot tell a hung task from a long one. | No long time on the clock, and no silent network loss.                                                                                             |
+| H: dead-letter tools                             | Shows no need (S6).                                                                                                                                                                                                                                               | No scenario can show a need for a handled reason. A bulk handle is tested only with 2 dead letters. The statistics count handled dead letters too. |
+| G: the consumer helper after a crash             | Survives a crash of the server (S7).                                                                                                                                                                                                                              | A stop and a start of the container is not tested: the host port can change.                                                                       |
+
+AI work: unknown at the commit; the usage records give it. The estimate was 550k to 900k
+tokens.
+
 ## Open questions for the developer
 
 1. The limit of 3 for `ACK_RECOVERY` now makes unconfirmed work a dead letter after 3
@@ -1119,3 +1164,21 @@ before the first run.
 4. The names keep the developer's upper case. Lower-case words, such as `ack recovery`,
    would follow the other contract values. **Answer (developer, 2026-12-09):** upper case
    stays. All enum values use upper snake case (SOP 0017).
+5. Option F, the stop. (a) No change. The SDK README tells the application to race `stop()`
+   with a timer, and to exit. (b) `stop({ timeoutMilliseconds })`: after the limit, the helper
+   aborts the stop signal and closes the connection, so the recovery mode applies. (c) (b),
+   and an entry point that gives confirmed work back with no attempt counted.
+   **Recommendation (Claude Code):** (b). The application cannot abort the signal of the
+   helper, and a service that does not exit keeps the connection and the confirmed work (S2).
+   No entry point: the unregistration already gives unconfirmed work back with no count (S1),
+   and SOP 0010 can say to confirm when the work starts (S5).
+6. Option B, the hung consumer. (a) No time limit in the system. The handbook gets the
+   procedure: find the work in the ongoing list, end the connection, and the recovery mode
+   applies. The handler sets its own time limit. (b) A time limit on confirmed work for each
+   subscription, applied by a system job and stored as an event (ADR E04). It must be above
+   the longest side effect (S4), and with `DLQ_RECOVERY` a second side effect can start while
+   the first runs. (c) A lease (option B, not recommended). **Recommendation (Claude Code):**
+   (a). S3 shows that the tools for an operator exist.
+7. Option H. (a) Build nothing. (b) A count of open dead letters for an alert. (c) A handled
+   reason. (d) A bulk handle. **Recommendation (Claude Code):** (a). S6 shows that the list,
+   the statistics and one call for each dead letter are sufficient at this size.

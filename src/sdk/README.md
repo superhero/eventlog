@@ -187,7 +187,8 @@ process.once('SIGTERM', () => void consumer.stop());
 
 `tests/chaos/consumer.ts` is a small consumer with `startConsumer` (above). After a lost
 connection, it stops the side effect and connects again as a new consumer. It stops when
-another connection unregisters it. `make chaos` kills such consumers, and
+another connection unregisters it, or stays when the test asks for it. The test can also stop
+it with `stop()`. `make chaos` kills such consumers, stops them, and crashes the server, and
 shows which work each recovery mode finalizes, makes a dead letter, or runs two times (RFC
 0057).
 

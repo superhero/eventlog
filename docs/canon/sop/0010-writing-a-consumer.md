@@ -278,4 +278,6 @@ every payload form it can be sent.
    (RFC 0057, "The chaos test"). `tests/chaos/consumer.ts` is a small consumer that follows
    this SOP with the SDK helper `startConsumer`: it confirms, records the attempt before the
    side effect starts, and stops the side effect when its connection is lost. Then it connects
-   again as a new consumer. It stops when another connection unregisters it.
+   again as a new consumer. It stops when another connection unregisters it. The test can also
+   stop it with `stop()` of the helper, and crash the server (RFC 0057, "Graceful stop, hung
+   consumer, long side effect and restart").
