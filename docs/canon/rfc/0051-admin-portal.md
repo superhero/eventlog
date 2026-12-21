@@ -316,7 +316,7 @@ control, and the server returns an error that names the gap:
   connection. The ownership check moved from the projection into the entry points, so the
   hot path does not change.
 - **Profile history.** The log keeps each save, as each event. Erasure for GDPR is a later,
-  separate capability of the log, not of the profile.
+  separate capability of the log, not of the profile. RFC 0067 compares the options.
 - **Roots and timeline.** No index on the log. A roots projection, partitioned by aggregate
   and indexed by root, gets its own RFC and benchmark before it is built. Built as variant E
   of RFC 0055: one row for each event, partitioned by aggregate, keyed by the root.
