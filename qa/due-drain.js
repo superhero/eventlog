@@ -784,8 +784,9 @@ async function pausePacer(client)
   throw new Error('due-drain: the pacer did not stop after its job was paused');
 }
 
-// Waits until a run of the pacer job is active. A QA server can start pg_cron jobs only after a
-// reload of its configuration (RFC 0041), so the wait tries one reload.
+// Waits until a run of the pacer job is active. pg_cron 1.6.7 can lose a change of its jobs after
+// a reset of the invalidation queue of its launcher, and a reload repairs that (RFC 0041). No QA
+// run showed the loss, but the wait still tries one reload, and the report records it.
 async function resumePacer(client)
 {
   await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'pacer';");

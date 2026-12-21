@@ -52,11 +52,6 @@ async function scheduleAndBuild(client, indexer)
   await client.query("CALL log_insert ('system derived behavior', 'qa_concurrent', 'table created', '1.0', jsonb_build_object('name', 'qa_concurrent', 'definition', 'CREATE TABLE qa_concurrent (n INTEGER NOT NULL)'));");
   await client.query("INSERT INTO qa_concurrent\nSELECT\n  n % 1000\nFROM\n  generate_series(1, 100000) AS n;");
 
-  // The QA database loads the schema after the server starts. Its pg_cron launcher then runs
-  // no job until a configuration reload. Until RFC 0041 removed the failure loopback, its TLS
-  // probe reloaded the configuration before this probe, and hid this. Open: check it on RDS,
-  // where the extension is also created in a running server.
-  await client.query("SELECT\n  pg_catalog.pg_reload_conf();");
   // An idle builder appends nothing.
   const idleBefore = await registrations();
   await delay(12_000);
