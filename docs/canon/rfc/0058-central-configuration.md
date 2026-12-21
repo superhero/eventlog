@@ -858,11 +858,16 @@ The section "Candidates for layer (a)" gives 13 files for the write retry. The c
 
 The baseline does not place these values. They stay open:
 
-- the watcher job schedule (`lineage/0181:10`);
-- the interval of the temporary build job (`lineage/0102:160`). The issue says only that its
-  purpose is different from the index builder schedule;
-- the kind `CALL`, which has no key in the baseline;
-- how a build key shows its class: only the object, or also `x-kind`.
+- **Watcher job schedule** (`lineage/0181:10`). Recommendation (Claude Code): an invariant,
+  so it stays a constant. A run ends at a second of the minute in which it starts
+  (`lineage/0180:48`).
+- **Interval of the temporary build job** (`lineage/0102:160`). The issue says only that its
+  purpose is different from the index builder schedule. Recommendation (Claude Code): a
+  build setting with its own key.
+- **The kind `CALL`**, which has no key in the baseline. Recommendation (Claude Code): keep
+  the kind, with no key.
+- **How a build key shows its class.** Recommendation (Claude Code): the object only.
+  `x-kind` stays for the runtime keys.
 
 ### Pacer run length
 
@@ -880,7 +885,8 @@ test for each option: which schedule values are useful while the run length is f
 - **B1:** the run length keeps its range 1 to 59 and its contract. The schedule is an
   integer of minutes. Then each pair is valid, and no check between two keys is necessary.
   This agrees with the rule of the issue: the run length must fit in the shortest gap of the
-  schedule.
+  schedule. With B1, a pair is not valid only when one of its values is out of its range.
+  Scenario 4 then shows that the valid value of that pair is not applied.
 - **B2 (later, if necessary):** a run length above 59 s. It needs a new major contract
   version (ADR D02, D05), and a check of the pair at the append. A projection cannot do that
   check (SOP 0016), and `system_settings_change` appends one event (`lineage/0186:12`).
@@ -893,8 +899,8 @@ test for each option: which schedule values are useful while the run length is f
 - The pacer checks its end only at the start of a round (`lineage/0142:49`). A round runs up
   to 100 schedules and each due group. Thus a run can end after its end time.
 - pg_cron queues a due run and starts it when the earlier run ends (README of pg_cron 1.6.7).
-  The README does not give the depth of that queue, and does not describe
-  `cron.alter_job`. Both are not verified.
+  The depth of that queue is not verified. The time at which pg_cron uses a schedule that
+  `cron.alter_job` changed is not verified.
 - The projection writes the schedule as `'%s seconds'` (`lineage/0184:20`), and the lint
   permits 1 to 59 (`qa/settings.js:31`). This form cannot give the cadence of `* * * * *`.
 - The watcher ends at second 59 of the minute (`lineage/0180:48`). After a late start, it does
@@ -937,9 +943,10 @@ is equal. For example, `*/7` gives a gap of 4 minutes at the hour.
    object is only a group in the file.
 2. **Old layout in JSON, YAML and INI:** refuse it, with a message that names the new place.
    Do not read both layouts. A key in two places is an error, as two config files of one
-   environment are (`src/config/settings.js:137-143`). The INI form is `[build.pacer]`.
-3. **Old variable:** `make config` reports a build key whose value is different from the
-   build as "pending until a new build". It does not ignore it.
+   environment are (`src/config/settings.js:137-143`). The INI form is `[build.pacer]`. The
+   wizard writes the new layout, and asks before it replaces a file of the old layout.
+3. **A config value of a build key:** `make config` reports a build key whose value is
+   different from the build as "pending until a new build". It does not ignore it.
 4. **A key that moves to `build`:** the upgrade compares the stored value with the build
    value. A difference stops the upgrade before each change, and the message gives both
    values. The entry point refuses a key that is not a runtime key.
@@ -976,21 +983,26 @@ no secret enters a definition, and a record keeps each build value that is not a
 **Recommendation (Claude Code): R1.** The issue describes it, and it adds no call to a write
 path.
 
+**Upgrade step. Recommendation (Claude Code): a narrow step now, for routines only.** It
+appends `routine replaced` for each routine whose rendered definition is different from the
+stored one. It is a structure event, not a migration (ADR B04), so it needs no open part of
+RFC 0030. Scenario 2 cannot pass without it.
+
 ### Evidence
 
-| Scenario                                                     | Exists now                                                                                                                                         | Missing                                                                                 | Possible under ADR A03                                               |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| 1. Build two times, then change only a batch limit           | `qa-build` uses the defaults only (`Makefile:28-32`). `loadSettings` takes `root` and `environment` (`src/config/settings.js:266`)                 | The render step, and a fixture outside the root                                         | Yes                                                                  |
-| 2. Upgrade, apply again, replay with other local settings    | The replay check. The append stores the recovery defaults in the body (`lineage/0008:129-134`). The fallback is at `lineage/0177:3-10`             | An upgrade step. A replay with a kernel from other settings                             | The replay: yes. The upgrade waits for RFC 0030, or needs a decision |
-| 3. A highest row limit below the request of the portal       | `src/portal/server/api.ts:202` asks for 10000, with no probe row as at `src/portal/server/api.ts:183` and `:209`. The handbook range is 1 to 10000 | A read in pages, or a build check that fails                                            | Yes                                                                  |
-| 4. A runtime change, then a pair of values that is not valid | One transaction in the CLI (`src/config/cli.js:72-89`). The output gives the changed keys and a parameter report                                   | "Applied" and "pending" in the output. The same result through `system_settings_change` | Yes                                                                  |
-| 5. Change the pacer back-off                                 | Fixed pauses in `qa/pacer-back-off.js:66` and `tests/pgtap/pacer.sql:103-104`                                                                      | Expected pauses that come from the fixture, not from the function                       | Yes. The default timing scenario of issue #23 stays the same         |
+| Scenario                                                     | Expected result                                                                                                                                                                                           | Exists now                                                                                                                                         | Missing                                                                                 | Possible under ADR A03                                                         |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 1. Build two times, then change only a batch limit           | The second build gives the same routine definitions. After the change, each batch path accepts the new limit and refuses a batch above it. The other definitions do not change.                           | `qa-build` uses the defaults only (`Makefile:28-32`). `loadSettings` takes `root` and `environment` (`src/config/settings.js:266`)                 | The render step, and a fixture outside the root                                         | Yes                                                                            |
+| 2. Upgrade, apply again, replay with other local settings    | The second upgrade appends no event. The replay gives the recorded definitions and jobs. A registered subscription keeps its recovery mode and limit. A group with no match gets the documented fallback. | The replay check. The append stores the recovery defaults in the body (`lineage/0008:129-134`). The fallback is at `lineage/0177:3-10`             | An upgrade step. A replay with a kernel from other settings                             | The replay: yes. The upgrade needs the upgrade step ("Open for the developer") |
+| 3. A highest row limit below the request of the portal       | A supported configuration shows each consumer, and no list is cut with no message. A combination that is not compatible fails before the deployment.                                                      | `src/portal/server/api.ts:202` asks for 10000, with no probe row as at `src/portal/server/api.ts:183` and `:209`. The handbook range is 1 to 10000 | A read in pages, or a build check that fails                                            | Yes                                                                            |
+| 4. A runtime change, then a pair of values that is not valid | Only the intended runtime state changes. Input that is not valid changes nothing, through the CLI and through the database entry point. The CLI output tells applied changes from pending changes.        | One transaction in the CLI (`src/config/cli.js:72-89`). The output gives the changed keys and a parameter report                                   | "Applied" and "pending" in the output. The same result through `system_settings_change` | Yes                                                                            |
+| 5. Change the pacer back-off                                 | The expected pauses, calculated apart from the function, change with the fixture. The default timing scenario of issue #23 gives the same result.                                                         | Fixed pauses in `qa/pacer-back-off.js:66` and `tests/pgtap/pacer.sql:103-104`                                                                      | Expected pauses that come from the fixture, not from the function                       | Yes                                                                            |
 
 ### Self-hosted PostgreSQL and RDS
 
 | Class                | Owner                                                     | Effective time                   | Self-hosted                                                                                          | RDS                                                                                                                 |
 | -------------------- | --------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Build                | The build. After a deployment, a login with `deriver_log` | The registration                 | `build/init/9-lineage.sql`, at the first start of the container (`compose.yaml:15-21`, `Dockerfile`) | The same file, by the setup administrator. No document gives a procedure for the init SQL on RDS                    |
+| Build                | The build. After a deployment, a login with `deriver_log` | The registration                 | `build/init/9-lineage.sql`, at the first start of the container (`compose.yaml:15-21`, `Dockerfile`) | The same file, by the setup administrator. The handbook and the SOPs give no procedure for the init SQL on RDS      |
 | `RUN` and `SCHEDULE` | A login with `writer_setting`, through `make config`      | The next run, or the commit      | The same                                                                                             | The same                                                                                                            |
 | `DATABASE`           | The setup administrator                                   | The setup, then each new session | `build/init/1-settings.sql` (`build.js:118-119`)                                                     | The same file. Not checked on a live instance (item `rds-probes`)                                                   |
 | `SERVER`             | The image, or the parameter group                         | A start of the server            | `build/postgresql.conf` goes into the sample file (`Dockerfile`), so only a new cluster gets it      | The parameter group, and a restart (handbook, chapter 1). `make config` only reports (`src/config/settings.js:401`) |
@@ -1014,9 +1026,11 @@ CPUs. The test: at the defaults, do the rendered definitions add work to a write
 **Recommendation (Claude Code): the capacity baseline does not block the item any more.**
 
 1. The baseline was there to limit the cost of the lookup. The decision removes the lookup.
-2. The item says that a quick run with a margin of 25 % cannot show a cost of 2 %.
-3. A comparison of the rendered definitions at the defaults with main is stronger evidence.
-   Scenario 1 gives it.
+2. The item said, before 2026-12-21, that a quick run with a margin of 25 % cannot show a
+   cost of 2 %.
+3. A comparison of the rendered definitions at the defaults with the definitions at the
+   commit before the work starts is stronger evidence. `Done when` of the item
+   `hot-path-settings` asks for it.
 4. If a definition of a write path gets new work, for example with R2, ADR A09 asks for the
    isolated step first. Only then the reference run applies again.
 
@@ -1028,24 +1042,24 @@ capacity-and-latency-on-reserved-cpus`, and that item gets the same `Blocks`.
 These documents describe the built system. They change with the build, not now (SOP 0014,
 rule 6):
 
-- SOP 0016, steps 1, 4 and 6, and SOP 0011, step 2;
-- the terms "Setting" and "Setting kind" of the ubiquitous language;
-- ADR A12, the text on `SCHEDULE`;
-- the handbook.
+- SOP 0016, steps 1, 4 and 6, and SOP 0011, step 2
+- the terms "Setting" and "Setting kind" of the ubiquitous language
+- ADR A12, the text on `SCHEDULE`
+- the handbook
 
 After a deployment, a change of a build setting needs `deriver_log`, not `writer_setting`
 (ADR C04, ADR B04). This is the owner of a build setting.
 
 ### Open for the developer
 
-- the pacer run length ("Pacer run length"), recommendation B1;
-- the form of the pacer schedule ("Job timing"), recommendation (a);
-- the values that the baseline does not place ("Map of each value");
+- the pacer run length ("Pacer run length"), recommendation B1
+- the form of the pacer schedule ("Job timing"), recommendation (a)
+- the values that the baseline does not place ("Map of each value")
 - the identifiers, the old config files and a key that moves to `build` ("Identity and
-  migration");
-- the render step ("Registration and replay"), recommendation R1;
-- the upgrade step: now, or with RFC 0030 (ADR A03 defers it);
-- the capacity baseline ("Capacity baseline"), recommendation: no block.
+  migration")
+- the render step ("Registration and replay"), recommendation R1
+- the upgrade step ("Registration and replay"), recommendation: a narrow step now
+- the capacity baseline ("Capacity baseline"), recommendation: no block
 
 ## Decision
 

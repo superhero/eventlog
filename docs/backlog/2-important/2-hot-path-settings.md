@@ -1,5 +1,5 @@
-As an operator, I want the body limit, the batch limit, the highest row limit and the write
-retry as build settings, so that one config file holds them and no call reads a setting.
+As an operator, I want the body limit, the batch limit and the write retry as build settings,
+so that one config file holds them and no call reads a setting.
 
 Now these values are constants in the lineage. The schema has two levels and no `build`
 object. The developer decided on 2026-12-21 that they are build settings (issue #22).
@@ -13,11 +13,13 @@ object. The developer decided on 2026-12-21 that they are build settings (issue 
   baseline.
 - **Done when:**
   - The schema, the defaults and the loader have the objects `build` and `runtime`.
-  - The four values are build settings.
+  - The body limit, the batch limit, the retry attempts and the retry pause are build
+    settings.
   - Scenario 1 of RFC 0058, "Evidence", passes with a fixture that reads no file and no
     variable of the developer.
   - RFC 0058 lists each difference between the rendered definitions at the defaults and
-    main, and no difference adds work to a write path.
+    the definitions at the commit before the work starts. No difference adds work to a
+    write path.
   - `make check` passes.
 - **Estimate:**
   - Process time: about 40 minutes.
