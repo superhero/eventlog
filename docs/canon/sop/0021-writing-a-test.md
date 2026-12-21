@@ -26,7 +26,9 @@ This SOP gives the test code: pgTAP tests (`tests/pgtap/*.sql`) and integration 
    | A poll of `pg_locks` or `pg_stat_activity` | a state that stays, such as a held lock | it misses a short state                                    |
 
 4. **Synchronize on a state, not on a sleep.** Wait until a row, a lock or a message exists.
-   A limit on a wait only stops a hang.
+   A limit on a wait only stops a hang. A session in an open transaction reads
+   `pg_stat_activity` once, and sees that copy until the transaction ends. Thus poll
+   `pg_locks`, or poll `pg_stat_activity` from a session with no open transaction.
 5. **Prove silence with a barrier.** After the window, commit a later notification on the
    same channel, wait for it, then compare the full list. PostgreSQL delivers the
    notifications of different transactions in commit order.

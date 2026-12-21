@@ -1,7 +1,8 @@
 # RFC 0066: Deterministic tests
 
-2026-12-17 · Developer and Claude Code · Outcome: Accepted; SOP 0021, the pacer back-off
-probe counts each try
+2026-12-17 to 2026-12-22 · Developer and Claude Code · Outcome: Accepted; SOP 0021, the pacer
+back-off probe counts each try, pgTAP counts the retries of the consumer entry points, and a
+probe covers a failing schedule
 
 ## Job
 
@@ -62,8 +63,9 @@ missing:
    falsely. No run failed for this cause. Fixed now: pgTAP
    `write-retry.sql` counts three attempts of SQLSTATE 55P03 for a single append and for a due
    batch, with the existing sequence. The three scenarios that the probes prove only in part
-   have the tag `@partial`. Open: the consumer entry points, and an append that succeeds on a
-   later attempt, with no timer (backlog `consumer-retry-attempt-count`).
+   have the tag `@partial`. Since 2026-12-22 pgTAP also counts the consumer entry points, and
+   an append that succeeds on attempt 3, and the probes have no timer ("Retry counts and the
+   failing schedule").
 5. **Connection watcher: no change.** 41 recorded runs of `qa/connections-closed.js` found the
    closure in at most 1091 ms (limit 3000 ms), with a run length of 4003 to 4076 ms (limit
    5500 ms). No run failed. The run length and "within about one interval" are outcomes of
@@ -114,12 +116,52 @@ commit: one check for 897063b, and one check for 284c7c7 and 8a63d40 together. A
 review, the probe sorts the messages by their level, and pgTAP proves that the old expression
 is gone from the pacer; `make check` passed again.
 
+## Retry counts and the failing schedule
+
+Done on 2026-12-22 for the backlog item `consumer-retry-attempt-count` (issue #27).
+
+- **Consumer entry points.** Five have a retry, not the three of the earlier feature:
+  register, confirm, unregister, the handling of a dead letter, and the unregistration of
+  another consumer. A fixture trigger raises 55P03 on the coordination events of one group.
+  pgTAP `write-retry.sql` counts three attempts for each, with the sequence of the fixture.
+  The consumer registers before the fixture exists, so the connection is online for the
+  unregistration of another consumer.
+- **An append that succeeds on attempt 3.** The fixture fails only the first attempts when
+  the body has `failures`. With 2 failures, the append stores one event on attempt 3 and
+  returns its ID. A policy of 2 attempts raises 55P03, and a policy of 4 attempts fails the
+  counts.
+- **No timer in the probes.** `qa/write-api.js` and `qa/transactions.js` do not read an
+  elapsed time as a count (SOP 0021, step 6). The release case of `qa/write-api.js` commits
+  when `pg_locks` shows that the writer waits. It uses the lock timeout of the connection
+  (5000 ms): with 100 ms, the commit must come within about 350 ms, also when the probe waits
+  for a state. Thus this case proves a release in the first wait, and pgTAP owns the claim
+  "a later attempt". The idempotent append of the same probe also waits for that state, not
+  for 200 ms.
+- **Snapshot of the activity view.** A session in an open transaction reads
+  `pg_stat_activity` once, and sees that copy until the transaction ends. `pg_locks` is live.
+  The observer of the release case holds the lock in an open transaction, so it polls
+  `pg_locks` (SOP 0021, step 4).
+- **Failing schedule.** The probe `qa/pacer-failing-schedule.js` holds the schedule lock of a
+  due schedule, and runs the pacer with a lock timeout of 20 ms. It counts each try from the
+  DEBUG messages, and cancels the run at try 7. It asserts the numbers of tries 1 to 7, the
+  pauses 0.2, 0.4, 0.8, 1.6, 3.2, 6.4 and 10 s, that no try comes before its pause ends, one
+  warning with SQLSTATE 55P03, and no "schedule run". It is a new probe, so the timing probe
+  of the groups, proved under load, does not change. It has no upper bound and no count in a
+  time, so step 9 of SOP 0021 does not apply.
+- **First run:** `[try, seconds after try 1, pause]`: `[1, 0, 0.2]`, `[2, 0.228, 0.4]`,
+  `[3, 0.658, 0.8]`, `[4, 1.490, 1.6]`, `[5, 3.132, 3.2]`, `[6, 6.396, 6.4]`,
+  `[7, 12.849, 10]`. `make check-integration ONLY=write-api,transactions,pacer-failing-schedule`
+  passed in 131 s, with 34 of 34 pgTAP tests of `write-retry.sql`.
+  `make check` passed in 692 s.
+
 ## Open work
 
-- Backlog `consumer-retry-attempt-count`: count the attempts of the consumer entry points, and
-  prove one append that succeeds on a later attempt.
-- The warning, the DEBUG messages and the back-off of a failing schedule have no test
-  (`@untested` in `tests/pacing-and-due-work.feature`). The same backlog item tracks it.
+- No test proves the pauses of 20 and 30 ms of the retry. One scenario keeps `@partial` for
+  them.
+- No test counts the attempts of these wrappers: `log_insert_and_queue_with_retry`,
+  `log_insert_and_queue_due_with_retry`, `log_insert_and_queue_batch_with_retry`,
+  `concurrent_indexes_schedule_with_retry`, `login_profiles_save_with_retry` and
+  `system_settings_change_with_retry`.
 
 ## Token use
 
@@ -127,3 +169,6 @@ The estimate of the backlog item was 150k to 300k tokens. The work used about 50
 270k for the plan, about 160k for the implementation, and the review. A stop of the login
 interrupted the implementation for about 44 hours; the process time of the work was about
 2 hours.
+
+The backlog item `consumer-retry-attempt-count` had an estimate of 100k to 200k tokens. The
+work used about 205k tokens for the plan, and about 120k tokens for the implementation.

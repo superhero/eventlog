@@ -209,7 +209,9 @@ Decisions taken during the build, where the plan left a detail open.
   event-sourced state changes. The pacer takes an optional run time, so a probe runs it for
   3 s against a held group lock, and gets one warning. Since 2026-12-17 the probe
   `qa/pacer-back-off.js` runs it for 36 s, and counts each try from a DEBUG message of the
-  pacer. The pause is the function `consumer_queues_pace_pause` (RFC 0066).
+  pacer. The pause is the function `consumer_queues_pace_pause` (RFC 0066). Since 2026-12-22
+  the probe `qa/pacer-failing-schedule.js` does the same for a schedule against its held
+  schedule lock, up to try 7 (RFC 0066).
 - **Replay test.** pgTAP `pacing-replay.sql` builds a history with a paced group, live and
   stepped assignments, due work, expiries and a schedule with three missed runs. It removes
   the history's events and rows, and inserts the stored events again in event_id order. The

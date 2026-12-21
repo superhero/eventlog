@@ -52,5 +52,6 @@ retries transient failures and stays private to its role. A new entry point must
 9. **Test it**: success, the raised error with its SQLSTATE, nothing stored after a failure,
    a retried lock timeout, and denial for other roles. Use `tests/pgtap/` for behavior in
    one session (`tests/pgtap/write-retry.sql` for the retry) and `qa/write-api.js` for
-   behavior seen from another session.
+   behavior seen from another session. A new entry point with a retry gets its count of three
+   attempts in `tests/pgtap/write-retry.sql`.
 10. **Prepare the change** (SOP 0005).
