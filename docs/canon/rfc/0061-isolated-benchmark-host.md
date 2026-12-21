@@ -601,6 +601,41 @@ comment: the source claims are verified, and the decision stays with the develop
 
 `d48c637` added this table for all issues.
 
+### Validity of each metric in a comparison (2026-12-22, issue #14)
+
+`compareReports` gives each metric of a cell a validity, from the flags of its measurements
+(`flagRules` in `qa/capacity-core.js`). SOP 0006, step 6, has the table of the 10 flags.
+
+- **Rule:** one sample with a flag is sufficient, in the reference or in a report. A rerun in
+  the same comparison does not replace it. RFC 0036 (L1) and RFC 0055 replace a sample that is
+  not valid. The comparison is stricter, so it needs no rule for which reports count.
+- **Verdict:** a metric that is not valid gets no change and no margin flag. `make
+  bench-compare` exits 1 when a rate or a CPU time for each event is not valid. It only shows
+  the p95 and the p99, so they do not change the status. `MODE=profile` keeps its status.
+- **New metric:** the p99 shows beside the p95, so `insufficient_p99_samples` has a metric.
+  The p50 is not compared.
+- **`cpu_quota_saturated`:** it makes only the latency not valid, as SOP 0006 and
+  `tests/event-capacity.feature` say. RFC 0055 also made the rate void for its comparison. At
+  0.5 CPU, 315 of 357 load samples of the reference of 2026-11-29 have this flag, so the same
+  rule here leaves no verdict.
+- **Not covered:** a recovery measurement records no flags, so its time is always valid.
+  `append-failing` has no commit latency, so its p95 and p99 are never valid. No automated
+  test runs `qa/capacity-compare.js`.
+- **Evidence:**
+  - `make lint` (189 s) runs `qa/capacity-core.test.js`: one test for each flag, a flag with
+    no rule, a clean cell, a mixed cell and a rerun. 93 tests passed.
+  - Four mutations each failed the tests: no guard on the rate change (6 tests), no rule for
+    `generator_limited` (2), no default for a flag with no rule (1), and no default for a row
+    with no flags (2).
+  - The format 2 smoke of 2026-12-16 compared with itself exits 0: 24 cells, 0 flagged, 0
+    with a rate or a CPU time that is not valid, and 10 lines with `NOT VALID:
+    insufficient_p99_samples`. With `generator_limited` in one sample of a copy, the cell
+    prints with `NOT VALID: generator_limited in report 1 (rate, cpu/event, p95, p99)`, the
+    hint gives `ONLY=append-distinct`, and the recipe fails.
+  - `make check` passed (682 s).
+- **Work:** AI work about 140k tokens for the plan; the implementation is not measured. The
+  estimate was 60k to 120k tokens.
+
 ## Not measured
 
 - The level 3 commands.

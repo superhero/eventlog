@@ -493,14 +493,18 @@ PERFORMANCE
       Prints the flagged cells (ALL=1 prints every cell), the cells in one
       report only, and a ready-made rerun of the flagged workloads. With a
       rerun as the second REPORT, a margin flag stands only when both runs
-      show it; errors and failed recoveries stand from either. Exits 1 when a
-      cell is flagged or a report is not complete.
+      show it; errors and failed recoveries stand from either. A flag of a
+      measurement, such as generator_limited, makes metrics of its cell not
+      valid (SOP 0006). Such a metric gets no verdict, and its cell prints
+      with NOT VALID and the reasons. Exits 1 when a cell is flagged, a rate
+      or a CPU time per event is not valid, or a report is not complete.
       The reports must have the same conditions: the limits, the CPUs, the
       versions, the settings and the protocol of the run. Otherwise the
       comparison is inconclusive, with the reasons, and exits 1. A report of
       format 1 records no conditions. MODE=profile compares two profiles:
       only the conditions that VARY names can differ, each cell is printed,
-      and only errors and a failed recovery are flagged, with exit 1.
+      and only errors and a failed recovery are flagged, with exit 1. A
+      metric that is not valid shows there too, with no change of the exit.
 
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's

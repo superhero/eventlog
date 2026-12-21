@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility } from './capacity-core.js';
+import { readFileSync } from 'node:fs';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -261,4 +262,126 @@ test('compare reports with a reference cell by cell, and flag the cells above th
   assert.equal(planned.reports[0].rate, null);
   assert.throws(() => compareReports(reference, { status: 'complete' }), /report 1 is not a capacity report/);
   assert.throws(() => compareReports({ status: 'failed' }, report), /the reference is not a capacity report/);
+});
+
+// One cell, publish-fanout with 1 writer. The report is 30 % slower and uses 50 % more CPU for
+// each event, so a valid cell has both margin flags.
+const validityLoad = (flags, changes = {}) => ({ workload: { name: 'publish-fanout', failing: false }, variant: 'check', writers: 1, repetition: 1, committed_events_per_second: 100,
+  database_cpu_usec_per_event: 1000, latency: { p95_ms: 2, p99_ms: 3 }, sql_errors: 0, consumer_errors: 0, ...flags ? { flags } : {}, ...changes });
+const slower = (flags, changes = {}) => validityLoad(flags, { committed_events_per_second: 70, database_cpu_usec_per_event: 1500, ...changes });
+const validityCell = (reference, reports) =>
+{
+  const result = compareReports({ measurements: [reference].flat() }, [reports].flat().map(rows => ({ measurements: [rows].flat() })));
+  return { result, cell: result.cells[0], notValid: cellMetrics.filter(metric => !result.cells[0].validity[metric].valid) };
+};
+
+test('each flag that the capacity run sets has a validity rule', () =>
+{
+  const set = [...readFileSync(new URL('./capacity.js', import.meta.url), 'utf8').matchAll(/flags\.push\(['"](\w+)['"]\)/gu)].map(match => match[1]);
+  assert.deepEqual([...new Set(set)].sort(), Object.keys(flagRules).sort());
+  for (const metrics of Object.values(flagRules)) assert.ok(metrics.every(metric => cellMetrics.includes(metric)));
+  assert.ok(judgedMetrics.every(metric => cellMetrics.includes(metric)));
+});
+
+test('a cell with no flags is valid in each metric, and is judged', () =>
+{
+  // No `flags` field, as in a report that records none, and an empty list.
+  for (const flags of [null, []])
+  {
+    const { result, cell, notValid } = validityCell(validityLoad(flags), slower(flags));
+    assert.deepEqual(notValid, []);
+    assert.deepEqual(cell.validity, { rate: { valid: true, reasons: [] }, cpu_usec_per_event: { valid: true, reasons: [] }, p95_ms: { valid: true, reasons: [] }, p99_ms: { valid: true, reasons: [] } });
+    assert.deepEqual(cell.flags, ['rate -30%', 'cpu/event +50%']);
+    assert.deepEqual(cell.not_valid, []);
+    assert.deepEqual(result.not_valid, []);
+    assert.equal(notValidText(cell), '');
+    assert.deepEqual([cell.reference.p99_ms, cell.reports[0].p99_ms], [3, 3]);
+  }
+  // A recovery records no flags: its time is valid.
+  const recovery = ms => ({ kind: 'recovery', workload: { name: 'recover-crash-terminate' }, variant: 'check', writers: 1, repetition: 1, recovered: true, recovery_ms: ms, sql_errors: 0, consumer_errors: 0 });
+  const recovered = compareReports({ measurements: [recovery(110)] }, { measurements: [recovery(300)] });
+  assert.deepEqual(recovered.cells[0].validity, { recovery_ms: { valid: true, reasons: [] } });
+  assert.deepEqual(recovered.cells[0].flags, ['recovery 2.7x']);
+  assert.deepEqual(recovered.not_valid, []);
+});
+
+// The metrics that each flag makes not valid, and the margin flags that stay.
+const flagCases = [
+  ['generator_limited', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+  ['generator_allocation_limited', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+  ['explain_pass', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+  ['pacer_not_running', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+  ['database_resource_counters_unavailable', ['cpu_usec_per_event', 'p95_ms', 'p99_ms'], ['rate -30%']],
+  ['cpu_quota_saturated', ['p95_ms', 'p99_ms'], ['rate -30%', 'cpu/event +50%']],
+  ['insufficient_p95_samples', ['p95_ms'], ['rate -30%', 'cpu/event +50%']],
+  ['insufficient_p99_samples', ['p99_ms'], ['rate -30%', 'cpu/event +50%']],
+  ['pace_window_exceeded', [], ['rate -30%', 'cpu/event +50%']],
+  ['pace_delivered_below_90_percent', [], ['rate -30%', 'cpu/event +50%']],
+  // A flag with no rule: no decision exists, so no metric is valid.
+  ['a_new_flag', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+];
+
+test('the test of the flags has each flag with a rule', () =>
+{
+  assert.deepEqual(flagCases.map(([flag]) => flag).sort(), [...Object.keys(flagRules), 'a_new_flag'].sort());
+});
+
+for (const [flag, expected, flags] of flagCases)
+{
+  test(`the flag ${flag} makes these metrics not valid: ${expected.join(', ') || 'none'}`, () =>
+  {
+    // The flag in the report, in the reference, and in one of three samples of the reference.
+    const sides = [[validityLoad([]), slower([flag]), 'report 1'], [validityLoad([flag]), slower([]), 'the reference'],
+      [[validityLoad([]), validityLoad([flag]), validityLoad([])], slower([]), 'the reference']];
+    for (const [reference, report, side] of sides)
+    {
+      const { result, cell, notValid } = validityCell(reference, report);
+      // A metric that is not valid gets no change and no margin flag: it is not a regression.
+      assert.deepEqual({ side, notValid, flags: cell.flags }, { side, notValid: expected, flags });
+      for (const metric of expected) assert.deepEqual(cell.validity[metric].reasons, [`${flag} in ${side}`]);
+      assert.equal(cell.reports[0].rate_change === null, expected.includes('rate'));
+      assert.equal(cell.reports[0].cpu_change === null, expected.includes('cpu_usec_per_event'));
+      // It is not clean: the cell is in not_valid when a judged metric is not valid.
+      assert.deepEqual(cell.not_valid, expected.filter(metric => judgedMetrics.includes(metric)));
+      assert.equal(result.not_valid.length, expected.some(metric => judgedMetrics.includes(metric)) ? 1 : 0);
+      // The values stay in the result.
+      assert.deepEqual([cell.reference.rate, cell.reports[0].rate, cell.reports[0].cpu_usec_per_event], [100, 70, 1500]);
+    }
+  });
+}
+
+test('a cell with different flags on each side: each metric has its own reasons', () =>
+{
+  const { result, cell } = validityCell(validityLoad(['cpu_quota_saturated']), slower(['database_resource_counters_unavailable', 'insufficient_p99_samples'], { database_cpu_usec_per_event: null, sql_errors: 2 }));
+  assert.deepEqual(cell.validity, {
+    rate: { valid: true, reasons: [] },
+    cpu_usec_per_event: { valid: false, reasons: ['database_resource_counters_unavailable in report 1'] },
+    p95_ms: { valid: false, reasons: ['cpu_quota_saturated in the reference', 'database_resource_counters_unavailable in report 1'] },
+    p99_ms: { valid: false, reasons: ['cpu_quota_saturated in the reference', 'database_resource_counters_unavailable in report 1', 'insufficient_p99_samples in report 1'] } });
+  // The valid rate is judged, and the errors count with each flag.
+  assert.deepEqual(cell.flags, ['rate -30%', 'errors 2']);
+  assert.deepEqual(cell.hard, ['errors 2']);
+  assert.deepEqual(cell.not_valid, ['cpu_usec_per_event']);
+  assert.deepEqual(result.flagged, [cell]);
+  assert.deepEqual(result.not_valid, [cell]);
+  assert.equal(notValidText(cell), 'database_resource_counters_unavailable in report 1 (cpu/event, p95, p99); cpu_quota_saturated in the reference (p95, p99); insufficient_p99_samples in report 1 (p99)');
+});
+
+test('a rerun does not make a metric valid, and a cell with one side or with plans only is not judged', () =>
+{
+  // The first report has the flag. The rerun is valid and slow, but the rate gets no verdict.
+  const rerun = validityCell(validityLoad([]), [slower(['generator_limited']), slower([])]);
+  assert.deepEqual(rerun.cell.validity.rate, { valid: false, reasons: ['generator_limited in report 1'] });
+  assert.deepEqual(rerun.cell.flags, []);
+  assert.deepEqual(rerun.cell.reports.map(report => report.rate_change), [null, null]);
+  assert.deepEqual(rerun.cell.not_valid, ['rate', 'cpu_usec_per_event']);
+  assert.equal(notValidText(rerun.cell), 'generator_limited in report 1 (rate, cpu/event, p95, p99)');
+  // A cell that only the report has: its validity shows, but no metric is judged.
+  const alone = compareReports({ measurements: [] }, { measurements: [slower(['generator_limited'])] });
+  assert.equal(alone.cells[0].validity.rate.valid, false);
+  assert.deepEqual([alone.cells[0].not_valid, alone.not_valid], [[], []]);
+  // A plans-only report has no rate to judge, also when the reference has the flag.
+  const plans = compareReports({ measurements: [validityLoad(['generator_limited'])] }, { measurements: [{ workload: { name: 'publish-fanout' }, variant: 'check', writers: 0, repetition: 1, flags: [] }] });
+  assert.equal(plans.cells[0].plans_only, true);
+  assert.deepEqual([plans.cells[0].not_valid, plans.not_valid], [[], []]);
 });

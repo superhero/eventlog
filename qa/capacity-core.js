@@ -359,6 +359,39 @@ export function reportCompatibility(reference, reports, vary = [])
   return { compatible: !reasons.length, reasons: [...new Set(reasons)], varied };
 }
 
+// The metrics of a load cell, and the metrics that a comparison judges against the margin. It
+// only shows the others.
+export const cellMetrics = ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'];
+export const judgedMetrics = ['rate', 'cpu_usec_per_event'];
+
+// The metrics of a cell that each flag of a measurement makes not valid (SOP 0006, step 6;
+// RFC 0036, L1). Each flag that qa/capacity.js sets has a rule here. A flag with no metric is a
+// result of the workload, not a limit of the measurement. Errors, the plans and the buffers of a
+// list read, and a recovery stay valid with each flag.
+export const flagRules = {
+  // The load generator, not the database, set the limit of the window.
+  generator_limited: cellMetrics, generator_allocation_limited: cellMetrics,
+  // The plans of an explain pass cost time.
+  explain_pass: cellMetrics,
+  // No pacer job assigned the paced work, so the window did not do the work of the workload.
+  pacer_not_running: cellMetrics,
+  // The CPU time has no value, and the use of the quota is not known.
+  database_resource_counters_unavailable: ['cpu_usec_per_event', 'p95_ms', 'p99_ms'],
+  // At the quota, the latency shows the throttling of the container.
+  cpu_quota_saturated: ['p95_ms', 'p99_ms'],
+  insufficient_p95_samples: ['p95_ms'], insufficient_p99_samples: ['p99_ms'],
+  pace_window_exceeded: [], pace_delivered_below_90_percent: [],
+};
+
+// The metrics of a cell that are not valid, as text: each reason once, with its metrics.
+export function notValidText(cell)
+{
+  const labels = { rate: 'rate', cpu_usec_per_event: 'cpu/event', p95_ms: 'p95', p99_ms: 'p99', recovery_ms: 'recovery' };
+  const metrics = new Map();
+  for (const [metric, { reasons }] of Object.entries(cell.validity)) for (const reason of reasons) metrics.set(reason, [...metrics.get(reason) ?? [], labels[metric]]);
+  return [...metrics].map(([reason, names]) => `${reason} (${names.join(', ')})`).join('; ');
+}
+
 // Compares one or more reports with a reference report, cell by cell: the same workload,
 // variant and writer count. Each side's repetitions are reduced to their median, so a full
 // run serves as the reference for a quick run (SOP 0006). A cell is flagged when a report
@@ -369,10 +402,16 @@ export function reportCompatibility(reference, reports, vary = [])
 // its flagged workloads, these flags stand only when every report that holds the cell shows
 // them: about one sample in twenty is more than 20 % off its median. Errors and a failed
 // recovery are flagged from any report, also in a cell that the reference lacks. These hard
-// flags are also in `hard`, because a comparison of profiles shows only them. The p95
-// latency is shown, not flagged: it moves with the load on the machine more than the rate
-// does. A plans-only report (writers 0) is compared with the reference cell with the fewest
-// writers, which carries the same plans.
+// flags are also in `hard`, because a comparison of profiles shows only them. The p95 and
+// the p99 latency are shown, not flagged: they move with the load on the machine more than
+// the rate does. A plans-only report (writers 0) is compared with the reference cell with the
+// fewest writers, which carries the same plans.
+// Each metric of a cell has a validity (flagRules). A metric is valid only when no sample of the
+// cell, in the reference or in a report, has a flag that makes it not valid. A flag with no rule
+// makes each metric not valid. A measurement with no `flags` field has no flags. A metric that
+// is not valid gets no change and no margin flag. A matched cell with a load sample in a report
+// and a judged metric that is not valid is in `not_valid`: it is not a regression, and it is
+// not clean.
 export function compareReports(reference, reports, margin = 0.25)
 {
   const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
@@ -406,12 +445,15 @@ export function compareReports(reference, reports, margin = 0.25)
       if (kind === 'recovery') return { recovered: side.every(row => row.recovered), recovery_ms: median(side.map(row => row.recovery_ms)), errors };
       const first = side[0];
       return { rate: median(side.map(row => test.failing ? row.failures_per_second : row.committed_events_per_second)),
-        cpu_usec_per_event: median(side.map(row => row.database_cpu_usec_per_event)), p95_ms: median(side.map(row => row.latency?.p95_ms)), errors,
+        cpu_usec_per_event: median(side.map(row => row.database_cpu_usec_per_event)), p95_ms: median(side.map(row => row.latency?.p95_ms)), p99_ms: median(side.map(row => row.latency?.p99_ms)), errors,
         plans: first.plans ? Object.fromEntries(Object.entries(first.plans).map(([label, plan]) => [label, { index: plan.index, sorted: plan.sorted, buffers: median(side.map(row => row.plans?.[label]?.buffers)) }])) : null };
     };
     const cell = { workload: test.name, variant: rows[0].variant, writers: Number(id.split('\t')[2]), kind, plans_only: present.some(rows => rows[0].writers === 0 && rows[0].writers !== Number(id.split('\t')[2])),
-      reference: summary(before), reports: after.map(summary), flags: [] };
+      reference: summary(before), reports: after.map(summary), flags: [], not_valid: [] };
     cells.push(cell);
+    const reasons = metric => [before, ...after].flatMap((side, index) => [...new Set(side.flatMap(row => row.flags ?? []))]
+      .filter(flag => (Object.hasOwn(flagRules, flag) ? flagRules[flag] : cellMetrics).includes(metric)).map(flag => `${flag} in ${index ? `report ${index}` : 'the reference'}`));
+    cell.validity = Object.fromEntries((kind === 'recovery' ? ['recovery_ms'] : cellMetrics).map(metric => [metric, { valid: !reasons(metric).length, reasons: reasons(metric) }]));
     // Hard evidence from any report, with or without a reference cell.
     const hard = [];
     for (const report of cell.reports.filter(Boolean))
@@ -425,6 +467,8 @@ export function compareReports(reference, reports, margin = 0.25)
       cell.flags = cell.hard;
       continue;
     }
+    // A plans-only report has no rate and no CPU time to judge.
+    if (kind === 'load' && present.some(rows => rows.some(row => row.writers > 0))) cell.not_valid = judgedMetrics.filter(metric => !cell.validity[metric].valid);
     // Flags within the margin, kept only when every report shows the same kind.
     const judged = cell.reports.filter(Boolean).map(report =>
     {
@@ -434,8 +478,8 @@ export function compareReports(reference, reports, margin = 0.25)
         if (report.recovered && Number.isFinite(cell.reference.recovery_ms) && report.recovery_ms > 2 * cell.reference.recovery_ms && report.recovery_ms > cell.reference.recovery_ms + 100) flags.push(['recovery', `recovery ${(report.recovery_ms / cell.reference.recovery_ms).toFixed(1)}x`]);
         return flags;
       }
-      report.rate_change = change(cell.reference.rate, report.rate);
-      report.cpu_change = change(cell.reference.cpu_usec_per_event, report.cpu_usec_per_event);
+      report.rate_change = cell.validity.rate.valid ? change(cell.reference.rate, report.rate) : null;
+      report.cpu_change = cell.validity.cpu_usec_per_event.valid ? change(cell.reference.cpu_usec_per_event, report.cpu_usec_per_event) : null;
       if (report.rate_change !== null && report.rate_change < -margin) flags.push(['rate', `rate ${percent(report.rate_change)}`]);
       if (report.cpu_change !== null && report.cpu_change > margin) flags.push(['cpu/event', `cpu/event ${percent(report.cpu_change)}`]);
       for (const [label, plan] of Object.entries(report.plans ?? {}))
@@ -451,5 +495,5 @@ export function compareReports(reference, reports, margin = 0.25)
     const agreed = judged[0].filter(([flag]) => judged.every(flags => flags.some(([other]) => other === flag)));
     cell.flags = [...new Set([...agreed.map(([, text]) => text), ...hard])];
   }
-  return { margin, cells, flagged: cells.filter(cell => cell.flags.length), hard: cells.filter(cell => cell.hard.length) };
+  return { margin, cells, flagged: cells.filter(cell => cell.flags.length), hard: cells.filter(cell => cell.hard.length), not_valid: cells.filter(cell => cell.not_valid.length) };
 }

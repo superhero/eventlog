@@ -59,7 +59,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    earlier report, read only, for the historical Ajv results. `make bench` (`@qa:capacity`)
    flags a window when the load generator uses 90 % of its CPU quota or more, when a
    percentile has too few samples (p95 under 200, p99 under 1000), and, with a CPU quota,
-   when the database uses 95 % of it. Its writers use the timeouts below. `CPUSET`,
+   when the database uses 95 % of it. Step 6 gives the metrics that each flag makes not
+   valid. Its writers use the timeouts below. `CPUSET`,
    `CGROUP_PARENT`, `CPU` and `MEMORY` set the database container of `make bench` and
    `make bench-latency`, as in `make bench-micro`. `make bench-micro` (`@qa:microbench`) has
    the control rule in step 6. The latency comparison uses, for
@@ -111,8 +112,34 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - `make bench-compare REFERENCE=<last full run of main> REPORT=<file>` judges the quick
      run against the full run, cell by cell: the rate, the database CPU per event, errors,
      the index and buffers of each list read, and each recovery. A cell is flagged above
-     the margin, 25 % by default. It exits 1 when a cell is flagged or a run is not
-     complete.
+     the margin, 25 % by default. It also shows the p95 and the p99, with no verdict. It
+     exits 1 when a cell is flagged, a judged metric is not valid, or a run is not complete.
+   - A flag of a measurement makes metrics of its cell not valid (`flagRules` in
+     `qa/capacity-core.js`). One sample with the flag is sufficient, in the reference or in
+     a report. A measurement with no flags is valid.
+
+     | Flag                                                      | Not valid                     | Cause                                                             |
+     | --------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------- |
+     | `generator_limited`, `generator_allocation_limited`       | rate, CPU per event, p95, p99 | The load generator set the limit of the window, not the database. |
+     | `explain_pass`                                            | rate, CPU per event, p95, p99 | The plans of an explain pass cost time.                           |
+     | `pacer_not_running`                                       | rate, CPU per event, p95, p99 | No pacer job assigned the paced work.                             |
+     | `database_resource_counters_unavailable`                  | CPU per event, p95, p99       | The CPU time has no value, and the use of the quota is not known. |
+     | `cpu_quota_saturated`                                     | p95, p99                      | The latency shows the throttling of the container.                |
+     | `insufficient_p95_samples`                                | p95                           | The window has fewer than 200 samples.                            |
+     | `insufficient_p99_samples`                                | p99                           | The window has fewer than 1000 samples.                           |
+     | `pace_window_exceeded`, `pace_delivered_below_90_percent` | none                          | A result of the paced workload, not a limit of the measurement.   |
+     | A flag with no rule                                       | rate, CPU per event, p95, p99 | No decision exists for the flag.                                  |
+
+     Errors, the plans and the buffers of a list read, and a recovery stay valid.
+   - A metric that is not valid gets no verdict. It is not a regression, and its cell is not
+     clean. `bench-compare` prints the cell with `NOT VALID:`, the reasons and the metrics.
+     It judges the rate and the CPU per event, so it exits 1 when one of them is not valid.
+     It only shows the p95 and the p99, so they do not change the status.
+   - A rerun in the same comparison does not make a metric valid, so that comparison keeps
+     its status 1. Remove the cause and run the workloads again, with the `ONLY=` list that
+     `bench-compare` prints. Then compare the new report alone: that comparison gives the
+     verdict of the cell. A flag in the reference needs a new reference. Never remove a flag
+     or change a rule after a run to accept its result.
    - The reports must have the same conditions (`conditionFields` in `qa/capacity-core.js`,
      issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
      the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
@@ -125,7 +152,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
      `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
      its error count, and gives no regression verdict. It flags only errors and a failed
-     recovery, and exits 1 when a cell has one.
+     recovery, and exits 1 when a cell has one. It also prints `NOT VALID:` for a cell,
+     which does not change its status.
 
    - A flag is not yet a regression. About one sample in twenty is more than 20 % off its
      cell's median, so two or three flags are expected in each quick run. Rerun only the

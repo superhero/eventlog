@@ -14,6 +14,7 @@ Feature: Bounded event publication capacity curves
   workloads below 10,000,000 rows once each with 1 and 4 writers, PROFILE=history the
   history workloads only, and ONLY=<workload>,<workload> a selection. make bench-compare
   flags the cells of a report that fall behind a reference report by more than a margin.
+  A metric with a flag that makes it not valid gets no verdict, and its cell is not clean (SOP 0006).
   Reports and historical measurements live in ignored .agents/benchmarks/capacity.
   Capacity runs are opt-in and are never added to the normal QA pipeline.
   No latency SLA or throughput pass threshold is assumed.
