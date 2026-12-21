@@ -3,17 +3,21 @@
 // of each event from the database at the end. A kill with SIGKILL ends the process, and a new
 // process starts. A kill with pg_terminate_backend ends only the connection: the SDK helper of
 // the process connects again as a new consumer (RFC 0057, option G).
+import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type pg from 'pg';
 import { delay, exitUnregistered, random, settleMilliseconds } from './protocol.ts';
-import type { ConfirmProfile, ConsumerMessage, ConsumerSettings, ProducerItem, ProducerMessage, ProducerSettings } from './protocol.ts';
+import type { ConfirmProfile, ConsumerMessage, ConsumerSettings, ProducerItem, ProducerMessage, ProducerSettings, TestMessage } from './protocol.ts';
+
+export type Refusal = Extract<ConsumerMessage, { type: 'refused' }>;
 
 export type RecoveryMode = 'NO_RECOVERY' | 'ACK_RECOVERY' | 'DLQ_RECOVERY';
 export type KillMethod = 'SIGKILL' | 'terminate';
 // How a consumer process died: killed by the test, stopped by a poison item, an unregistration,
 // a failure, or stopped at the end of the run. A pg_terminate_backend does not end the process.
-export type DeathCause = 'SIGKILL' | 'poison' | 'unregistered' | 'failed' | 'stopped';
+// A graceful stop of the test (stop() of the helper, then code 0) is not a death.
+export type DeathCause = 'SIGKILL' | 'poison' | 'unregistered' | 'failed' | 'stopped' | 'graceful';
 // The targeted kills: in a task of an item without a deadline, in a task of an item with a
 // deadline, and before the confirmation of a consumer that confirms late.
 export type Target = 'task' | 'deadline task' | 'before confirmation';
@@ -31,9 +35,23 @@ export interface Consumer
   killedBy?: KillMethod;
   stopped?: boolean;
   cause?: DeathCause;
+  code?: number | null;
   // The events that it took and did not finalize.
   holds: Set<string>;
   exited: Promise<void>;
+  // The test asked for a graceful stop, and the process reported its end.
+  stopping?: boolean;
+  sawStopped?: boolean;
+  // The test unregistered it from another connection, and the process reported it.
+  unregisteredByTest?: boolean;
+  sawUnregistered?: boolean;
+  // The test expects the errors of a restart of the server.
+  restartExpected?: boolean;
+  attemptFailures: number;
+  // The event IDs that the helper gave to the handler, and the refused confirmations.
+  notified: Set<string>;
+  refusals: Refusal[];
+  pongs: Map<number, () => void>;
 }
 
 export interface Attempt
@@ -102,10 +120,11 @@ export class ChaosRun
   // victims and the consumer seeds still go to whichever kill or consumer comes first.
   private readonly random: { thresholds: () => number; victims: () => number; methods: () => number; consumers: () => number };
   private supervising = true;
+  private pings = 0;
 
   // The owner reads the state of the database. The killer is a second owner connection, so a
   // kill does not wait behind a read of the owner.
-  constructor(readonly owner: pg.Client, readonly killer: pg.Client, readonly uris: { consumer: string; reader: string; publisher: string }, readonly seed: number)
+  constructor(public owner: pg.Client, public killer: pg.Client, readonly uris: { consumer: string; reader: string; publisher: string }, readonly seed: number)
   {
     const seeds = random(seed);
     const part = (): (() => number) => random(Math.floor(seeds() * 4_294_967_296));
@@ -114,17 +133,18 @@ export class ChaosRun
 
   // Starts a consumer, and returns when it is registered in its group, or when it ended first.
   // With replace, a new consumer with the same settings starts when it dies.
-  startConsumer(group: string, profile: ConfirmProfile, options: { replace?: boolean; hold?: 'unconfirmed' | 'confirmed' } = {}): Promise<Consumer>
+  startConsumer(group: string, profile: ConfirmProfile, options: { replace?: boolean; hold?: 'unconfirmed' | 'confirmed'; whenUnregistered?: 'stay' } = {}): Promise<Consumer>
   {
     const settings: ConsumerSettings = {
       uri: this.uris.consumer, readerUri: this.uris.reader, group, profile,
       seed: Math.floor(this.random.consumers() * 4_294_967_296), confirmMilliseconds: [300, 600], taskMilliseconds: [300, 600],
       ...options.hold ? { hold: options.hold } : {},
+      ...options.whenUnregistered ? { whenUnregistered: options.whenUnregistered } : {},
     };
     const child = fork(new URL('./consumer.ts', import.meta.url), [], { env: { ...process.env, CHAOS_SETTINGS: JSON.stringify(settings) }, execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     let ready: (consumer: Consumer) => void = () => undefined;
     const started = new Promise<Consumer>(done => ready = done);
-    const consumer: Consumer = { child, settings, replace: options.replace ?? true, registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())) };
+    const consumer: Consumer = { child, settings, replace: options.replace ?? true, registered: false, alive: true, holds: new Set(), exited: new Promise(done => child.once('exit', () => done())), attemptFailures: 0, notified: new Set(), refusals: [], pongs: new Map() };
     this.consumers.push(consumer);
     child.on('message', (message: ConsumerMessage) =>
     {
@@ -134,10 +154,12 @@ export class ChaosRun
     child.once('exit', (code, signal) =>
     {
       consumer.alive = false;
-      consumer.cause = consumer.killedBy === 'SIGKILL' ? 'SIGKILL' : consumer.stopped ? 'stopped' : signal === 'SIGKILL' ? 'poison' : code === exitUnregistered ? 'unregistered' : 'failed';
+      consumer.code = code;
+      consumer.cause = consumer.killedBy === 'SIGKILL' ? 'SIGKILL' : consumer.stopped ? 'stopped' : consumer.stopping && code === 0 ? 'graceful' : signal === 'SIGKILL' ? 'poison' : code === exitUnregistered ? 'unregistered' : 'failed';
       if (consumer.cause === 'unregistered' || consumer.cause === 'failed') this.failures.push(`consumer ${consumer.consumerId ?? child.pid} ended with code ${code} (${consumer.cause}) and no kill`);
+      for (const pong of consumer.pongs.values()) pong();
       ready(consumer);
-      if (this.supervising && consumer.replace) void this.startConsumer(group, profile, options);
+      if (this.supervising && consumer.replace && consumer.cause !== 'graceful') void this.startConsumer(group, profile, options);
     });
     return started;
   }
@@ -174,6 +196,31 @@ export class ChaosRun
       }
       case 'failed':
         this.failures.push(`consumer ${consumer.consumerId}: ${message.message}`);
+        return;
+      case 'notified':
+        consumer.notified.add(message.eventId);
+        return;
+      // A refusal is expected only after a stop or an unregistration by the test, so the other
+      // scenarios stay strict.
+      case 'refused':
+        consumer.refusals.push(message);
+        if (!consumer.stopping && !consumer.unregisteredByTest) this.failures.push(`consumer ${message.consumerId}: the confirmation of ${message.eventId} was refused with SQLSTATE ${message.code}, with no stop or unregistration`);
+        return;
+      case 'stopped':
+        consumer.sawStopped = true;
+        if (!consumer.stopping) this.failures.push(`consumer ${consumer.consumerId}: stopped, but the test did not stop it`);
+        return;
+      case 'unregistered':
+        consumer.sawUnregistered = true;
+        if (!consumer.unregisteredByTest) this.failures.push(`consumer ${message.consumerId}: unregistered by another connection, but not by the test`);
+        return;
+      case 'pong':
+        consumer.pongs.get(message.id)?.();
+        consumer.pongs.delete(message.id);
+        return;
+      case 'attempt failed':
+        consumer.attemptFailures += 1;
+        if (!consumer.restartExpected) this.failures.push(`consumer ${consumer.consumerId}: ${message.message}`);
         return;
       case 'taken':
       case 'task':
@@ -369,7 +416,106 @@ export class ChaosRun
   // The consumers that died in the run. A consumer that the end of the run stopped did not die.
   deaths(cause?: DeathCause): Consumer[]
   {
-    return this.consumers.filter(consumer => consumer.cause && consumer.cause !== 'stopped' && (cause ? consumer.cause === cause : true));
+    return this.consumers.filter(consumer => consumer.cause && consumer.cause !== 'stopped' && consumer.cause !== 'graceful' && (cause ? consumer.cause === cause : true));
+  }
+
+  private sendTo(consumer: Consumer, message: TestMessage): void
+  {
+    assert.ok(consumer.alive, `consumer ${consumer.consumerId} is not alive`);
+    consumer.child.send(message);
+  }
+
+  // A graceful stop: the stand-in calls stop() of the helper, then ends with code 0.
+  stopConsumer(consumer: Consumer): void
+  {
+    consumer.stopping = true;
+    this.sendTo(consumer, { type: 'stop' });
+  }
+
+  // Opens the gate of the gated tasks of the process.
+  release(consumer: Consumer): void
+  {
+    this.sendTo(consumer, { type: 'release' });
+  }
+
+  // Resolves with true when the process answers, and with false when it ends first. The IPC
+  // channel keeps the order, so each message that the process sent before the answer is
+  // recorded when this resolves.
+  ping(consumer: Consumer): Promise<boolean>
+  {
+    if (!consumer.alive) return Promise.resolve(false);
+    const id = ++this.pings;
+    return new Promise(done =>
+    {
+      consumer.pongs.set(id, () => done(consumer.alive));
+      consumer.child.send({ type: 'ping', id } satisfies TestMessage);
+    });
+  }
+
+  async expectRestart(consumer: Consumer): Promise<void>
+  {
+    consumer.restartExpected = true;
+    this.sendTo(consumer, { type: 'expect restart' });
+    assert.ok(await this.ping(consumer), `consumer ${consumer.consumerId} ended`);
+  }
+
+  // The consumers of a restart of the server: each connection that the restart ended counts as
+  // a dead consumer for the outcome.
+  restarted(): void
+  {
+    for (const consumer of this.consumers) if (consumer.alive && consumer.consumerId) this.terminated.push(consumer.consumerId);
+  }
+
+  // Reads until done, each 50 ms. It fails at once on a failure of a stand-in, and at the limit
+  // with the last value. The limit only stops a test that hangs (SOP 0021, step 4).
+  async until<T>(read: () => Promise<T>, done: (value: T) => boolean, describe: string, limit = 60_000): Promise<T>
+  {
+    const deadline = Date.now() + limit;
+    for (;;)
+    {
+      const value = await read();
+      if (this.failures.length) throw new Error(this.failures.join('\n'));
+      if (done(value)) return value;
+      if (Date.now() > deadline) throw new Error(`${describe}: not reached in ${limit} ms. Last value: ${JSON.stringify(value)}`);
+      await delay(50);
+    }
+  }
+
+  // The event ID of a root, from any producer of the run.
+  eventId(root: string): string
+  {
+    for (const published of this.producers)
+    {
+      const found = published.get(root);
+      if (found) return found;
+    }
+    throw new Error(`no producer published ${root}`);
+  }
+
+  async row(group: string, eventId: string): Promise<QueueRow | undefined>
+  {
+    return (await this.rows(group)).find(candidate => candidate.eventId === eventId);
+  }
+
+  // The state of a consumer in a group, from the consumers table.
+  async consumerState(group: string, consumerId: string): Promise<{ offline: boolean; draining: boolean } | undefined>
+  {
+    const { rows } = await this.owner.query<{ offline: boolean; draining: boolean }>('SELECT\n  c.consumer_offline IS NOT NULL AS offline,\n  c.consumer_draining AS draining\nFROM\n  consumers AS c\nWHERE\n  c.consumer_group_name = $1\n  AND c.consumer_id = $2', [group, consumerId]);
+    return rows[0];
+  }
+
+  // True while the server process of the consumer ID runs.
+  async connectionOpen(consumerId: string): Promise<boolean>
+  {
+    const { rows } = await this.owner.query<{ open: boolean }>('SELECT\n  EXISTS (\n    SELECT\n    FROM\n      connections AS c\n      JOIN pg_catalog.pg_stat_activity AS a ON a.pid = c.pg_backend_pid\n        AND a.backend_start = c.pg_backend_start\n    WHERE\n      c.connection_id = $1) AS open', [consumerId]);
+    return rows[0]?.open === true;
+  }
+
+  // The count of "event released" of a group.
+  async released(group: string): Promise<number>
+  {
+    const { rows } = await this.owner.query<{ released: number }>("SELECT\n  COUNT(*)::INTEGER AS released\nFROM\n  log AS l\nWHERE\n  l.aggregate = 'system consumer coordination'\n  AND l.root = $1\n  AND l.event = 'event released'", [group]);
+    return rows[0]?.released ?? 0;
   }
 
   async rows(group: string): Promise<QueueRow[]>

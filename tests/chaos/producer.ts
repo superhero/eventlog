@@ -20,7 +20,7 @@ try
   await publisher.connect();
   for (const [index, item] of settings.items.entries())
   {
-    const eventBody: JsonValue = item.poison ? { index, poison: item.poison } : { index };
+    const eventBody: JsonValue = { index, ...item.poison ? { poison: item.poison } : {}, ...item.gate ? { gate: true } : {} };
     const event = { aggregate: settings.aggregate, root: item.root, event: settings.event, version: '1.0', eventBody };
     const eventId = item.deadline
       ? await logInsertAndQueueDueWithRetry(publisher, { ...event, dueAt: new Date(), deadlineAt: new Date(Date.now() + 3_600_000) })

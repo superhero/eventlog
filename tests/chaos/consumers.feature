@@ -43,6 +43,18 @@ Feature: Consumers that die with work
   method). They also give the same seeds for the consumers that start first. The timing of the
   processes can still change the victims, the seeds of new consumers and the run.
 
+  A gated item (RFC 0057, "Graceful stop, hung consumer, long side effect and restart"): the
+  task of attempt 1 waits for a message of the test, or for the stop signal of its connection.
+  A later attempt is a normal task. A side effect "that does not end" is a gate that the test
+  never opens. No step of these scenarios asserts a time: each time limit only stops a test
+  that hangs. To stop a consumer, the test sends a message, the stand-in calls stop() of the
+  helper, and ends with code 0. A stop is not a death. When the database refuses a
+  confirmation with SQLSTATE 55000, the stand-in starts no task, and tells the test (SOP 0010,
+  step 9). "The stop has not ended" means: the process answers a message of the test after the
+  given state, and sent no end of the stop before that answer. "Crashes" means: a server
+  process ends with SIGKILL, so PostgreSQL ends all connections, recovers and starts again, in
+  the same container.
+
   Background:
     Given the contract of event "requested" of aggregate "task" is idempotent
 
@@ -130,3 +142,90 @@ Feature: Consumers that die with work
     And the new producer gets the same event ID for each item that the first producer sent
     And each item has one event in the log, and one publication to each group
     And the test reports the totals of each group
+
+  Rule: A graceful stop
+
+    Scenario Outline: A graceful stop finishes the confirmed work, and gives the unconfirmed work back
+      Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+      And consumer "A" in group "tasks" works serially
+      And the producer published 3 items, of which item 1 has a side effect that the test ends
+      And consumer "A" started the task of item 1, holds item 2 unconfirmed, and item 3 waits
+      When the test stops consumer "A"
+      Then consumer "A" is unregistered from group "tasks", and its connection stays open
+      And item 1 stays confirmed with consumer "A"
+      And items 2 and 3 wait in group "tasks", with no recovery
+      And the stop of consumer "A" has not ended
+      When consumer "B" registers in group "tasks"
+      And the test ends the side effect of item 1
+      Then consumer "A" finalizes item 1, and its process ends with code 0
+      And the confirmation of item 2 by consumer "A" is refused with SQLSTATE 55000, and consumer "A" starts no task for it
+      And consumer "B" finalizes items 2 and 3 with attempt 1
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
+      And group "tasks" has no dead letter, and recovered no event
+
+      Examples:
+        | mode         |
+        | NO_RECOVERY  |
+        | ACK_RECOVERY |
+        | DLQ_RECOVERY |
+
+    Scenario Outline: A stop does not end while a handler runs, and a kill then gives its work the outcome of the recovery mode
+      Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+      And consumer "A" in group "tasks" works serially
+      And the producer published 2 items, of which item 1 has a side effect that does not end
+      And consumer "A" started the task of item 1, and holds item 2 unconfirmed
+      And consumer "B" registers in group "tasks"
+      When the test stops consumer "A"
+      Then consumer "B" finalizes item 2 with attempt 1
+      And the stop of consumer "A" has not ended
+      When the test kills consumer "A" while the connection watcher runs, and no new event comes
+      Then item 1 of group "tasks" is "<item 1>"
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
+
+      Examples:
+        | mode         | item 1                                  |
+        | NO_RECOVERY  | a confirmed dead letter                 |
+        | ACK_RECOVERY | a confirmed dead letter                 |
+        | DLQ_RECOVERY | finalized with attempt 2, after 2 tasks |
+
+  Rule: A hung consumer and a long side effect
+
+    Scenario Outline: A hung consumer keeps its confirmed work until an operator ends its connection
+      Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+      And consumer "C" in group "tasks" holds its work unconfirmed
+      And the producer published 1 item, and consumer "C" holds it
+      And consumer "A" in group "tasks" confirms early, and stays when another connection unregisters it
+      And the producer published 1 more item, with a side effect that does not end, and consumer "A" started its task
+      And consumer "B" registers in group "tasks"
+      When the test kills consumer "C" while the connection watcher runs, and no new event comes
+      Then the item of consumer "C" is "<item of C>"
+      And the item of consumer "A" stays confirmed with consumer "A", and consumer "A" stays online
+      And the ongoing list shows the item of consumer "A" with its confirmation time
+      When another connection unregisters consumer "A" from group "tasks"
+      Then the item of consumer "A" stays confirmed with consumer "A"
+      When the operator ends the connection of consumer "A" with pg_terminate_backend
+      Then the item of consumer "A" is "<item of A>"
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
+
+      Examples:
+        | mode         | item of C                  | item of A                               |
+        | NO_RECOVERY  | an unconfirmed dead letter | a confirmed dead letter                 |
+        | ACK_RECOVERY | finalized with attempt 2   | a confirmed dead letter                 |
+        | DLQ_RECOVERY | finalized with attempt 2   | finalized with attempt 2, after 2 tasks |
+
+  Rule: The dead letters of an incident
+
+    Scenario: A service finds and handles each dead letter with one call for each
+      Given group "tasks" subscribes to the tasks with recovery mode "NO_RECOVERY"
+      And consumer "A" in group "tasks" works serially
+      And the producer published 2 items, of which item 1 has a side effect that does not end
+      And consumer "A" started the task of item 1, and holds item 2 unconfirmed
+      And consumer "B" registers in group "tasks"
+      When the test kills consumer "A" while the connection watcher runs, and no new event comes
+      Then the dead-letter list of group "tasks" shows items 1 and 2, with consumer "A"
+      And the dead-letter list shows a confirmation time for item 1, and SQL NULL for item 2
+      And the dead-letter statistics count 2 dead letters of the aggregate
+      When a connection with writer_log handles each dead letter of group "tasks"
+      Then the connection made 2 calls, and each dead letter has one "dead letter handled"
+      And the dead-letter list of group "tasks" is empty
+      And the dead-letter statistics still count 2 dead letters of the aggregate

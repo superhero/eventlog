@@ -5,8 +5,10 @@
 // How a stand-in consumer confirms its work:
 // - early: it confirms at once;
 // - late: it waits a short random time, then confirms;
-// - serial: it confirms at once, and does one item at a time.
-export type ConfirmProfile = 'early' | 'late' | 'serial';
+// - serial: it confirms at once, and does one item at a time;
+// - ahead: it confirms each item at once, and does one task at a time, so it can hold confirmed
+//   work that did not start.
+export type ConfirmProfile = 'early' | 'late' | 'serial' | 'ahead';
 
 export interface ConsumerSettings
 {
@@ -22,6 +24,9 @@ export interface ConsumerSettings
   // The time of the confirmation delay (late) and of the task, from and to, in milliseconds.
   confirmMilliseconds: [number, number];
   taskMilliseconds: [number, number];
+  // A consumer that another connection unregisters stops at once. With "stay", it tells the
+  // test and stays, so that its confirmed work stays in flight.
+  whenUnregistered?: 'stay';
 }
 
 export interface ProducerItem
@@ -32,6 +37,9 @@ export interface ProducerItem
   poison?: 'taken' | 'task';
   // Published as due now, with a deadline in one hour.
   deadline?: boolean;
+  // The task of attempt 1 waits for a message of the test ("release"), or for the stop signal
+  // of its connection. A later attempt is a normal task.
+  gate?: true;
 }
 
 export interface ProducerSettings
@@ -55,7 +63,29 @@ export type ConsumerMessage =
   | { type: 'confirmed'; consumerId: string; eventId: string; group: string; attempt: number }
   | { type: 'task'; consumerId: string; eventId: string; group: string; attempt: number; index: number }
   | { type: 'finalized'; consumerId: string; eventId: string; group: string }
-  | { type: 'failed'; message: string };
+  | { type: 'failed'; message: string }
+  // The helper gave a notification to the handler. A serial consumer sends it before the item
+  // waits for its turn, so the test knows that the item is in the process.
+  | { type: 'notified'; consumerId: string; eventId: string }
+  // The database refused a confirmation, for example of an item that a stop gave back
+  // (SQLSTATE 55000). The consumer starts no task for it (SOP 0010, step 9).
+  | { type: 'refused'; consumerId: string; eventId: string; group: string; attempt: number; code: string }
+  // stop() of the helper ended. The process then ends with code 0.
+  | { type: 'stopped' }
+  | { type: 'pong'; id: number }
+  // Another connection unregistered the consumer, and it stays (whenUnregistered).
+  | { type: 'unregistered'; consumerId: string }
+  // A failed connection attempt or a lost connection, while the test expects a restart of the
+  // server.
+  | { type: 'attempt failed'; message: string };
+
+// The messages of the test to a consumer: stop the consumer, open the gate of the gated tasks,
+// answer with "pong", and expect the connection errors of a restart of the server.
+export type TestMessage =
+  | { type: 'stop' }
+  | { type: 'release' }
+  | { type: 'ping'; id: number }
+  | { type: 'expect restart' };
 
 export type ProducerMessage =
   | { type: 'published'; index: number; root: string; eventId: string }

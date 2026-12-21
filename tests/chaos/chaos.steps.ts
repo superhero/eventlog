@@ -7,7 +7,7 @@ import * as sdk from '../../src/sdk/index.js';
 import { defaultEvents, delay, size } from './protocol.ts';
 import type { ConfirmProfile, ProducerItem } from './protocol.ts';
 import { ChaosRun } from './run.ts';
-import type { Consumer, KillMethod, Outcome, RecoveryMode, Target } from './run.ts';
+import type { Consumer, KillMethod, Outcome, QueueRow, RecoveryMode, Target } from './run.ts';
 
 // The size of the last scenario, and the base seed (make chaos EVENTS=... KILLS=... SEED=...).
 // Each scenario derives its own seed from the base seed.
@@ -40,7 +40,13 @@ export class ChaosWorld extends QuickPickleWorld
   private ownerClient?: pg.Client;
   private killerClient?: pg.Client;
   private writerClient?: pg.Client;
+  private readerClient?: pg.Client;
+  private administratorClient?: pg.Client;
   private chaos?: ChaosRun;
+  // The root of the item of each named consumer, and the last dead-letter list and calls.
+  readonly itemOf = new Map<string, string>();
+  deadLetters: sdk.DeadLetter[] = [];
+  handleCalls = 0;
 
   name(value: string): string
   {
@@ -75,6 +81,42 @@ export class ChaosWorld extends QuickPickleWorld
   {
     this.writerClient ??= await this.client('writer');
     return this.writerClient;
+  }
+
+  async reader(): Promise<pg.Client>
+  {
+    this.readerClient ??= await this.client('reader');
+    return this.readerClient;
+  }
+
+  async administrator(): Promise<pg.Client>
+  {
+    this.administratorClient ??= await this.client('administrator');
+    return this.administratorClient;
+  }
+
+  consumer(name: string): Consumer
+  {
+    const found = this.named.get(name);
+    assert.ok(found, `no consumer ${name}`);
+    return found;
+  }
+
+  // The event ID of item n, from any producer of the run.
+  async item(index: number): Promise<string>
+  {
+    return (await this.run()).eventId(`item-${index}`);
+  }
+
+  // Publishes more items, after the items of the scenario, and waits until the producer sent
+  // them. The roots continue: a root that exists would be skipped as idempotent.
+  async more(count: number, options: { gate?: number } = {}): Promise<ProducerItem[]>
+  {
+    const first = this.items.length + 1;
+    const items: ProducerItem[] = Array.from({ length: count }, (_, index) => ({ root: `item-${first + index}`, ...options.gate === first + index ? { gate: true as const } : {} }));
+    await (await this.run()).publish(this.aggregate, items);
+    this.items.push(...items);
+    return items;
   }
 
   // The seed of the scenario. It depends on the scenario, so each scenario has its own random
@@ -171,7 +213,7 @@ export class ChaosWorld extends QuickPickleWorld
   async close(): Promise<void>
   {
     await this.chaos?.stop();
-    await Promise.all([this.ownerClient?.end(), this.killerClient?.end(), this.writerClient?.end()]);
+    await Promise.all([this.ownerClient?.end(), this.killerClient?.end(), this.writerClient?.end(), this.readerClient?.end(), this.administratorClient?.end()]);
   }
 }
 
@@ -452,6 +494,7 @@ Given('the producer published {int} item, and consumer {string} holds it', async
   assert.ok(holder);
   world.items = world.input(count);
   await run.publish(world.aggregate, world.items);
+  world.itemOf.set(consumer, world.items[0]?.root ?? '');
   const group = [...world.groups.values()][0]?.name ?? '';
   const eventId = run.producers[0]?.get(world.items[0]?.root ?? '') ?? '';
   const holds = (): boolean => run.takenOf(group, eventId)[0]?.consumerId === holder.consumerId && (holder.settings.hold !== 'confirmed' || run.confirmationsOf(group, eventId).at(-1)?.consumerId === holder.consumerId);
@@ -557,4 +600,362 @@ Then('the test reports the totals of each group', async (world: ChaosWorld) =>
   }));
   report('Random kills in each group', kills);
   report('Deaths', [{ SIGKILL: deaths.filter(consumer => consumer.cause === 'SIGKILL').length, pg_terminate_backend: run.terminated.length, poison: deaths.filter(consumer => consumer.cause === 'poison').length, 'consumer processes': run.consumers.length, consumers: run.consumers.length + run.terminated.length }]);
+});
+
+// The steps of the graceful stop, the hung consumer, the long side effect, the dead letters of
+// an incident and the crash of the server (RFC 0057, "Graceful stop, hung consumer, long side
+// effect and restart"). Each step reads a state, and waits for it with ChaosRun.until. No step
+// asserts a time.
+
+// The group of the scenarios that have one group.
+const only = (world: ChaosWorld): string => [...world.groups.values()][0]?.name ?? '';
+
+async function named(world: ChaosWorld, consumer: string, name: string, profile: ConfirmProfile, options: { whenUnregistered?: 'stay' } = {}): Promise<void>
+{
+  world.named.set(consumer, await (await world.run()).startConsumer(world.group(name).name, profile, { replace: false, ...options }));
+}
+
+Given('consumer {string} in group {string} works serially', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  await named(world, consumer, name, 'serial');
+});
+
+Given('consumer {string} in group {string} confirms early', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  await named(world, consumer, name, 'early');
+});
+
+Given('consumer {string} in group {string} confirms early, and stays when another connection unregisters it', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  await named(world, consumer, name, 'early', { whenUnregistered: 'stay' });
+});
+
+Given('consumer {string} in group {string} confirms each item at once, and does one task at a time', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  await named(world, consumer, name, 'ahead');
+});
+
+Given(/^the producer published (\d+) items, of which item (\d+) has a side effect that (?:the test ends|does not end)$/u, async (world: ChaosWorld, count: string, gate: string) =>
+{
+  await world.more(Number(count), { gate: Number(gate) });
+});
+
+Given(/^the producer published 1 more item, with a side effect that (?:the test ends|does not end), and consumer "([^"]+)" started its task$/u, async (world: ChaosWorld, consumer: string) =>
+{
+  const [item] = await world.more(1, { gate: world.items.length + 1 });
+  assert.ok(item);
+  world.itemOf.set(consumer, item.root);
+  const run = await world.run();
+  const eventId = run.eventId(item.root);
+  const owner = world.consumer(consumer);
+  await run.until(async () => run.tasksOf(only(world), eventId), tasks => tasks.some(task => task.consumerId === owner.consumerId && task.attempt === 1), `consumer ${consumer} starts the task of ${item.root}`);
+});
+
+// The task of item n runs with attempt 1 on the consumer.
+async function startedTask(world: ChaosWorld, consumer: string, index: number): Promise<void>
+{
+  const run = await world.run();
+  const eventId = await world.item(index);
+  const owner = world.consumer(consumer);
+  await run.until(async () => run.tasksOf(only(world), eventId), tasks => tasks.some(task => task.consumerId === owner.consumerId && task.attempt === 1), `consumer ${consumer} starts the task of item ${index}`);
+}
+
+// Item n is assigned to the consumer, not confirmed, and the helper gave it to the handler.
+async function holdsUnconfirmed(world: ChaosWorld, consumer: string, index: number): Promise<void>
+{
+  const run = await world.run();
+  const eventId = await world.item(index);
+  const owner = world.consumer(consumer);
+  await run.until(() => run.row(only(world), eventId), found => found?.consumerId === owner.consumerId && found?.confirmed === false && owner.notified.has(eventId), `consumer ${consumer} holds item ${index} unconfirmed`);
+}
+
+Given('consumer {string} started the task of item {int}, holds item {int} unconfirmed, and item {int} waits', async (world: ChaosWorld, consumer: string, task: number, held: number, waiting: number) =>
+{
+  await startedTask(world, consumer, task);
+  await holdsUnconfirmed(world, consumer, held);
+  const run = await world.run();
+  const found = await run.row(only(world), await world.item(waiting));
+  assert.equal(found?.consumerId, null, `item ${waiting} waits with no consumer: ${JSON.stringify(found)}`);
+});
+
+Given('consumer {string} started the task of item {int}, and holds item {int} unconfirmed', async (world: ChaosWorld, consumer: string, task: number, held: number) =>
+{
+  await startedTask(world, consumer, task);
+  await holdsUnconfirmed(world, consumer, held);
+});
+
+Given('consumer {string} started the task of item {int}, and confirmed items {int} and {int}', async (world: ChaosWorld, consumer: string, task: number, first: number, second: number) =>
+{
+  await startedTask(world, consumer, task);
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  for (const index of [first, second])
+  {
+    const eventId = await world.item(index);
+    await run.until(async () => run.confirmationsOf(only(world), eventId), records => records.some(record => record.consumerId === owner.consumerId), `consumer ${consumer} confirms item ${index}`);
+  }
+});
+
+When('the test stops consumer {string}', async (world: ChaosWorld, consumer: string) =>
+{
+  (await world.run()).stopConsumer(world.consumer(consumer));
+});
+
+Then('consumer {string} is unregistered from group {string}, and its connection stays open', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  const consumerId = owner.consumerId ?? '';
+  await run.until(() => run.consumerState(world.group(name).name, consumerId), state => state?.offline === true, `consumer ${consumer} is offline in group ${name}`);
+  assert.equal(await run.connectionOpen(consumerId), true, `the connection of consumer ${consumer} is open`);
+});
+
+// The row of the item is assigned to the consumer, confirmed, and neither finalized nor a dead
+// letter.
+async function staysConfirmed(world: ChaosWorld, eventId: string, consumer: string): Promise<void>
+{
+  const found = await (await world.run()).row(only(world), eventId);
+  const owner = world.consumer(consumer);
+  assert.deepEqual(
+    { consumerId: found?.consumerId, confirmed: found?.confirmed, finalized: found?.finalized, deadLettered: found?.deadLettered },
+    { consumerId: owner.consumerId, confirmed: true, finalized: false, deadLettered: false },
+    `the item stays confirmed with consumer ${consumer}`,
+  );
+}
+
+Then('item {int} stays confirmed with consumer {string}', async (world: ChaosWorld, index: number, consumer: string) =>
+{
+  await staysConfirmed(world, await world.item(index), consumer);
+});
+
+Then('items {int} and {int} wait in group {string}, with no recovery', async (world: ChaosWorld, first: number, second: number, name: string) =>
+{
+  const run = await world.run();
+  for (const index of [first, second])
+  {
+    const found = await run.row(world.group(name).name, await world.item(index));
+    assert.deepEqual(
+      { consumerId: found?.consumerId, confirmed: found?.confirmed, finalized: found?.finalized, deadLettered: found?.deadLettered, recoveries: found?.recoveries },
+      { consumerId: null, confirmed: false, finalized: false, deadLettered: false, recoveries: 0 },
+      `item ${index} waits with no recovery`,
+    );
+  }
+});
+
+Then('the stop of consumer {string} has not ended', async (world: ChaosWorld, consumer: string) =>
+{
+  const owner = world.consumer(consumer);
+  assert.equal(await (await world.run()).ping(owner), true, `the process of consumer ${consumer} answers`);
+  assert.equal(owner.sawStopped ?? false, false, `the stop of consumer ${consumer} has not ended`);
+});
+
+When('the test ends the side effect of item {int}', async (world: ChaosWorld, index: number) =>
+{
+  const run = await world.run();
+  const eventId = await world.item(index);
+  const consumerId = run.tasksOf(only(world), eventId).at(-1)?.consumerId;
+  const owner = run.consumers.find(candidate => candidate.consumerId === consumerId);
+  assert.ok(owner, `no consumer runs the task of item ${index}`);
+  run.release(owner);
+});
+
+When('the test ends the side effect of consumer {string}', async (world: ChaosWorld, consumer: string) =>
+{
+  (await world.run()).release(world.consumer(consumer));
+});
+
+Then('consumer {string} finalizes item {int}, and its process ends with code 0', async (world: ChaosWorld, consumer: string, index: number) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  await owner.exited;
+  await run.until(async () => owner.sawStopped ?? false, Boolean, `consumer ${consumer} reports the end of its stop`, 10_000);
+  assert.deepEqual({ cause: owner.cause, code: owner.code }, { cause: 'graceful', code: 0 });
+  const found = await run.row(only(world), await world.item(index));
+  assert.deepEqual({ consumerId: found?.consumerId, finalized: found?.finalized, finalizations: found?.finalizations }, { consumerId: owner.consumerId, finalized: true, finalizations: 1 });
+});
+
+Then('the confirmation of item {int} by consumer {string} is refused with SQLSTATE 55000, and consumer {string} starts no task for it', async (world: ChaosWorld, index: number, consumer: string) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  const eventId = await world.item(index);
+  assert.deepEqual(owner.refusals.map(refusal => [refusal.eventId, refusal.code]), [[eventId, '55000']], `consumer ${consumer} reports one refusal`);
+  assert.deepEqual(run.tasksOf(only(world), eventId).filter(task => task.consumerId === owner.consumerId), [], `consumer ${consumer} starts no task for item ${index}`);
+  assert.deepEqual(run.confirmationsOf(only(world), eventId).filter(record => record.consumerId === owner.consumerId), [], `consumer ${consumer} has no confirmation of item ${index}`);
+});
+
+// Waits until the consumer finalized each item, and checks its task: one task of the attempt,
+// on that consumer.
+async function finalizesWith(world: ChaosWorld, consumer: string, indexes: number[], attempt: number): Promise<void>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  for (const index of indexes)
+  {
+    const eventId = await world.item(index);
+    const found = await run.until(() => run.row(only(world), eventId), row => row?.finalized === true, `consumer ${consumer} finalizes item ${index}`);
+    assert.deepEqual({ consumerId: found?.consumerId, recoveries: found?.recoveries, finalizations: found?.finalizations }, { consumerId: owner.consumerId, recoveries: attempt - 1, finalizations: 1 });
+    assert.deepEqual(run.tasksOf(only(world), eventId).filter(task => task.consumerId === owner.consumerId).map(task => task.attempt), [attempt]);
+  }
+}
+
+Then('consumer {string} finalizes items {int} and {int} with attempt {int}', async (world: ChaosWorld, consumer: string, first: number, second: number, attempt: number) =>
+{
+  await finalizesWith(world, consumer, [first, second], attempt);
+});
+
+Then('consumer {string} finalizes item {int} with attempt {int}', async (world: ChaosWorld, consumer: string, index: number, attempt: number) =>
+{
+  await finalizesWith(world, consumer, [index], attempt);
+});
+
+Then('group {string} has no dead letter, and recovered no event', async (world: ChaosWorld, name: string) =>
+{
+  const rows = await (await world.run()).rows(world.group(name).name);
+  assert.deepEqual(rows.filter(row => row.deadLettered || row.recoveries > 0), []);
+});
+
+// The states of an item: a dead letter (confirmed or not), or finalized with an attempt, and
+// with a count of tasks.
+const states: Record<string, (row: QueueRow, tasks: number) => boolean> = {
+  'a confirmed dead letter': row => row.deadLettered && row.confirmed,
+  'an unconfirmed dead letter': row => row.deadLettered && !row.confirmed,
+};
+
+function reached(state: string, row: QueueRow | undefined, tasks: number): boolean
+{
+  if (!row) return false;
+  const known = states[state];
+  if (known) return known(row, tasks);
+  const match = /^finalized with attempt (\d+)(?:, after (\d+) tasks?)?$/u.exec(state);
+  assert.ok(match, `unknown state "${state}"`);
+  return row.finalized && row.finalizations === 1 && row.recoveries + 1 === Number(match[1]) && (match[2] === undefined || tasks === Number(match[2]));
+}
+
+// Waits until the item reaches the state, and prints its row.
+async function reaches(world: ChaosWorld, eventId: string, state: string, describe: string): Promise<void>
+{
+  const run = await world.run();
+  const group = only(world);
+  const found = await run.until(async () => ({ row: await run.row(group, eventId), tasks: run.tasksOf(group, eventId).length }), value => reached(state, value.row, value.tasks), `${describe} is "${state}"`);
+  report(`${describe}: ${state}`, [{ ...found.row, tasks: found.tasks }]);
+}
+
+Then('item {int} of group {string} is {string}', async (world: ChaosWorld, index: number, _name: string, state: string) =>
+{
+  await reaches(world, await world.item(index), state, `item ${index}`);
+});
+
+Then('the item of consumer {string} is {string}', async (world: ChaosWorld, consumer: string, state: string) =>
+{
+  const root = world.itemOf.get(consumer);
+  assert.ok(root, `consumer ${consumer} has no item`);
+  await reaches(world, (await world.run()).eventId(root), state, `the item of consumer ${consumer}`);
+});
+
+async function itemOf(world: ChaosWorld, consumer: string): Promise<string>
+{
+  const root = world.itemOf.get(consumer);
+  assert.ok(root, `consumer ${consumer} has no item`);
+  return (await world.run()).eventId(root);
+}
+
+Then('the item of consumer {string} stays confirmed with consumer {string}, and consumer {string} stays online', async (world: ChaosWorld, consumer: string, holder: string, online: string) =>
+{
+  const run = await world.run();
+  await staysConfirmed(world, await itemOf(world, consumer), holder);
+  const owner = world.consumer(online);
+  assert.equal(owner.alive, true, `the process of consumer ${online} runs`);
+  assert.deepEqual(await run.consumerState(only(world), owner.consumerId ?? ''), { offline: false, draining: false }, `consumer ${online} is online`);
+});
+
+Then('the item of consumer {string} stays confirmed with consumer {string}', async (world: ChaosWorld, consumer: string, holder: string) =>
+{
+  await staysConfirmed(world, await itemOf(world, consumer), holder);
+});
+
+Then('the ongoing list shows the item of consumer {string} with its confirmation time', async (world: ChaosWorld, consumer: string) =>
+{
+  const eventId = await itemOf(world, consumer);
+  const owner = world.consumer(consumer);
+  const ongoing = await sdk.consumerQueueReadOngoing(await world.reader(), { groupFilter: only(world) });
+  const found = ongoing.find(work => work.eventId === eventId);
+  report('The ongoing list', ongoing);
+  assert.equal(found?.consumerId, owner.consumerId, 'the ongoing list shows the consumer of the item');
+  assert.ok(found?.consumerConfirmedQueuedEvent, 'the ongoing list shows the confirmation time');
+});
+
+When('another connection unregisters consumer {string} from group {string}', async (world: ChaosWorld, consumer: string, name: string) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  owner.unregisteredByTest = true;
+  await sdk.consumersUnregisterOtherWithRetry(await world.writer(), world.group(name).name, owner.consumerId ?? '');
+  await run.until(async () => owner.sawUnregistered ?? false, Boolean, `consumer ${consumer} reports its unregistration`, 10_000);
+});
+
+When('the operator ends the connection of consumer {string} with pg_terminate_backend', async (world: ChaosWorld, consumer: string) =>
+{
+  await (await world.run()).kill(world.consumer(consumer), 'terminate');
+});
+
+Then('the dead-letter list of group {string} shows items {int} and {int}, with consumer {string}', async (world: ChaosWorld, name: string, first: number, second: number, consumer: string) =>
+{
+  const run = await world.run();
+  const group = world.group(name).name;
+  const eventIds = [await world.item(first), await world.item(second)];
+  const reader = await world.reader();
+  world.deadLetters = await run.until(() => sdk.consumerQueueReadDeadLetters(reader, { groupFilter: group }), list => eventIds.every(eventId => list.some(letter => letter.eventId === eventId)), `the dead-letter list of group ${name} shows items ${first} and ${second}`);
+  report('The dead-letter list', world.deadLetters);
+  const owner = world.consumer(consumer);
+  assert.deepEqual(world.deadLetters.map(letter => [letter.eventId, letter.consumerId]).sort(), eventIds.map(eventId => [eventId, owner.consumerId]).sort());
+});
+
+Then('the dead-letter list shows a confirmation time for item {int}, and SQL NULL for item {int}', async (world: ChaosWorld, confirmed: number, unconfirmed: number) =>
+{
+  const find = async (index: number): Promise<sdk.DeadLetter | undefined> =>
+  {
+    const eventId = await world.item(index);
+    return world.deadLetters.find(letter => letter.eventId === eventId);
+  };
+  assert.ok((await find(confirmed))?.consumerConfirmedQueuedEvent instanceof Date, `item ${confirmed} has a confirmation time`);
+  assert.equal((await find(unconfirmed))?.consumerConfirmedQueuedEvent, null, `item ${unconfirmed} has no confirmation time`);
+});
+
+Then(/^the dead-letter statistics (?:still )?count (\d+) dead letters of the aggregate$/u, async (world: ChaosWorld, count: string) =>
+{
+  const statistics = await sdk.statisticsReadDeadLetters(await world.administrator());
+  const found = statistics.find(row => row.aggregate === world.aggregate);
+  assert.equal(found?.deadLetters, Number(count), `the statistics of aggregate ${world.aggregate}: ${JSON.stringify(found)}`);
+});
+
+When('a connection with writer_log handles each dead letter of group {string}', async (world: ChaosWorld, name: string) =>
+{
+  const group = world.group(name).name;
+  const writer = await world.writer();
+  const started = Date.now();
+  for (const letter of await sdk.consumerQueueReadDeadLetters(await world.reader(), { groupFilter: group }))
+  {
+    await sdk.consumersHandleDeadLetterWithRetry(writer, group, letter.eventId);
+    world.handleCalls += 1;
+  }
+  console.log(`The connection handled ${world.handleCalls} dead letters with ${world.handleCalls} calls in ${Date.now() - started} ms.`);
+});
+
+Then('the connection made {int} calls, and each dead letter has one {string}', async (world: ChaosWorld, calls: number, event: string) =>
+{
+  assert.equal(world.handleCalls, calls);
+  const owner = await world.owner();
+  const group = only(world);
+  for (const letter of world.deadLetters)
+  {
+    const { rows } = await owner.query<{ events: number }>("SELECT\n  COUNT(*)::INTEGER AS events\nFROM\n  log AS l\nWHERE\n  l.aggregate = 'system consumer coordination'\n  AND l.root = $1\n  AND l.event = $2\n  AND l.event_body ->> 'event_id' = $3", [group, event, letter.eventId]);
+    assert.equal(rows[0]?.events, 1, `dead letter ${letter.eventId} has one "${event}"`);
+  }
+});
+
+Then('the dead-letter list of group {string} is empty', async (world: ChaosWorld, name: string) =>
+{
+  assert.deepEqual(await sdk.consumerQueueReadDeadLetters(await world.reader(), { groupFilter: world.group(name).name }), []);
 });
