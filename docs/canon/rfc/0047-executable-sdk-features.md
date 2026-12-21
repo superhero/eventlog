@@ -45,8 +45,29 @@
 - The expired list and the dead-letter list are empty for a new group in each case. These
   steps test the call of the SDK, not the queue rules, which the pgTAP tests prove.
 
+## Notification forms 3 and 4 (2026-12-21)
+
+`tests/sdk/consumer.feature` has one scenario for each form (SOP 0010, step 5).
+
+- **Form 3, the names left out:** the root has 9000 bytes, so no form with the names fits.
+  The notification has 100 bytes, with its group.
+- **Form 4, the groups left out:** the same root, and a consumer in 31 groups, 30 with names
+  of 300 characters. The smallest form with this list has 9220 bytes, so the groups are null.
+- Each scenario checks the notification as the listener got it. Then it checks the values of
+  `completeNotification`, with no confirmation before it: the names, the body, the groups in
+  name order, and attempt 1.
+- **Check that the tests can fail:** three mutations, then removed.
+  - No read of the groups (`groups ??= []`): only the form 4 scenario failed, with
+    `UnassignedWorkError`.
+  - The names not read from the stored event: the two new scenarios failed with "has no
+    names". The scenario of the 9000-byte body passed.
+  - A root of 7000 bytes and 20 more groups in the feature text: the first `Then` of each new
+    scenario failed, because the names and the groups were in the notification.
+- `make check-sdk`: 88 s with 73 tests.
+- **Finding:** the groups are null when the list of a consumer does not fit in the smallest
+  form. The first seven values do not depend on that list, so null groups can also come with
+  the names and the body.
+
 ## Not done
 
 - No coverage report of the SDK. `@vitest/coverage-v8` can add it.
-- The notification forms 3 and 4, and the read of the groups when they did not fit, are
-  not tested (RFC 0046).

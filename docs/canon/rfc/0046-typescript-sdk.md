@@ -72,5 +72,6 @@
 - `normalizeName` trims only ASCII white space, as PostgreSQL does. Names with other letters
   can lowercase differently, so use ASCII names.
 - Only `logInsertWithRetry` accepts a null root.
-- Not tested: the notification forms 3 and 4, and the read of the groups when they did not
-  fit. A probe needs a payload above 8000 bytes without the body.
+- Not tested then: the notification forms 3 and 4, and the read of the groups when they did
+  not fit. Two scenarios of `tests/sdk/consumer.feature` test them since 2026-12-21 (RFC 0047,
+  "Notification forms 3 and 4").

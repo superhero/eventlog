@@ -13,6 +13,13 @@ import './world.js';
 const day = 86_400_000;
 const largeBody = (bytes: number) => ({ text: 'x'.repeat(bytes) });
 
+// One repeated character: the root is in the primary key of aggregates, and a btree entry
+// holds about 2700 bytes after compression.
+const largeRoot = (bytes: number) => 'r'.repeat(bytes);
+
+// The groups that a scenario adds to the group of the Background, by world, in name order.
+const moreGroups = new WeakMap<SdkWorld, string[]>();
+
 function consumerId(world: SdkWorld): string
 {
   assert.ok(world.consumerId, 'the consumer did not identify its connection');
@@ -87,6 +94,64 @@ Then('the consumer completes the notification with the body of {int} bytes and g
   const complete = await sdk.completeNotification(await world.as('consumer'), await world.as('reader'), await world.notification(world.id));
   assert.deepEqual(complete.eventBody, largeBody(bytes));
   assert.deepEqual(complete.groups, [world.name(group)]);
+});
+
+// NOTIFY takes fewer than 8000 bytes (lineage/0044). The JSON text of a root of 9000 bytes is
+// above that limit alone, so the server leaves out the body and the names: form 3 of SOP
+// 0010, step 5. That form has 100 bytes with the group of the Background.
+When('the {login} publishes event {string} to aggregate {string} with a root of {int} bytes and body {string}', async (world: SdkWorld, login: Login, event: string, aggregate: string, bytes: number, body: string) =>
+{
+  await world.append(async () => sdk.logInsertAndQueueWithRetry(await world.as(login), { aggregate: world.name(aggregate), root: largeRoot(bytes), event, version: '1.0', eventBody: JSON.parse(body) }));
+});
+
+// The smallest form has 82 bytes without the groups, and each name adds its length and 4
+// bytes (lineage/0075). 30 names of 300 characters and the group of the Background give 9220
+// bytes, so the groups do not fit. A name of 300 characters fits a btree entry as it is.
+// The numbers have one width, so the build order is the name order.
+Given('the {login} subscribes {int} more groups, with names of {int} characters, to aggregate {string} and event {string}, and the consumer registers in each', async (world: SdkWorld, login: Login, count: number, length: number, aggregate: string, event: string) =>
+{
+  const width = String(count).length;
+  const names = Array.from({ length: count }, (_, index) => world.name(`wide-${String(index + 1).padStart(width, '0')}`).padEnd(length, 'g'));
+  moreGroups.set(world, names);
+  await sdk.registerSubscriptions(await world.as(login), names.map(name => ({ consumerGroupName: name, aggregate: world.name(aggregate), event, version: '1.0' })));
+  const consumer = await world.as('consumer');
+  for (const name of names) await sdk.consumersRegisterWithRetry(consumer, name);
+});
+
+// The values that show the form of a notification, as the listener got them. Without this
+// check, a scenario also passes on a form that leaves out less.
+function form(notification: sdk.EventNotification): unknown[]
+{
+  return [notification.aggregate, notification.root, notification.event, notification.eventBody, notification.bodyLeftOut, notification.groups, notification.attempt];
+}
+
+Then('the consumer gets a notification without its body and its names, with group {string}', async (world: SdkWorld, group: string) =>
+{
+  assert.deepEqual(form(await world.notification(world.id)), [null, null, null, undefined, true, [world.name(group)], 1]);
+});
+
+Then('the consumer gets a notification without its body, its names and its groups', async (world: SdkWorld) =>
+{
+  assert.deepEqual(form(await world.notification(world.id)), [null, null, null, undefined, true, null, 1]);
+});
+
+// No step confirms before the completion: the read of the groups leaves out the confirmed ones.
+async function assertComplete(world: SdkWorld, aggregate: string, bytes: number, event: string, body: string, groups: string[]): Promise<void>
+{
+  const complete = await sdk.completeNotification(await world.as('consumer'), await world.as('reader'), await world.notification(world.id));
+  assert.deepEqual(complete, { eventId: world.id, aggregate: world.name(aggregate), root: largeRoot(bytes), event, version: '1.0', eventBody: JSON.parse(body), groups, attempt: 1 });
+}
+
+Then('the consumer completes the notification with aggregate {string}, the root of {int} bytes, event {string}, body {string} and group {string}', async (world: SdkWorld, aggregate: string, bytes: number, event: string, body: string, group: string) =>
+{
+  await assertComplete(world, aggregate, bytes, event, body, [world.name(group)]);
+});
+
+Then('the consumer completes the notification with aggregate {string}, the root of {int} bytes, event {string}, body {string}, group {string} and the {int} more groups, in name order', async (world: SdkWorld, aggregate: string, bytes: number, event: string, body: string, group: string, count: number) =>
+{
+  const more = moreGroups.get(world);
+  assert.equal(more?.length, count, 'the scenario did not add these groups');
+  await assertComplete(world, aggregate, bytes, event, body, [world.name(group), ...more ?? []]);
 });
 
 Then('the unconfirmed list of group {string} has the event, with a latency in milliseconds', async (world: SdkWorld, group: string) =>

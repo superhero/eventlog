@@ -5,6 +5,8 @@ Feature: Consume events with the SDK
 
   The consumer uses one connection for all its calls, because the connection ID is the
   consumer ID (ADR B05). The publisher publishes on its own connection.
+  A notification takes fewer than 8000 bytes. A large notification leaves out the body, then
+  the names, and a list of groups that does not fit (SOP 0010, step 5).
 
   Background:
     Given the writer registers a contract for aggregate "order" and event "placed"
@@ -35,6 +37,17 @@ Feature: Consume events with the SDK
     When the publisher publishes event "placed" to aggregate "order" with root "123" and a body of 9000 bytes
     Then the consumer gets a notification without its body
     And the consumer completes the notification with the body of 9000 bytes and group "billing"
+
+  Scenario: The consumer completes a notification without its body and its names
+    When the publisher publishes event "placed" to aggregate "order" with a root of 9000 bytes and body '{"total": 10}'
+    Then the consumer gets a notification without its body and its names, with group "billing"
+    And the consumer completes the notification with aggregate "order", the root of 9000 bytes, event "placed", body '{"total": 10}' and group "billing"
+
+  Scenario: The consumer completes a notification without its body, its names and its groups
+    Given the writer subscribes 30 more groups, with names of 300 characters, to aggregate "order" and event "placed", and the consumer registers in each
+    When the publisher publishes event "placed" to aggregate "order" with a root of 9000 bytes and body '{"total": 10}'
+    Then the consumer gets a notification without its body, its names and its groups
+    And the consumer completes the notification with aggregate "order", the root of 9000 bytes, event "placed", body '{"total": 10}', group "billing" and the 30 more groups, in name order
 
   Scenario: Due work waits in the unassigned list
     When the publisher publishes event "placed" to aggregate "order" with root "123", due tomorrow
