@@ -23,7 +23,8 @@ Feature: Consumers that die with work
   work, takes a consumer that has work in flight, and waits until one has. Each targeted and
   random kill must fire. After pg_terminate_backend, the stand-in connects again as a new
   consumer in the same process, with the SDK helper startConsumer. After SIGKILL, the test
-  starts a new process in its group, except in the scenarios of the connection watcher. A run
+  starts a new process in its group, except for the consumers with a name, such as consumer
+  "A". A stand-in ends when another connection unregisters it, unless it stays. A run
   ends when each event is finalized or is a dead letter: the test waits for that state, not
   for a fixed time. Then the test reads the outcome of each event from the database.
 
@@ -239,6 +240,7 @@ Feature: Consumers that die with work
       And the stop of consumer "A" has not ended
       When the test kills consumer "A" while the connection watcher runs, and no new event comes
       Then items 2 and 3 of group "tasks" are "<items 2 and 3>", and consumer "A" started no task for them
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
 
       Examples:
         | mode         | items 2 and 3                          |

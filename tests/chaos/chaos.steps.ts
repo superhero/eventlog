@@ -565,6 +565,7 @@ When('the test kills consumer {string} while the connection watcher runs, and no
 {
   const victim = world.named.get(consumer);
   assert.ok(victim);
+  assert.ok(victim.alive, `the process of consumer ${consumer} runs before the kill`);
   const owner = await world.owner();
   const runningBy = Date.now() + 70_000;
   const running = async () => (await owner.query<{ running: number }>("SELECT\n  pg_catalog.count(*)::INTEGER AS running\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.state = 'active'\n  AND a.query LIKE 'CALL connections_watch%'")).rows[0]?.running ?? 0;

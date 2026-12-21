@@ -7,7 +7,7 @@ option B by its rule (S3), and none for option H (S6).
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md), "Graceful
   stop, hung consumer, long side effect and restart"
-- **Next step:** The developer decides questions 5 to 7 of RFC 0057.
+- **Next step:** The developer decides questions 10 to 12 of RFC 0057.
 - **Done when:** RFC 0057 records the decision for B, F and H, and each accepted option is
   built or has a subtask.
 - **Estimate:**

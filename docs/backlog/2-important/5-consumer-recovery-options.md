@@ -5,7 +5,7 @@ Now options A and D (the idempotent flag) are built, SOP 0010 step 10 is fixed (
 option C is rejected. Option E is E1: the developer rejected E2 on 2026-12-14 (question 5).
 The guide for option E is written. Option G is built: the SDK helper `startConsumer`
 (2026-12-19). Since 2026-12-21, the chaos test covers a graceful stop, a hung consumer and a
-crash of the server. Options B, F and H have a result and a recommendation (questions 5 to 7).
+crash of the server. Options B, F and H have a result and a recommendation (questions 10 to 12).
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md)
 - **Next step:** The subtask recovery-options-decision.
