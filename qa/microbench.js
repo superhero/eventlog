@@ -243,14 +243,14 @@ return (microseconds() - start) / count;
 const groupIndexes = [
   ['consumer_queues_ongoing_group', 'consumer_assigned_queued_event', 'consumer_confirmed_queued_event IS NOT NULL AND consumer_finalized_queued_event IS NULL AND consumer_dead_lettered_queued_event IS NULL'],
   ['consumer_queues_unconfirmed_group', 'consumer_assigned_queued_event', 'consumer_id IS NOT NULL AND consumer_confirmed_queued_event IS NULL AND consumer_dead_lettered_queued_event IS NULL'],
-  ['consumer_queues_dead_letters_group', 'consumer_dead_lettered_queued_event', 'consumer_dead_lettered_queued_event IS NOT NULL'],
+  ['consumer_queues_dead_letters_group', 'consumer_dead_lettered_queued_event', 'consumer_dead_lettered_queued_event IS NOT NULL AND consumer_handled_queued_event IS NULL'],
 ].map(([name, time, state]) => ({ name, create: `CREATE INDEX ${name} ON consumer_queues (consumer_group_name, ${time}, event_id) WHERE ${state};` }));
 // The aggregate-and-group indexes of the lineage, one for each list (RFC 0033).
 const aggregateGroupIndexes = [
   ['consumer_queues_ongoing_aggregate_group', 'consumer_assigned_queued_event, ', 'consumer_confirmed_queued_event IS NOT NULL AND consumer_finalized_queued_event IS NULL AND consumer_dead_lettered_queued_event IS NULL'],
   ['consumer_queues_unconfirmed_aggregate_group', 'consumer_assigned_queued_event, ', 'consumer_id IS NOT NULL AND consumer_confirmed_queued_event IS NULL AND consumer_dead_lettered_queued_event IS NULL'],
   ['consumer_queues_unassigned_aggregate_group', '', 'consumer_id IS NULL AND consumer_expired_queued_event IS NULL'],
-  ['consumer_queues_dead_letters_aggregate_group', 'consumer_dead_lettered_queued_event, ', 'consumer_dead_lettered_queued_event IS NOT NULL'],
+  ['consumer_queues_dead_letters_aggregate_group', 'consumer_dead_lettered_queued_event, ', 'consumer_dead_lettered_queued_event IS NOT NULL AND consumer_handled_queued_event IS NULL'],
 ].map(([name, time, state]) => ({ name, create: `CREATE INDEX ${name} ON consumer_queues (aggregate, consumer_group_name, ${time}event_id) WHERE ${state};` }));
 
 // The group indexes of RFC 0033: each row is assigned, confirmed, and then finalized or
