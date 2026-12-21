@@ -84,8 +84,7 @@ else
     console.log(`rerun the flagged workloads once:\n  make bench PROFILE=${sources[1].profile ?? 'quick'} ONLY=${workloads.join(',')} OUTPUT=${rerun}\n  make bench-compare REFERENCE=${values.reference} REPORT=${values.report},${rerun}`);
   }
   // A second report in the same comparison does not make a metric valid (SOP 0006, step 6).
-  if (!profile && result.not_valid.length) console.log(`no verdict for the metrics that are not valid: remove the cause, run these workloads again, and compare the new report alone:
-  ONLY=${[...new Set(result.not_valid.map(cell => cell.workload))].join(',')}`);
+  if (!profile && result.not_valid.length) console.log(`no verdict for the metrics that are not valid: remove the cause, run these workloads again, and compare the new report alone (a flag in the reference needs a new reference):\n  ONLY=${[...new Set(result.not_valid.map(cell => cell.workload))].join(',')}`);
   if ((profile ? result.hard : [...result.flagged, ...result.not_valid]).length) process.exitCode = 1;
 }
 if (failed) process.exitCode = 1;
