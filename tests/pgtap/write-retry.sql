@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (22);
+  plan (34);
 -- The server log is the record of a failed write, so the database keeps none (RFC 0041).
 SELECT
   hasnt_extension ('dblink', 'no extension writes over a second connection');
@@ -8,7 +8,7 @@ SELECT
   hasnt_table ('public', 'event_failures', 'no table stores failures');
 SELECT
   hasnt_role ('failure_recorder', 'no login records failures');
--- A QA-only trigger raises the requested SQLSTATE on every attempt. A sequence counts the
+-- A QA-only trigger raises the requested SQLSTATE on every attempt, or on the first attempts. A sequence counts the
 -- attempts, because its value survives the rollback of each attempt. The trigger runs in the
 -- append, as the owner (RFC 0049).
 CREATE SEQUENCE qa_attempts;
@@ -18,9 +18,13 @@ CREATE FUNCTION qa_raise_on_append ()
   RETURNS TRIGGER
   LANGUAGE plpgsql
   AS $$
+DECLARE
+  attempt BIGINT := nextval('qa_attempts');
 BEGIN
-  PERFORM
-    nextval('qa_attempts');
+  -- A body with "failures" fails only that number of first attempts.
+  IF attempt > (NEW.event_body ->> 'failures')::BIGINT THEN
+    RETURN NEW;
+  END IF;
   -- A constraint violation with the detail and the hint that the body supplies.
   IF NEW.event_body ->> 'sqlstate' = '23514' AND NEW.event_body ? 'detail' AND NEW.event_body ? 'hint' THEN
     RAISE EXCEPTION 'diagnostic fixture rejected write'
@@ -61,6 +65,26 @@ SELECT
   throws_ok ($$CALL log_insert_with_retry ('qa-retries', '1', 'created', '1.0', '{"sqlstate":"55P03"}'::JSONB, NULL)$$, '55P03', 'qa forced failure', 'a lock timeout is raised after the retries');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a lock timeout is attempted three times');
+-- An append that fails two times succeeds on attempt 3, and stores one event.
+CREATE TEMPORARY TABLE qa_appended
+(
+  event_id UUID
+);
+SELECT
+  setval('qa_attempts', 1, FALSE);
+DO $$
+DECLARE
+  appended UUID;
+BEGIN
+  CALL log_insert_with_retry ('qa-retries', 'attempt-3', 'created', '1.0', '{"sqlstate":"55P03","failures":2}'::JSONB, appended);
+  INSERT INTO qa_appended
+    VALUES (appended);
+END;
+$$;
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'the append succeeds on attempt 3');
+SELECT
+  results_eq ($$SELECT event_id FROM log WHERE aggregate = 'qa-retries' AND root = 'attempt-3'$$, $$SELECT event_id FROM qa_appended$$, 'the append stores one event, and returns its event_id');
 -- The caller gets every field of the original error, unchanged.
 CREATE FUNCTION pg_temp.qa_raised (ROUTINE TEXT, body JSONB)
   RETURNS TEXT
@@ -152,6 +176,57 @@ SELECT
   throws_ok ($$CALL log_insert_and_queue_due_batch_with_retry ('qa-retries', ARRAY['1'], 'created', '1.0', ARRAY['{"sqlstate":"55P03"}']::JSONB[], ARRAY[pg_catalog.now()], NULL, NULL)$$, '55P03', 'qa forced failure', 'a lock timeout in a due batch is raised after the retries');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a due batch with a lock timeout is attempted three times');
+-- Each consumer entry point with a retry makes three attempts after a lock timeout. The
+-- consumer registers before the fixture exists, so the connection is online for the
+-- unregistration of another consumer. The fixture raises on the coordination events of one
+-- group only, so the connection event of connections_identify passes.
+CALL consumers_register_with_retry ('qa-retry-group', NULL);
+CREATE FUNCTION qa_raise_on_coordination ()
+  RETURNS TRIGGER
+  LANGUAGE plpgsql
+  AS $$
+BEGIN
+  PERFORM
+    nextval('qa_attempts');
+  RAISE EXCEPTION 'qa forced failure'
+    USING ERRCODE = '55P03';
+END;
+$$;
+CREATE TRIGGER qa_raise_on_coordination
+  BEFORE INSERT ON log
+  FOR EACH ROW
+  WHEN (NEW.aggregate = 'system consumer coordination' AND NEW.root = 'qa-retry-group')
+  EXECUTE FUNCTION qa_raise_on_coordination ();
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_register_with_retry ('qa-retry-group', NULL)$$, '55P03', 'qa forced failure', 'a registration raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a registration is attempted three times');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_confirm_with_retry ('qa-retry-group', '00000000-0000-0000-0000-000000000000', NULL)$$, '55P03', 'qa forced failure', 'a confirmation raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a confirmation is attempted three times');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_unregister_with_retry ('qa-retry-group', NULL)$$, '55P03', 'qa forced failure', 'an unregistration raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'an unregistration is attempted three times');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_handle_dead_letter_with_retry ('qa-retry-group', '00000000-0000-0000-0000-000000000000', NULL)$$, '55P03', 'qa forced failure', 'the handling of a dead letter raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'the handling of a dead letter is attempted three times');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_unregister_other_with_retry ('qa-retry-group', connections_current (), NULL)$$, '55P03', 'qa forced failure', 'the unregistration of another consumer raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'the unregistration of another consumer is attempted three times');
 SELECT
   finish ();
 ROLLBACK;

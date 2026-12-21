@@ -256,7 +256,8 @@ async function validateIdempotentAppends(owner, connectionUri)
     await first.query('BEGIN');
     const { event_id: appended } = (await append(first)).rows[0];
     const waiting = append(second);
-    await new Promise(resolve => setTimeout(resolve, 200));
+    waiting.catch(() => undefined);
+    await waitsForLock(owner, second.processID);
     await first.query('COMMIT');
     const { event_id: returned } = (await waiting).rows[0];
     assert.equal(returned, appended, 'a concurrent append of the same idempotent event returns the ID of the committed one');
@@ -306,7 +307,24 @@ async function validateSessionIsolation(owner, connectionUri)
   }
 }
 
-// A lock timeout is retried inside the entry point before it is raised (ADR B03).
+// Waits until the connection with this process ID waits for an advisory lock. pg_locks is live
+// in an open transaction of the observer. pg_stat_activity is not: a session reads it once in
+// each transaction (SOP 0021). The limit only stops a hang.
+async function waitsForLock(observer, pid)
+{
+  const by = Date.now() + 5000;
+  for (;;)
+  {
+    const { rowCount } = await observer.query("SELECT\n  1\nFROM\n  pg_catalog.pg_locks\nWHERE\n  pid = $1\n  AND locktype = 'advisory'\n  AND NOT granted;", [pid]);
+    if (rowCount > 0) return;
+    assert.ok(Date.now() < by, `the connection ${pid} did not wait for a lock within 5 seconds`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+// A lock timeout is retried inside the entry point before it is raised (ADR B03). pgTAP counts
+// the attempts (tests/pgtap/write-retry.sql), because an elapsed time does not count them (SOP
+// 0021, step 6).
 async function validateRetries(owner, writer, operation, failedCall)
 {
   const aggregateLock = "SELECT pg_advisory_xact_lock(hashtextextended('qa-private-api', 0));";
@@ -315,17 +333,20 @@ async function validateRetries(owner, writer, operation, failedCall)
   {
     await owner.query('BEGIN');
     await owner.query(aggregateLock);
-    const started = performance.now();
     const { error } = await failedCall(operation, operation.valid);
     assert.equal(error.code, '55P03', 'a lock that is never released is raised as a lock timeout');
-    assert.ok(performance.now() - started >= 300, 'the entry point waits three times before it raises');
     await owner.query('ROLLBACK');
+    // The lock timeout of the connection (5000 ms) applies here. With 100 ms, the commit would
+    // have to come within about 350 ms, also when the probe waits for a state.
+    await writer.query('RESET lock_timeout');
     await owner.query('BEGIN');
     await owner.query(aggregateLock);
-    const released = new Promise(resolve => setTimeout(() => resolve(owner.query('COMMIT')), 150));
-    const retried = (await writer.query(operation.valid)).rows[0];
-    await released;
-    assert.ok(retried.event_id, 'a lock released during the retries lets the write succeed');
+    const pending = writer.query(operation.valid);
+    pending.catch(() => undefined);
+    await waitsForLock(owner, writer.processID);
+    await owner.query('COMMIT');
+    const retried = (await pending).rows[0];
+    assert.ok(retried.event_id, 'a lock released while the writer waits lets the write succeed');
   }
   finally
   {

@@ -165,7 +165,9 @@ export async function validateTransactions(client, connectionUri)
       await register(d, 'qa-tx-shipping');
       await c.query('COMMIT');
     }
-    // The consumer entry points retry a lock timeout three times before they raise it.
+    // The consumer entry points raise the lock timeout of a held group lock. pgTAP counts their
+    // attempts (tests/pgtap/write-retry.sql), because an elapsed time does not count them (SOP
+    // 0021, step 6).
     for (const call of ["CALL consumers_register_with_retry ('qa-tx-locked', NULL);", "CALL consumers_confirm_with_retry ('qa-tx-locked', '00000000-0000-0000-0000-000000000000', NULL);", "CALL consumers_unregister_with_retry ('qa-tx-locked', NULL);"])
     {
       const a = await connect();
@@ -174,9 +176,7 @@ export async function validateTransactions(client, connectionUri)
       try
       {
         await client.query("SELECT\n  pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('eventlog:consumer-group'), pg_catalog.hashtext('qa-tx-locked'));");
-        const started = performance.now();
         await assert.rejects(a.query(call), error => error.code === '55P03', `${call} raises a lock timeout`);
-        assert.ok(performance.now() - started >= 300, `${call} waits for the lock three times`);
       }
       finally
       {

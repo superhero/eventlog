@@ -10,6 +10,7 @@ proves that an append succeeds on a later attempt: `qa/write-api.js` releases th
 
 - **Source:** [RFC 0066](../../canon/rfc/0066-deterministic-tests.md), "Findings and
   decisions", item 4; `tests/pgtap/write-retry.sql`; `tests/event-transactions.feature`
+- **Started:** 2026-12-22
 - **Next step:** In `tests/pgtap/write-retry.sql`, make the fixture fail only the first
   attempts of an append, and add a fixture for the events of the consumer entry points
   (SOP 0021, step 3).
