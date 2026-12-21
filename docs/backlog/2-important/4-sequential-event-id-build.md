@@ -28,9 +28,9 @@ million events.
   - Process time: about 70 minutes, and the runs of step 3.
     - `make check`: about 10 minutes (RFC 0064), 6 runs.
     - `make format`: 71 s, and `make lint`: 145 s (RFC 0064), 2 runs each.
-    - `make bench PROFILE=capacity`: 56.7 minutes on the earlier host, unknown on sds-01, at
-      most 120 minutes for each run.
-  - AI work: 2M to 4M tokens. The build changes about 74 lineage files and about 80 other
+    - `make bench PROFILE=capacity`: unknown on sds-01 (item
+      `capacity-and-latency-on-reserved-cpus`), at most 120 minutes for each run.
+  - AI work: 2M to 4M tokens. The build changes about 90 lineage files and about 80 other
     files. One feature used 760k tokens (RFC 0057).
 
 | Resource | Configured limit | Expected peak  | Observed use |
@@ -40,6 +40,9 @@ million events.
 | Storage  | none             | unknown        | unknown      |
 | Time     | 7200 s each run  | unknown        | unknown      |
 | I/O      | none             | unknown        | unknown      |
+
+The CPU list `4-6` is from the NUMERIC runs of RFC 0056. The run of step 3 sets its values
+before its start (SOP 0006).
 
 The build is one change on a build branch, because `make check` passes only when all layers
 change. It is larger than one cycle of SOP 0020. The order: `sql/` and the lineage, pgTAP and

@@ -1,8 +1,8 @@
 # RFC 0056: Sequential event ID
 
 2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21 · Developer
-and Claude Code · Outcome: the developer chose the NUMERIC key (issue #28); the build waits for
-its approval; the correction design has open questions
+and Claude Code · Outcome: the developer chose the NUMERIC key (issue #28), the build waits for
+its approval, and the correction design has open questions
 
 ## Proposal
 
@@ -692,8 +692,8 @@ chooses the `NUMERIC` key (see "Decision"). It also tells how a correction works
 - A correction uses the usual flow: publication, queue assignment and consumer
   notification. Its ID gives its place in the history. The publication makes it available
   to the subscribed consumer groups.
-- A regression test proves that a late correction gets to the consumer group, and shows at
-  the correct position in the history.
+- The issue proposes a regression test: a late correction gets to the consumer group, and
+  shows at the correct position in the history.
 
 ### The evidence
 
@@ -706,8 +706,8 @@ chooses the `NUMERIC` key (see "Decision"). It also tells how a correction works
 ### The position
 
 The issue gives the example 1.5 between 1 and 2. The rule of "The rule for a position"
-gives 1.1 at that place, and issue #4 excludes midpoints. Thus the example of the issue is
-position 1.1 in this RFC.
+gives 1.1 at that place, and issue #4 excludes midpoints. This RFC uses 1.1 until the
+developer answers question 1 of "Questions about corrections".
 
 ### Conflicts
 
@@ -728,18 +728,19 @@ classes. The files are those of the code of 2026-12-21.
   then gets the ID of the event that exists.
 - **Place in the queue.** The queue order is the event ID order
   (`lineage/0150-consumer-queues-next-waiting.sql`,
-  `lineage/0057-consumer-queues-assign-waiting.sql`, and the term "queued event" in the
-  ubiquitous language). A published correction goes before the events after its position
+  `lineage/0057-consumer-queues-assign-waiting.sql`, and the term "Consumer group queue" in
+  the ubiquitous language). A published correction goes before the events after its position
   that wait, and after those that are assigned.
 - **Pacer.** The step compares a due time with the time of the lowest event ID that waits
   (`lineage/0057-consumer-queues-assign-waiting.sql`). A correction has a low ID and a late
   time.
 
-**Class 2: a check or a constraint fails.**
+**Class 2: a check or a constraint fails, or a read gives a wrong result.**
 
 - **Contract.** `qa/replay-order.js` fails when the contract was registered after the
-  position. A replay in ID order fails too: in the insert into the projection
-  (`sql/4-triggers.sql`) and in the validation of the contract (`sql/5-procedure.sql`).
+  position. A replay in ID order fails too, in the validation of the contract
+  (`sql/5-procedure.sql`). The insert into the projection (`sql/4-triggers.sql`) fails only
+  when no contract of the aggregate is registered before the position.
 - **Connection.** The foreign key on `connection_id` is not deferrable
   (`sql/2-tables-and-indexes.sql`). A replay in ID order inserts the correction before its
   connection exists. The foreign key of the contract is deferrable.
@@ -751,8 +752,9 @@ classes. The files are those of the code of 2026-12-21.
 
 **Class 3: only a rule of a document breaks.**
 
-- ADR B02: the replay order is the commit order. The full replay is not built, so no check
-  finds this.
+- ADR B02: for one aggregate or one consumer group, the replay order is the commit order,
+  and an event comes after each event that its append could see. The full replay is not
+  built, so no check finds this.
 - ADR B05: the "connection registered" event gets an ID before the event that needed it.
 - ADR B01: clients only append events.
 - Chapter 4 of the handbook: the same events in the same order always give the same
@@ -772,11 +774,15 @@ classes. The files are those of the code of 2026-12-21.
 ### Risks of the key, also with no correction
 
 - **Text form.** `1.10::NUMERIC::TEXT` is `1.10`, and it is equal to `1.1`. As text, `'10'`
-  sorts before `'9'`. The event ID is text in the roots of the coordination events
-  (`lineage/0035-log-insert-and-queue.sql`, `lineage/0057-consumer-queues-assign-waiting.sql`),
-  in JSON keys and their order, in the text comparisons of `qa/replay-order.js`, and in the
-  key of the guide "Prevent a second side effect". Thus the key needs one canonical form:
-  `scale = min_scale`, and `event_id < 'Infinity'`, which also rejects `NaN`.
+  sorts before `'9'`. The event ID is text in these places:
+  - the roots of the coordination events (`lineage/0035-log-insert-and-queue.sql`,
+    `lineage/0057-consumer-queues-assign-waiting.sql`)
+  - JSON keys and their order
+  - the text comparisons of `qa/replay-order.js`
+  - the key of the guide "Prevent a second side effect"
+
+  Thus the key needs one canonical form: `scale = min_scale`, and `event_id < 'Infinity'`,
+  which also rejects `NaN`.
 - **JSON number.** `jsonb_build_array` makes a `NUMERIC` a JSON number
   (`lineage/0044-event-notification-form.sql`). `JSON.parse` then gives a `Number`
   (`src/sdk/notifications.ts`). The ID must be text in each payload. The SDK types are
@@ -817,8 +823,9 @@ These rules need no new decision:
 
 Events 1, 2 and 3 of one root are published. Then a correction is published after event 1.
 
-- pgTAP proves the `event queued` row, the position 1.1 from the rule, the timeline order
-  1, 1.1, 2, 3, and that no other ID changed.
+- pgTAP proves the `event queued` row, the position between events 1 and 2 (1.1 with the
+  rule, see question 1), the timeline order 1, the correction, 2, 3, and that no other ID
+  changed.
 - A probe or an SDK scenario proves that a consumer on a different connection gets the
   notification (SOP 0021, step 1).
 - The rules of `qa/replay-order.js` hold on a log with the correction.
@@ -837,14 +844,17 @@ supports both ordinary sequence values and exact positions between consecutive I
 single ordering scheme."
 
 - Option B is not built. The proposal of 2026-12-12 below stays as the record.
-- Points 2 and 3 of that proposal apply to the `NUMERIC` key: no index on `recorded_at`,
-  and the roots page reads the created time from the log row of the first event.
+- Points 2 and 3 of that proposal are the proposal for the build of the `NUMERIC` key, and
+  the build approval covers them. They are not a decision of the developer. Point 2, no
+  index on `recorded_at`, depends on question 5 of "Questions about corrections". Point 3,
+  the created time from the log row of the first event, makes the roots pages 14 to 16 %
+  dearer than now with the `NUMERIC` key.
 - Point 5 applies too: step 3 runs as a gate on the build branch, before the merge, with
   `statistics_read_assignment` at 1 million events. It compares the `NUMERIC` key against
   now. As in "Limits" of "NUMERIC event ID (issue #4)", it has no upper limit for the
   `NUMERIC` key. The developer reviews the results before the merge.
 - The build needs an approval of the developer. Issue #28 names the choice of the key, not
-  the build. Thus questions 0 to 6 of "Corrections (issue #28)" come first.
+  the build. Question 0 of "Questions about corrections" asks which comes first.
 
 ### Proposal (2026-12-12, not agreed)
 
