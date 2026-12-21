@@ -57,14 +57,14 @@ This RFC is a technical comparison. It is not legal advice.
   - It is "not advisable" to put clear text, encrypted or hashed personal data on a chain.
     Such data "should be stored off-chain" (paragraph 104).
   - "The rights to erasure and to object must be complied with by design" (paragraph 102).
-  - A later transaction that cancels an earlier one can be a rectification. It is not an
-    erasure (paragraph 106).
+  - A later transaction that cancels an earlier one can be a rectification. A rectification
+    that needs an erasure needs the solutions for a deletion (paragraph 106).
 - **EDPB report on the right to erasure** (coordinated enforcement action, adopted
   2026-02-10):
   - Issue 7: some controllers "only apply basic pseudonymisation or partial masking, although
     such a process would not fulfil the requirements of the GDPR regarding deletion".
-  - Issue 6: it is not always advisable to change a backup. Then the controller must "keep
-    track of erasure requests and comply with them on restored systems".
+  - Issue 6: it is not always advisable to change a backup. Then the controller should have
+    procedures to "keep track of erasure requests and comply with them on restored systems".
   - A recommendation for controllers: "Verify that erasure has been carried out and be able
     to demonstrate such erasure."
 - **The test for each option:** is the data that stays still personal data?
