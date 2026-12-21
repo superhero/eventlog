@@ -13,6 +13,7 @@ import { validateConsumerUnregister } from './consumer-unregister.js';
 import { validateConnections } from './connections.js';
 import { validateConnectionsClosed } from './connections-closed.js';
 import { pauseWatcher } from './watcher.js';
+import { validateJobsAfterSetup } from './jobs-after-setup.js';
 import { validateGroupLockOrder } from './group-lock-order.js';
 import { validateDeadLetterLock, validateDeadLetterSnapshot } from './dead-letter-lock.js';
 import { validatePaceSnapshot } from './pace-snapshot.js';
@@ -112,6 +113,9 @@ export async function integration(only = [])
     // jobs run (RFC 0035, RFC 0057).
     const cron = (await client.query("SELECT\n(\n    SELECT\n      extversion\n    FROM\n      pg_extension\n    WHERE\n      extname = 'pg_cron'\n) AS version,\n  current_setting('cron.database_name') = current_database() AS here,\n  current_setting('cron.use_background_workers') AS workers,\n  current_setting('cron.log_run') AS log_run,\n  current_setting('cron.max_running_jobs') AS max_running_jobs,\n  NOT EXISTS\n  (\n    SELECT\n    FROM\n      pg_catalog.pg_db_role_setting AS setting\n    WHERE\n      setting.setdatabase IN\n      (\n        0,\n        (\n          SELECT\n            oid\n          FROM pg_database\n          WHERE\n            datname = current_database()\n        )\n      )\n      AND pg_catalog.array_to_string(setting.setconfig, ',')\n      LIKE '%statement_timeout%'\n  ) AS no_timeout,\n  NOT pg_catalog.has_schema_privilege('public', 'cron', 'USAGE') AS private;")).rows[0];
     if (cron.version !== '1.6' || !cron.here || cron.workers !== 'on' || cron.log_run !== 'on' || cron.max_running_jobs !== '5' || !cron.no_timeout || !cron.private) throw new Error(`Dockerfile: expected pg_cron ${pgCronVersion} (extension 1.6) here, with background workers, run logs, at most 5 running jobs, no statement_timeout and no PUBLIC usage, got ${JSON.stringify(cron)}`);
+    // pg_cron runs the jobs after the setup with no reload (RFC 0041). This runs before any change
+    // of a job, so that a change cannot hide a lost one.
+    await validateJobsAfterSetup(client);
     // The connection watcher runs all the time (RFC 0057). The tests and the probes decide when
     // a closure is found, so the job is paused, and a run that loops is stopped. Only the probe
     // of the watcher runs it, for a short time.

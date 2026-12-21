@@ -49,6 +49,12 @@ Feature: Concurrent indexes
       Then the build is a dead letter
       And the next run removes the build job when its run has ended, and appends nothing
 
+    @qa:jobs-after-setup
+    Scenario: Run the builder after the setup with no configuration reload
+      Given a server that started before the setup created the pg_cron jobs
+      When the setup commits the lineage
+      Then pg_cron starts a run of "index builder" with no configuration reload
+
     @pgtap:structure-drops
     Scenario: Build the index in a replay without waiting
       Given a log with "concurrent index scheduled" and "concurrent index succeeded"
