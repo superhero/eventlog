@@ -125,7 +125,9 @@ Done on 2026-12-22 for the backlog item `consumer-retry-attempt-count` (issue #2
   another consumer. A fixture trigger raises 55P03 on the coordination events of one group.
   pgTAP `write-retry.sql` counts three attempts for each, with the sequence of the fixture.
   The consumer registers before the fixture exists, so the connection is online for the
-  unregistration of another consumer.
+  unregistration of another consumer. That case passes the caller as the other consumer, so
+  it does not go through the branch of `consumers_unregister` for another actor. The retry
+  loop is the same, so the count is valid.
 - **An append that succeeds on attempt 3.** The fixture fails only the first attempts when
   the body has `failures`. With 2 failures, the append stores one event on attempt 3 and
   returns its ID. A policy of 2 attempts raises 55P03, and a policy of 4 attempts fails the
@@ -171,4 +173,5 @@ interrupted the implementation for about 44 hours; the process time of the work 
 2 hours.
 
 The backlog item `consumer-retry-attempt-count` had an estimate of 100k to 200k tokens. The
-work used about 205k tokens for the plan, and about 120k tokens for the implementation.
+work used about 205k tokens for the plan, about 120k tokens for the implementation, and
+about 40k tokens for the review.
