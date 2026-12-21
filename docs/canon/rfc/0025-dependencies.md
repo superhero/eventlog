@@ -83,7 +83,7 @@
   runs the Vite server in middleware mode with no port. `cross-spawn` has a finding on
   Windows only. `minimatch` and `glob` read only the files and the patterns of this project.
 - **Lock file:** `rolldown` changes from 1.2 to 1.5.1, so the web bundle of the portal can
-  change. `testcontainers` 12.2.3 removes 6 packages from the tree.
+  change. The lock file has 67 fewer packages (548 to 481).
 - **Checks:** `make depend`, `make portal` and `make check-deep` (1,053 s)
   passed. Not run:
   `make bench-latency` and the registration step of `make bench-micro`, which use the changed

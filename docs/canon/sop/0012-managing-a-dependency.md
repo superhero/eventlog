@@ -59,3 +59,4 @@ When a review is due, for example before a release or every few months:
 5. When no pin brings the fixed version of a transitive package, and the fixed version is
    in the range that its parent permits, add an exact entry to `overrides` in
    `package.json`. Record the reason and the condition to remove the entry in RFC 0025.
+   Then do steps 6 to 9 of "Adding a dependency".
