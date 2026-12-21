@@ -5,8 +5,9 @@ import { query } from './serial.js';
 
 // A notification payload is a JSON array in one of four forms (SOP 0010, step 5):
 // [event_id, aggregate, root, event, version, event_body, body_left_out, groups, attempt].
-// When the payload does not fit, the body, then the names, then the groups are left out as
-// null. The attempt number is always there (RFC 0057).
+// When the payload does not fit, the body, then the names are left out as null. The groups
+// are null when the list of this consumer does not fit in the smallest form, so null groups
+// can also come with the names and the body. The attempt number is always there (RFC 0057).
 export interface EventNotification
 {
   eventId: string;

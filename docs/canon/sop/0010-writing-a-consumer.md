@@ -104,12 +104,16 @@ every payload form it can be sent.
    groups for the event, or is `null` when they do not fit. The ninth element is the attempt
    number:
 
-   | When                             | Payload                                                                           |
-   | -------------------------------- | --------------------------------------------------------------------------------- |
-   | Under 8000 bytes                 | `[event_id, aggregate, root, event, version, event_body, false, groups, attempt]` |
-   | 8000 bytes or more               | `[event_id, aggregate, root, event, version, null, true, groups, attempt]`        |
-   | Still too large without the body | `[event_id, null, null, null, version, null, true, groups, attempt]`              |
-   | The groups alone do not fit      | `[event_id, null, null, null, version, null, true, null, attempt]`                |
+   | When                                                  | Payload                                                                           |
+   | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+   | Under 8000 bytes                                      | `[event_id, aggregate, root, event, version, event_body, false, groups, attempt]` |
+   | 8000 bytes or more                                    | `[event_id, aggregate, root, event, version, null, true, groups, attempt]`        |
+   | Still too large without the body                      | `[event_id, null, null, null, version, null, true, groups, attempt]`              |
+   | Too large without the body, and the groups do not fit | `[event_id, null, null, null, version, null, true, null, attempt]`                |
+
+   The groups are `null` when the list of this consumer does not fit in the third form. The
+   first seven elements do not depend on that list, so `null` groups can also come with the
+   names and the body.
 
    The attempt number is 1 for the first assignment of the event in the group. Above 1, a
    consumer whose connection closed had the event before, and the group got it back (step 8,
