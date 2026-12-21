@@ -12,9 +12,12 @@ no effect, and then the setup stops.
   - [RFC 0024](../../canon/rfc/0024-consumers-online-after-a-restart.md)
   - [RFC 0028](../../canon/rfc/0028-clients-on-failed-hosts.md)
   - [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
+  - [RFC 0041](../../canon/rfc/0041-failures-in-the-server-log.md), "RDS check (not done)"
   - [RFC 0049](../../canon/rfc/0049-owner-without-cluster-rights.md), "Not done" and "RDS
     documentation"
   - [RFC 0059](../../canon/rfc/0059-make-target-tests.md), "Crash by a client login"
+- **Blocks:**
+  - `pg-cron-without-reload`
 - **Next step:** Get an Amazon RDS instance with more CPU than the load uses.
 - **Done when:** RFC 0036 (OL8) records the lock waits of one shared group and of distinct
   groups on RDS, RFC 0024 records the grant of `pg_read_all_stats` on a live instance, and

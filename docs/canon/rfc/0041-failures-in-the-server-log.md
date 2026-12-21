@@ -1,6 +1,7 @@
 # RFC 0041: Failures in the server log
 
-2026-11-28 · Developer and Claude Code · Outcome: accepted, built
+2026-11-28 to 2026-12-21 · Developer and Claude Code · Outcome: accepted, built; pg_cron runs
+the jobs with no reload in QA (2026-12-21), the RDS check waits for the RDS probes
 
 Replaces the failure table of RFC 0006. Resolves RFC 0036 FC6.
 
@@ -64,7 +65,8 @@ Replaces the failure table of RFC 0006. Resolves RFC 0036 FC6.
 - The QA database got its pg_cron jobs running only after a configuration reload. The TLS
   probe used to reload it and hid this. The index probe now reloads it. Check whether a
   database that creates the extension in a running server, as on RDS, has the same
-  problem.
+  problem. Answered for QA on 2026-12-21: the jobs run with no reload (see "pg_cron with no
+  reload"). The RDS check stays open.
 - Measure the failure path after the change with `append-failing`. The expected gain is
   large, about 5.6 ms of server time for each failure.
 
@@ -104,3 +106,120 @@ Sources: [pg_cron](https://github.com/citusdata/pg_cron),
 [Crunchy Data pg_cron documentation](https://access.crunchydata.com/documentation/pg_cron/latest/pdf/pg_cron.pdf),
 [RDS pg_cron](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL_pg_cron.html),
 [AWS re:Post, pg_cron issues](https://repost.aws/knowledge-center/rds-postgresql-pgcron-issues).
+
+## pg_cron with no reload (2026-12-21, issue #27)
+
+The premise of 2026-11-28 is out of date. In QA today, pg_cron runs the jobs after the setup
+with no configuration reload. The reload in the index probe did nothing, and it is removed.
+
+### The four points
+
+- **`cron.database_name`:** it is the database of the extension. `qa/integration.js` asserts
+  it before each run.
+- **The `cron.schedule` transaction commits:** `build/init/9-lineage.sql` is one transaction,
+  and the jobs exist after it.
+- **The launcher log line:** `cron job 1 starting` comes in each run of the experiment below.
+- **A job runs with no reload:** yes, in each of the 8 runs below, and in each saved run of
+  `make chaos`, which never reloads.
+
+### Local and QA
+
+- The Compose database starts again after the init scripts. Its launcher reads the jobs at
+  the start, so it cannot show the problem.
+- A QA container and RDS create the extension and the jobs in a server that runs. The QA
+  container is thus the case of RDS.
+
+### Possible cause in pg_cron 1.6.7
+
+The source shows one way to lose a change of the jobs. No run showed it.
+
+- A backend that falls behind in the invalidation queue (4096 messages) gets a reset
+  (`sinvaladt.c`). The reset calls each relcache callback with `InvalidOid`.
+- The callback of pg_cron 1.6.7 ignores `InvalidOid` when it knows the OID of `cron.job`
+  (`job_metadata.c`, `InvalidateJobCacheCallback`). Thus the launcher keeps its old job list.
+- Upstream commit `f6771508` (pull request 406) also accepts `InvalidOid`. It is in 1.6.8,
+  not in 1.6.7.
+- A reload sets the cache of the launcher to not valid directly (`pg_cron.c`), so it always
+  repairs the state. This agrees with the symptom of 2026-11-28.
+
+### Experiment
+
+A temporary patch of `qa/integration.js` (not committed) started the server with
+`cron.log_min_messages = debug4`, counted the invalidation messages of the setup with
+`pg_waldump`, and waited for the first run row of `index builder` before any change of a job.
+Each run was `make check-integration ONLY=validator-cache-key` on the workstation (4 CPUs).
+The "idle" runs had the load of other sessions.
+
+| Run             | Load at the start | Lineage commit, messages | Resets     | First run after the commit |
+| --------------- | ----------------- | ------------------------ | ---------- | -------------------------- |
+| Idle 1          | 6.2               | 2,778                    | 0          | 9.998 s                    |
+| Idle 2          | 4.3               | 2,778                    | 0          | 9.991 s                    |
+| Idle 3          | 6.2               | 2,778                    | 0          | 10.001 s                   |
+| Load 1          | 12.2              | 2,778                    | 0          | 10.001 s                   |
+| Load 2          | 17.6              | 2,778                    | 0          | 9.994 s                    |
+| Load 3          | 20.7              | 2,778                    | 0          | 9.993 s                    |
+| Load, no DEBUG4 | 18.7              | 2,778                    | not logged | 9.993 s                    |
+
+- The whole setup has 97 commits with 7,209 messages. The largest commit is the lineage,
+  with 2,778 messages in each run where `pg_waldump` read the whole record. This is below the
+  4,096 of the queue, so one commit alone cannot reset the launcher.
+- `make check-integration ONLY=concurrent-indexes` passed with the reload removed, under the
+  same load (17.9 at the start). Its first run of `index builder` came 10.006 s after the
+  commit of the lineage.
+- Decision rule, set before the runs: no reset and a run row in each run means that the cause
+  is not reproduced, and no workaround is added. That applies.
+
+### Changes
+
+- `qa/concurrent-indexes.js` does not reload the configuration.
+- New probe `qa/jobs-after-setup.js`. Each integration run waits for the first run row of
+  `index builder` before it changes a job, and fails if no row comes in 60 s, or if the
+  configuration was loaded after the start of the server.
+- `qa/due-drain.js` keeps its fallback reload and the report field `pacer_reloaded`, because
+  the cause above can occur on a host that is busy for a long time. Its comment names the
+  cause. Three saved reports have `pacer_reloaded: false`.
+
+### Options if a reset occurs
+
+- **A:** after the lineage, the owner calls `cron.alter_job (jobid, active => active)` for
+  each job in a second transaction. This sends the invalidation again.
+- **B:** a reload as the last setup step. It needs the right to call `pg_reload_conf()`.
+- **C:** the lineage in smaller transactions.
+- **D:** pg_cron 1.6.8. It waits for an RDS release.
+- **E:** no change, and a reboot after the setup on RDS, as AWS advises.
+
+A repair must not depend on an invalidation that can commit before the launcher reads the
+reset. A also has that limit. Only B and D remove the cause.
+
+**Recommendation (Claude Code):** E now, because no run showed a reset. Take D when RDS has
+pg_cron 1.6.8. Take B if the RDS check shows a lost job and the main user can reload.
+
+### Risk at run time
+
+The same cause can lose a later change: a `cron.schedule` or `cron.unschedule` of a build
+job, or a `cron.alter_job` from a setting (lineage 0184). Each needs a reset of the launcher,
+which needs about 4,096 messages while the launcher waits.
+
+### RDS check (not done)
+
+No RDS work is done: the RDS probes need an approval, because an instance costs money.
+
+- The RDS release notes (read 2026-12-21) list pg_cron 1.6.7 for PostgreSQL 18.1 to 18.7, and
+  1.6.8 only for 19.0 Preview.
+- `extversion` shows only `1.6`, so the check must be by behavior.
+- Check: `SHOW cron.database_name` against the database of the extension. Set
+  `cron.log_min_messages = debug4` in the parameter group before the setup. Run the setup in
+  the running instance, look for `cache state reset`, and wait for the first run row of
+  `index builder` with no reboot and no reload.
+- Find whether the main user can call `pg_reload_conf()`. The RDS page of pg_cron does not say.
+
+### Cost
+
+- Process time: about 33 minutes. 9 runs of `make check-integration` with one probe, about
+  1.8 minutes each (16 minutes), `make check` 1 run (13 minutes), and `make format` 2 runs.
+- AI work: unknown here. The commit that records the review of the item gives it.
+
+Sources: [pg_cron 1.6.7](https://github.com/citusdata/pg_cron/tree/v1.6.7),
+[pg_cron pull request 406](https://github.com/citusdata/pg_cron/pull/406),
+[PostgreSQL `sinvaladt.c`](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/storage/ipc/sinvaladt.c),
+[RDS PostgreSQL extensions](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html).
