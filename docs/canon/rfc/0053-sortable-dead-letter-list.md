@@ -1,7 +1,9 @@
 # RFC 0053: Sortable dead letter list
 
-2026-12-07 · Developer and Claude Code · Outcome: option A built for the admin portal
-(RFC 0051), benchmark done (2026-12-12), open items 1, 3 and 4 wait for the developer
+2026-12-07 to 2026-12-21 · Developer and Claude Code · Outcome: option A built for the admin
+portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
+groups comes first; stage 1 planned, not run; open items 1, 3 and 4 wait for the evidence and
+the developer
 
 ## Problem
 
@@ -52,12 +54,15 @@ letters than one page.
 ## Open items
 
 1. **Handled dead letters.** Measured (see "Results of runs a and b"). Proposal: option A. The
-   developer decides.
+   developer decides. Issue #29 makes option A the fallback: see "Cross-group history of the
+   handled dead letters".
 2. **Benchmark.** Done (2026-12-12).
 3. **Parallel workers on the default column.** At 10 million events, the default read starts
    workers and takes 29 ms; without them it takes 1.8 ms. The developer decides (proposal 2).
+   The descending order without workers is not measured.
 4. **Other columns on the open list.** `root` and `event` are above the upper limit when many
-   dead letters are open. The developer decides (proposal 3).
+   dead letters are open. The developer decides (proposal 3). It waits for stages 2 and 3 of
+   "Cross-group history of the handled dead letters".
 
 ## Benchmark plan (set 2026-12-11, before the run)
 
@@ -412,6 +417,8 @@ Handled list:
 
 1. **Open item 1: option A.** The handled list always needs the group filter, and sorts by the
    dead-lettered time only, in both directions. It is the only fit option in both runs.
+   - 2026-12-21: issue #29 puts the history of all groups first. Option A is now the
+     fallback (see "Cross-group history of the handled dead letters").
 2. **New, outside the options table: no parallel workers for the default column.** At size
    10, the default column takes 1.82 to 1.88 ms without workers and 28.6 to 28.9 ms with them
    (ratio 0.064, in 5 cells and both runs). At size 1 the two are equal (0.97 to 0.99). Set it
@@ -423,3 +430,180 @@ Handled list:
 
 With proposals 1 and 2, each read that the handled list permits takes about 1.8 ms at size 10,
 with one process.
+
+## Cross-group history of the handled dead letters (issue #29, 2026-12-21)
+
+### The issue
+
+[Issue #29](https://github.com/superhero/eventlog/issues/29) (the developer, 2026-12-21)
+decides:
+
+- **D1.** The first priority is one list of the handled dead letters of all groups, in the
+  order of the dead-lettered time. An incident can make dead letters in several groups, and
+  the portal can show them together. Thus proposal 1 (option A) is not the standing proposal.
+  It stays the fallback.
+- **D2.** Evaluate the other sort columns (aggregate, root, event and group) apart from the
+  timeline.
+- **D3.** Compare the alternatives in this order:
+  1. a partial index on `(consumer_dead_lettered_queued_event, event_id)` for the handled
+     rows, as the index of the open list (`lineage/0080`);
+  2. filter and order the queue on its own columns before the limit and the join with the
+     log;
+  3. a read projection with the root and the event, only if these sort columns stay
+     expensive.
+- **D4.** The evidence: correctness (compare the group and the event ID together, with a tie
+  at the page cut), performance (the cells of this RFC against their upper limits, plus a
+  group with an aggregate and sparse matches), parallel workers (the descending order without
+  workers), and cost (queue throughput, a failure burst, storage and replay).
+
+The issue does not change `lineage/0083`, and it adds no index and no projection to the
+lineage.
+
+| Open item | State                  | Missing evidence                                                       |
+| --------- | ---------------------- | ---------------------------------------------------------------------- |
+| 1         | Open; D1 gives the aim | Stage 1, then stage 2                                                  |
+| 3         | Open                   | The descending order without workers; a serial read with the new index |
+| 4         | Open                   | Stages 2 and 3                                                         |
+
+### Findings before the experiment
+
+- **F1 (fact).** The order of the read is not total. The key of `consumer_queues` is the
+  group and the event ID, but the tie key of the read is the event ID only (`lineage/0083`,
+  lines 89 and 111). One event in two groups gives a tie on the aggregate, the root and the
+  event, and on the time when the two times are equal. The seed of `dead-letter-sort` has
+  one queue row for each event, and its row check compares the event IDs only
+  (`qa/microbench.js`, lines 2593 and 2740 to 2753). pgTAP has no tie case. The portal shows
+  1000 rows of 1001 (`listLimit`, `src/portal/server/api.ts`, line 23).
+- **F2 (expectation, smoke gate line 4).** With an aggregate filter and no group filter,
+  `consumer_queue_list_filters` (`lineage/0113`) makes a range on the aggregate and puts it
+  first in the order. Then a time index cannot give the order. A candidate needs an equality
+  on the aggregate.
+- **F3 (expectation, smoke gate line 4).** With sorting off, an index with two keys cannot
+  give an order with three keys. A total order needs an index with three keys, or an
+  incremental sort.
+- **F4 (expectation, Claude Code).** A merge of the first rows of each group gives the
+  timeline from the index of `lineage/0147`, with no new index. This is the form of the
+  consumer filter in `lineage/0113`. The groups must come from the handled index, because a
+  group goes out of `consumer_groups` with its last subscription (`lineage/0015`).
+
+### Stages
+
+1. **Timeline:** the handled list of all groups, in the order of the time.
+2. **Sort columns on queue fields:** aggregate and group with the queue ordered first, and
+   open item 4 on the open list during a failure burst.
+3. **Root and event:** a read projection, and its cost.
+
+Each later stage gets its method in this RFC before its run.
+
+### Benchmark plan of stage 1 (set 2026-12-21, before the run; not run)
+
+- **S1. Step.** A new step `dead-letter-history` in `qa/microbench.js`. The step
+  `dead-letter-sort` does not change: its seed checks exact counts. `SIZES` as for
+  `dead-letter-sort`, default 10.
+- **S2. Seed.** The seed of `dead-letter-sort`, with no change. Then tie rows: for each list
+  (open and handled), each filter with no group (none, large aggregate, small aggregate) and
+  each direction of the time order, the event at rank 1000 gets a queue row in two more
+  groups. The rows have the same aggregate, dead-lettered time, confirmed time and handled
+  time. The tie covers ranks 1000 to 1002: the cut of the portal (1000) and the cut of the
+  read (1001). The seed inserts them in descending group order, so the heap order is against
+  the tie-breaker. Then `VACUUM (FREEZE, ANALYZE)` one time. The seed check stops the run if:
+  - the counts are not the base plus the tie rows;
+  - a handled row is not confirmed and dead-lettered;
+  - ranks 1000 to 1002 of an order are not one event in three groups.
+- **S3. Two indexes of the benchmark only, never in `lineage/`.** Each has a second term in
+  its predicate that the built routine does not imply. Thus the built routine cannot use it,
+  and the reference and the candidates run in one database, round by round (expectation,
+  smoke gate line 3).
+  - `qa_micro_dl_handled_time_2 (consumer_dead_lettered_queued_event, event_id) WHERE
+    consumer_handled_queued_event IS NOT NULL AND consumer_dead_lettered_queued_event IS NOT
+    NULL`
+  - `qa_micro_dl_handled_time_3 (consumer_dead_lettered_queued_event, event_id,
+    consumer_group_name) WHERE consumer_handled_queued_event IS NOT NULL AND
+    consumer_confirmed_queued_event IS NOT NULL`
+  - Each candidate adds the term of its index to its predicate. The report records the build
+    time and the size of both indexes, and the size of the index of `lineage/0147`.
+- **S4. Cells.**
+  - Open list (4): no filter, large group, small group, large aggregate.
+  - Handled list (7): the same four, plus the small aggregate (`qa-dl-a1`, about 3 %), the
+    large group with the large aggregate, and the small group with the small aggregate
+    (below 1001 rows).
+- **S5. Designs,** on the time column only. Each design is a copy of the text of the
+  lineage, and the step stops if that text changed.
+  - Open cells (7): `dead_lettered` (the reference), `control`, `dead_lettered_desc`,
+    `dead_lettered_serial`, `dead_lettered_desc_serial` (new), `total_incremental` and
+    `total_incremental_desc`. The last two are the built routine plus the group key, with the
+    incremental sort on in the time branch.
+  - Handled cells with a group filter (6): the five built designs and `index3`. With a group
+    filter, each candidate is the built text, so one candidate is sufficient to show no
+    regression.
+  - Handled cells with no group filter (11): `dead_lettered`, `control`, `index2_ties` (the
+    index with two keys and the built order: the proposal of the issue as written),
+    `index2_incremental` and `index2_incremental_desc` (the index with two keys, and the
+    group key by an incremental sort), `index3`, `index3_desc`, `index3_serial` and
+    `index3_desc_serial` (the index with three keys, in the order time, event ID, group),
+    and `merge` and `merge_desc` (F4). With no group filter, the aggregate is an equality.
+  - Not in the step, from the round times of run b: the built `_serial` designs and the built
+    `dead_lettered_desc` in the three handled cells with no group filter. The records show
+    them not fit, and they cost about 22 to 26 minutes. If more time is necessary, remove the
+    two merge designs first (about 6 minutes).
+- **S6. Row check,** before the timed rounds. The check compares the group and the event ID,
+  in order, with a plain query: `ORDER BY` the time, the event ID and the group, each in the
+  direction of the design, `LIMIT 1001`.
+  - A design with the group key must be equal, or the run stops.
+  - A built design and `index2_ties` must be equal on the event IDs, as now. The report
+    records `total_order_equal` as true or false. This is the evidence for F1.
+- **S7. Plans,** as now, plus the names of the indexes, and whether the plan has a Sort or
+  an Incremental Sort.
+- **S8. Method.** The rounds of this RFC after smoke 4: the calls in two stages, a round of
+  1200 ms, a balanced order, 28 or 14 rounds, and the control from 0.98 to 1.02. The
+  environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
+  0019, no quota, 1 GiB. A report with `environment.problems` is not evidence.
+- **S9. Runs,** through the adapter, one step only, with the defaults of the adapter.
+  - Smoke, not evidence: `node .agents/qa/swarm.js micro dead-letter-history
+    rfc0053-history-smoke --sizes 1 --cpuset 4-6 --cgroup-parent bench.slice`. The gate:
+    1. Each control is in its range in all 11 cells.
+    2. A round of the reference takes 800 ms or more.
+    3. No built design uses an index of the benchmark. In the 8 earlier cells, the built
+       designs have the index and the sort method of the records.
+    4. The `index3*` designs read the index with three keys and have no Sort. The
+       `index2_incremental*` and `total_incremental*` designs have an Incremental Sort and no
+       full Sort. `index2_ties` reads the index with two keys.
+    5. From the round times, a run of size 10 ends in 110 minutes. If not, do not start run
+       a: the developer decides.
+  - Run a and run b: the same command with `--sizes 10`, and the names `rfc0053-history-a`
+    and `rfc0053-history-b`. Run c only by the rule of this RFC ("Runs").
+  - The local form: `make bench-micro STEP=dead-letter-history SIZES=10 CPUSET=4-6
+    CGROUP_PARENT=bench.slice OUTPUT=.agents/benchmarks/micro/<name>.json`. No new make
+    target. `make help` and SOP 0006 get the step.
+- **S10. Write cost** of an index, only when an index design is fit in runs a and b. A part
+  in the form of the step `group-indexes`: the index is created and dropped between the
+  rounds, with a control index that has no entry, and the endings finalized, dead-lettered
+  and handled. Its method goes into this RFC before its run.
+- **S11. Record.** The results, both verdicts, the process times and the observed resources
+  go into this RFC. Then the method of stage 2 is set here, or the developer decides.
+
+**Upper limit.** The rule does not change: two times the longest median of the reference in
+the six accepted cells (open: no filter, large group, small group, large aggregate; handled:
+large group, small group), at the same size, in the same run. The reference is the built
+routine in the same run (SOP 0006). A candidate never gives the limit. The recorded limits
+(57.8 ms in run a, 57.9 ms in run b, at `CPU=8`) stay as records. A read is fit only when it
+is below the limit of its run and below 57.8 ms. The report gives both verdicts.
+
+**Comparison.** The ratio to the reference, round by round. Two designs are equally fit when
+the p25 to p75 of their ratio includes 1.00.
+
+**Environment.** RFC 0061 changed the environment to reserved CPUs with no quota. The record
+in that environment is `micro/isolation-accept-dead-letter-sort.json`: size 1, 57 minutes,
+8 of 8 controls valid. No record of size 10 exists in that environment.
+
+**Estimate (RFC 0064).**
+
+- Process time on `CPUSET=4-6`: no record. From the records, the smoke takes about 55 to 65
+  minutes. Run a and run b take about 65 to 90 minutes each. `make check` about 10 minutes,
+  2 runs. S10 and stages 2 and 3: unknown.
+- AI work: 350k to 600k tokens.
+
+### Decision on the issue
+
+The plan is in this RFC, and the work is in the backlog item `dead-letter-sort-bench`. Open
+items 1, 3 and 4 wait for the evidence of the stages and for the developer.
