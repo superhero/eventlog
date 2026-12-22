@@ -178,4 +178,16 @@ The same conditions as cycle 1. The cycle took 65 minutes of runs.
 
 - The rerun of `batch` gives only the append. The rerun of `pace-window` gives no valid
   comparison at 10 rows; the cells at 100 and 1000 keep the values of cycle 2.
-- Next: entry 24, `event-id-reads`, with the rerun of `event-id`.
+- The cycle ended after the rerun of `batch`.
+
+### Cycle 4 (2026-12-22, entry 24 and one rerun)
+
+The same conditions as cycle 1. The cycle took 81 minutes of runs.
+
+| Entry | Step              | Runtime | Control (rule)                                                       | Main result (median)                                                                                           | Memory limit          | Q of 1.5 or more |
+| ----- | ----------------- | ------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------- | ---------------- |
+| 24    | `event-id-reads`  | 3,553 s | 14 of 16 valid; at 10 million, log growth 1.054 and assignment 0.918 | at 10 million over the UUID key: timeline 1.01 to 1.14, roots page 1.11 to 1.18, event statistics 1.11 to 1.16 | yes, 4,863,114 events | none             |
+| 22    | `event-id`, rerun | 1,291 s | 1.032 for the single append (not valid in 2 runs)                    | no valid comparison for the single append                                                                      | yes, 324,078 events   | none             |
+
+- `event-id-reads` runs once more, for the two statistics reads at 10 million events.
+- Next: entry 25, `watcher-loop`, alone (about 105 minutes).

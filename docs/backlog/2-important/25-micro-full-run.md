@@ -29,5 +29,5 @@ method, on 2026-12-15, ran 3 steps on the workstation at 0.5 CPU. Its controls o
 | I/O      | none                               | unknown                         | unknown      |
 
 - The run is in parts, one step for each adapter run (RFC 0070). Continue with the first entry
-  of "Order" in RFC 0070 that has no line in its "Results". Cycles 1 to 3 (entries 1 to 23) are
-  done; the next is entry 24, `event-id-reads`, with the rerun of `event-id`.
+  of "Order" in RFC 0070 that has no line in its "Results". Cycles 1 to 4 (entries 1 to 24) are
+  done; the next is entry 25, `watcher-loop`, alone.
