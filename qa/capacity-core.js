@@ -130,6 +130,10 @@ export function openOptions(values, { independent, writers })
 export const steadyState = { duration_seconds: null, backlog_growth: null, commit_p99_ms: null, finalization_p99_ms: null, errors: null };
 export const signalLimits = { s1: null, s2: null, s3: null, s4: 0.05 };
 export const scheduleLagLimit = null;
+// The reference of S2: the control type that the pilot keeps, and the median database CPU time
+// for each event of its quiet controls (controlLimits in qa/capacity-open.js). Null in the pilot:
+// a control then records its CPU time with no ratio.
+export const controlReference = { type: null, cpu_per_event: null };
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
 // no quota) and the logical CPUs of its list. A counter that is not known gives the value that
@@ -623,6 +627,10 @@ export const flagRules = {
   cpu_quota_saturated: ['p95_ms', 'p99_ms'],
   insufficient_p95_samples: ['p95_ms'], insufficient_p99_samples: ['p99_ms'],
   pace_window_exceeded: [], pace_delivered_below_90_percent: [],
+  // Only in an open-loop hold (RFC 0065), which bench-compare does not compare: the log has
+  // another count than the commits that the generator saw, or the drain did not finish each
+  // arrival.
+  log_count_differs: [], drain_abandoned: [],
 };
 
 // The metrics of a cell that are not valid, as text: each reason once, with its metrics.

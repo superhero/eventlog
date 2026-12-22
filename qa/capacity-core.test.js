@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -554,6 +554,8 @@ const flagCases = [
   ['insufficient_p99_samples', ['p99_ms'], ['rate -30%', 'cpu/event +50%']],
   ['pace_window_exceeded', [], ['rate -30%', 'cpu/event +50%']],
   ['pace_delivered_below_90_percent', [], ['rate -30%', 'cpu/event +50%']],
+  ['log_count_differs', [], ['rate -30%', 'cpu/event +50%']],
+  ['drain_abandoned', [], ['rate -30%', 'cpu/event +50%']],
   // A flag with no rule: no decision exists, so no metric is valid.
   ['a_new_flag', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
 ];
@@ -675,6 +677,7 @@ test('the criteria and the signal limits have no value before the pilot; S4 has 
   assert.deepEqual(Object.values(steadyState), [null, null, null, null, null]);
   assert.deepEqual(signalLimits, { s1: null, s2: null, s3: null, s4: 0.05 });
   assert.equal(scheduleLagLimit, null);
+  assert.deepEqual(controlReference, { type: null, cpu_per_event: null });
 });
 
 test('make bench-compare ignores the open-loop holds', () =>

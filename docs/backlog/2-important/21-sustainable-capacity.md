@@ -9,8 +9,10 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Started:** 2026-12-22. Steps 1 to 3 and the first part of step 4 are done; continue with
-  the runner of step 4. It uses `holdReport`, `sweep` and `openLoop` of `qa/capacity-open.js`.
+- **Started:** 2026-12-22. Steps 1 to 3, the open-loop runner of step 4 and `--runner-cpuset`
+  in the local adapter are done; continue with the smoke of step 4 (database `4,12`, generator
+  `5,13`). Not built yet: the connection to the bridge address of the database
+  (`environment.database_path`).
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,
@@ -48,9 +50,9 @@ Notes:
      volume in use (`qa/environment.js`, `qa/database-container.js`).
   4. The options and the make variables `RATES`, `HOLD`, `WARM`, `CONTROL` and `QUEUE`, the
      two independent workloads (closed loop, up to 16 writers), and the criteria with no value.
-     Then the open-loop runner in `qa/capacity.js` (now `RATES` stops the run): one hold for
-     each step of `sweep`, the S1 to S4 intervals, the S2 controls, the four rates, and the
-     report with `kind: 'open'`. Then `--runner-cpuset` in the local adapter, and the smoke.
+     Then the open-loop runner in `qa/capacity.js`: one hold for each step of `sweep`, the S1
+     to S4 intervals, the S2 controls, the four rates, and the report with `kind: 'open'`. Then
+     `--runner-cpuset` in the local adapter, and the smoke.
   5. The pilot, and its record with the proposed values.
   6. The values, committed before the measured run.
   7. The measured run and its record.

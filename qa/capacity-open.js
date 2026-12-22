@@ -436,3 +436,127 @@ export function holdReport({ records, from, to, rate, lifecycle, criteria, appli
   const limit = result === 'not held' ? limitOf({ flags, databaseCores: database.cores ?? null, databaseCpus: database.cpus ?? null, failed: judged.failed, dropped: counts.dropped }) : null;
   return { kind: 'open', rate, counts, latency, open_work: points, measures, verdict: judged, flags, disturbance: signals, result, disturbed, limit };
 }
+
+// The limit of the drain after the stop, in ms: the queue of 1 s, the query timeout of 2 s of a
+// writer and the finalization wait of 5 s, with 2 s of margin.
+export const DRAIN_MS = 10000;
+
+// The time of the setup of one hold, in ms: the clone, the connections and the warm-up calls of
+// one event for each writer. An estimate with margin, for the deadline of the sweep only.
+export const SETUP_MS = 60000;
+
+// A run with no value for each criterion is a pilot (RFC 0065): each rate runs, and the verdict
+// only records.
+export function isPilot(criteria)
+{
+  return Object.values(criteria).every(value => value === null);
+}
+
+// The times of one hold in seconds (RFC 0065, "Rules of the steady-state values"): the warm-up is
+// 1 time autovacuum_naptime, and the held span 2 times checkpoint_timeout, unless WARM and HOLD
+// give them. settings: the values of the server in seconds.
+export function holdTimes({ warmSeconds = null, holdSeconds = null, settings = {} })
+{
+  const warm = warmSeconds ?? settings.autovacuum_naptime ?? null;
+  const hold = holdSeconds ?? (Number.isFinite(settings.checkpoint_timeout) ? 2 * settings.checkpoint_timeout : null);
+  if (!Number.isFinite(warm) || !Number.isFinite(hold) || warm < 0 || hold <= 0) throw new Error(`the times of a hold are not known: warm-up ${warm}, held span ${hold}`);
+  return { warm_seconds: warm, hold_seconds: hold, warm_source: warmSeconds === null ? 'autovacuum_naptime' : 'WARM', hold_source: holdSeconds === null ? '2 x checkpoint_timeout' : 'HOLD' };
+}
+
+// The seconds of one S2 control (RFC 0065): 15 s for the closed loop, 30 s for an open loop.
+export function controlSeconds(type)
+{
+  return type === 'closed' ? 15 : 30;
+}
+
+// The time that one hold can take, in ms, for the deadline of the sweep: the setup, the warm-up,
+// the held span and the drain, and each control before and after the hold, each on its own copy
+// with its setup and its drain.
+export function holdBudgetMs({ warm_seconds: warm, hold_seconds: hold }, control = [])
+{
+  return SETUP_MS + (warm + hold) * 1000 + DRAIN_MS + 2 * control.reduce((total, type) => total + SETUP_MS + controlSeconds(type) * 1000 + DRAIN_MS, 0);
+}
+
+// The times of the samples of the signals in the held span [from, to), in ms: each step of 10 s
+// from the start, and the end. A last interval below minMs is not sampled, because /proc/stat
+// counts in ticks of 10 ms: an interval of a few ticks gives noise, and the largest value would
+// take it. The ticks of that remainder are then in no interval.
+export function sampleTimes(from, to, step = 10000, minMs = 1000)
+{
+  const times = [];
+  for (let at = from; at <= to; at += step) times.push(at);
+  if (to - times.at(-1) >= minMs) times.push(to);
+  return times;
+}
+
+// The S2 measure of one control (RFC 0065): the CPU time of the database, in microseconds, for
+// each committed event, and its ratio to the reference. With no reference (the pilot), or no
+// event, the ratio is null. quiet: the S4 rule over the control.
+export function controlResult({ type, when, usecBefore, usecAfter, events, reference = null, quiet: calm = false })
+{
+  const known = Number.isFinite(usecBefore) && Number.isFinite(usecAfter) && usecAfter >= usecBefore && events > 0;
+  const cpu = known ? (usecAfter - usecBefore) / events : null;
+  return { type, when, events, cpu_per_event: cpu, ratio: cpu !== null && reference > 0 ? cpu / reference : null, quiet: calm };
+}
+
+// The ratios of the controls for disturbance: only the controls of the reference type. A control
+// with no ratio gives NaN, so S2 is unknown when it has a limit. With no reference, no ratio.
+export function controlRatios(controls, reference)
+{
+  if (!reference?.type || !(reference.cpu_per_event > 0)) return [];
+  return controls.filter(({ type }) => type === reference.type).map(({ ratio }) => ratio ?? NaN);
+}
+
+// The four rates of a hold (RFC 0065), in events per second of the held span [from, to), each
+// from its own count: the commits of the generator, the assignments of the log (each publication
+// gets its assignment), the notifications that the consumers got, and the finalizations of the
+// log. groups: the lifecycle reports of the groups for the same span, or null for a workload with
+// no consumer group. notices: the times of the notifications.
+export function fourRates({ records, from, to, groups = null, notices = [] })
+{
+  const seconds = (to - from) / 1000;
+  const inSpan = time => Number.isFinite(time) && time >= from && time < to;
+  const sum = stage => groups ? groups.reduce((total, group) => total + group[stage].count, 0) / seconds : null;
+  return {
+    commits: records.filter(({ outcome, done }) => outcome === 'committed' && inSpan(done)).length / seconds,
+    assignments: sum('assignment'),
+    notifications: groups ? notices.filter(inSpan).length / seconds : null,
+    finalizations: sum('finalization'),
+  };
+}
+
+// Runs the arrivals of an open loop to stopAt, then drains it (RFC 0065). clock gives the time in
+// ms; wait(ms) lets the I/O run, and can throw to cancel. The loop ticks each 1 ms. After the
+// stop, the queue and the open operations drain up to drainMs, and settled() adds a condition,
+// for example the finalizations. Then abandon() fails each arrival with no outcome. Returns the
+// drain time and the number of arrivals that the drain did not finish.
+export async function runLoop(loop, { clock, wait, stopAt, drainMs = DRAIN_MS, settled = () => true })
+{
+  while (clock() < stopAt)
+  {
+    loop.tick(clock());
+    await wait(1);
+  }
+  // The last tick releases each arrival before stopAt, also when the loop has no stopAt.
+  loop.tick(Math.min(clock(), stopAt - 1e-9));
+  loop.stop();
+  const stopped = clock();
+  while ((loop.inFlight() || loop.waiting() || !settled()) && clock() - stopped < drainMs) await wait(5);
+  const abandoned = loop.records.filter(({ outcome }) => outcome === null).length;
+  loop.abandon();
+  return { drain_ms: clock() - stopped, abandoned };
+}
+
+// The holds of one open-loop run (RFC 0065). hold(next) runs one hold and returns its report, with
+// result and limit; sweep decides each next step. clock gives the time in ms, and deadline the
+// last end of a hold. Returns the holds and the end of the sweep.
+export async function runSweep({ rates, pilot, deadline, holdMs, clock, hold })
+{
+  const holds = [];
+  for (;;)
+  {
+    const step = sweep(rates, holds, { now: clock(), deadline, holdMs, pilot });
+    if (!step.next) return { holds, limit: step.limit, lower_bound: step.lower_bound, lower_bound_reason: step.lower_bound_reason };
+    holds.push({ ...await hold(step.next), rate: step.next.rate, reason: step.next.reason });
+  }
+}
