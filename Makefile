@@ -502,8 +502,9 @@ PERFORMANCE
       ONLY=append-independent or lifecycle-independent gives each writer its
       own aggregate, so WRITERS can be up to 16. RATES (events per second),
       HOLD and WARM (seconds), CONTROL and QUEUE are the open loop of RFC 0065,
-      with one WRITERS value: the runner is not built yet, so RATES stops the
-      run.
+      with one WRITERS value: one hold for each step of the sweep, each on a
+      new copy. HOLD defaults to 2 times checkpoint_timeout, and WARM to
+      autovacuum_naptime. With no criterion value, the run is a pilot.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
                      [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the

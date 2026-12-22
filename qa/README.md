@@ -287,10 +287,13 @@ and the end. `environment.neighbors` gives the CPU share of the other work in th
 the run, less the generator when it is in that slice, and the package throttle events for
 each minute (RFC 0061, R5). `make bench-latency` records the same two blocks.
 
-The driver is closed-loop, with one outstanding call per writer. It does not measure
-open-loop arrival buffering. Each registered consumer confirms every notification on its own
-connection, because a consumer gets new work only after it confirms (RFC 0023). In the
-lifecycle workloads it also finalizes the event, and the writer waits for that. Queue growth
+The driver is closed-loop, with one outstanding call per writer. With `RATES`, it is an open
+loop instead (RFC 0065): arrivals at a fixed rate, a bounded queue, and one hold for each step
+of the sweep, each with its four rates, its criteria and its disturbance (`kind: 'open'`). The
+rules are pure functions in `qa/capacity-open.js`. Each registered consumer confirms every
+notification on its own connection, because a consumer gets new work only after it confirms
+(RFC 0023). In the lifecycle workloads it also finalizes the event, and the writer waits for
+that. Queue growth
 is reported explicitly. Compare reports only with their workload, source, limits and
 shared-host conditions. Results default to Git-ignored `.agents/benchmarks/capacity/`.
 See `tests/event-capacity.feature` for the capacity contract; feature files remain
