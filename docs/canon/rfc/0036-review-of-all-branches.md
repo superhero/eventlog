@@ -198,7 +198,7 @@ These items stay open. The developer: record them, and take them up later.
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OL1 | The quick profile after the merge flags `publish-history-1000` and `publish-history-1000000` at 4 writers: CPU for each event +32 % and +28 % against `main-2026-11-29.json`, and +32 % and +31 % in a second run. An A/B on these cells, limits set before the run (regression when both runs of `97755b5` cost more than both runs of `aa25120`, by more than 2 times the spread of one commit): confirmed. `aa25120` 1169 and 1136 µs, 1218 and 1240 µs. `97755b5` 1427 and 1406 µs, 1482 and 1514 µs. About +22 %. `dfacad5` (A5 alone) 1307 and 1173 µs, 1306 and 1247 µs, within the spread of `aa25120`, so A5 is not the cause. The likely cause is A1 (`599e0db`): the waiting queries with the group as a range, or the due batch. Host load 2–9 during the runs. Reports `capacity/ol1-*.json`. | Cause found and fixed. A/B: `publish-history-1000` passes, `publish-history-1000000` no decision (−7 %). See "OL1: cause and fix" below. Retired (2026-12-16).                                                                                                                                                                                                                                                                                                                                                  |
 | OL2 | B1, the pace row against a count over a queue index: closed 2026-12-11. Run 3 on sds-01 is valid; keep the pace row (RFC 0035, "Result of run 3").                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | None.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| OL3 | The cells with an empty queue at the start switch between two costs. M5 reports `main-2026-11-28-night.json` and `main-2026-11-29.json`: at 1 writer, `publish-single-group` and `publish-patterns-10000` take about 0.83 or 1.24 ms of database CPU for each event, and `publish-fanout` about 3.9 or 5.7 ms. `publish-patterns-100`, `-1000`, `publish-large-body`, `publish-distinct-groups`, `publish-churn-*` and `publish-unassigned` also switch, also at 2 and 4 writers. The history cells do not switch. Both quick runs flag the cells against the full run.                                                                                                                                                                                                                                    | Find what switches between the two modes. See "OL3: limits, set before the run" below.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| OL3 | The cells with an empty queue at the start switch between two costs. M5 reports `main-2026-11-28-night.json` and `main-2026-11-29.json`: at 1 writer, `publish-single-group` and `publish-patterns-10000` take about 0.83 or 1.24 ms of database CPU for each event, and `publish-fanout` about 3.9 or 5.7 ms. `publish-patterns-100`, `-1000`, `publish-large-body`, `publish-distinct-groups`, `publish-churn-*` and `publish-unassigned` also switch, also at 2 and 4 writers. The history cells do not switch. Both quick runs flag the cells against the full run.                                                                                                                                                                                                                                    | Find what switches between the two modes. See "OL3: limits, set before the run" and its revision of 2026-12-22 below.                                                                                                                                                                                                                                                                                                                                                                                           |
 | OL4 | A due backlog after downtime still costs about D²/(2k) row reads, for k choices in each step (RFC 0035, "Limits that remain"). With one free consumer the batch gains nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Measured (2026-12-12 and 2026-12-13, RFC 0035, "Result of the measured runs" and "Result of part A after change 13"). The reads follow D²/(2k), times 2 with 100 consumers and times 3 with 200. No step was longer than 750 ms. The Plan row fails: from 10,000 due rows the batch read leaves `consumer_queues_due`. Resolved by RFC 0062 (2026-12-14): the step reads due work in the order of the due times, the reads for each step do not grow with D, and 100000x1 drains in 297 s against 998 s.        |
 | OL5 | The refill of the due batch, after 100 choices in one step, has no test. It needs more than 100 free consumers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Resolved (2026-11-29). pgTAP `due-work.sql`, "when a full due batch is used up, the step reads the next batch after its last event ID, and assigns in event order with the waiting work". The test creates the assignment again with a batch of 2, in its rolled-back transaction. One step with 5 consumers chooses 2 due rows, a waiting row between the batches, and 2 due rows after the refill. It fails when the keyset bound is removed, or when the step never reads a second batch. No product change. |
 | OL6 | After a cluster start, paced and due work waits for the first pacer run, because pg_cron does not start a job in the minute when its scheduler starts. The first run is at the next minute boundary: up to about 1 minute, largest measured 50 s. The pacer probe allows 2 minutes. Live work is not affected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Decided (developer, 2026-11-29): accepted. Documented for operators in RFC 0035 ("The job") and SOP 0010, step 6.                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -261,6 +261,184 @@ command is `node .agents/qa/swarm.js bench <name> --profile quick --only C --max
 
 Phase 3 runs `no-autovacuum` and `analyze-at-1s` first. The plan probes run only when H1
 is rejected.
+
+### OL3: revision of 2026-12-22, before the first run
+
+This revision replaces the host, the cells, the runs and the rules L1, L3, L4, L5 and L8 of
+"OL3: limits, set before the run". The text of 2026-12-11 stays as it was. The rules L2, L6
+and L7 do not change. The stage numbers stay. No measured run of OL3 exists before this
+revision.
+
+**Reasons.**
+
+- `analyze-at-1s` does not stop autovacuum, so it is not the opposite of `no-autovacuum`.
+- The report kept only `autoanalyzed_in_window`, not the time of the analyze. The queue is
+  empty before the window, so the cost of a sample is a mix of two plans, and the mix
+  follows the time of the analyze.
+- In `rfc0055-step4-run2` (sds-01, 0.5 CPU), 4 of 60 publish windows with queue rows had an
+  autoanalyze of `consumer_queues`, with no clear step of cost. At that frequency, 30
+  samples give about 2 such windows, and L3 needs 4 slow samples. Thus stage 1 can fail to
+  reproduce when H1 is true. The probes therefore run after each result of stage 1.
+- The host of 2026-12-11 (0.5 CPU) is out of date. RFC 0061 (M8) gives a reserved pair with
+  no quota.
+
+**Authority for runs at the same time.** The developer wrote in the session on
+2026-12-22: "but you can run some of these in paralllel no? I mean what's the point with
+running them in isolation if we can't rely on simultanious tests taking place at the same
+time?" SOP 0019, "Runs at the same time", gives the rules.
+
+**Harness, added.** `AUTOANALYZE_OFFSET_MS=<n>` (`--autoanalyze-offset-ms`), only with
+`PROBE=no-autovacuum`, runs `ANALYZE consumer_queues;` one time, n ms after the start of
+each window (1 to less than the window). The sample records `probe_analyze.offset_ms`,
+`started_ms` and `analyze_ms`. `diagnostics.tables.<table>.autoanalyzed_at_ms` is the end of
+the last autoanalyze of the table, in ms from the start of the window, or null when it is
+not in the window. The offset is a condition of `bench-compare`
+(`autoanalyze_offset_ms`).
+
+**Host.** sds-01 through the adapter. The database is on the reserved pair `6,14` in
+`bench.slice`, with no CPU quota and 1 GiB (RFC 0061, M8). The load generator has 2 CPUs and
+2 GiB. All runs of stages 1 to 3 use the pair `6,14` and the commit of this revision (R).
+Each run has `--max-load 12`: the load counts the tasks that wait for the disk, so
+`--max-load 8` refuses a run with one neighbor. 12 is the headroom rule of the adapter (16
+threads less 4). The start gate of SOP 0019 (rule 8) stays the gate of the database CPUs.
+One `bench` run of a structure at a time (SOP 0019, rule 3).
+
+**Cells (C5).** H, the host control `publish-no-subscriptions` (the same path with no queue
+row), `publish-single-group`, `publish-fanout`, `publish-patterns-10000`, and
+`publish-history-1000` (P, the plan control).
+
+**Isolation.** Only the database CPU for each event, the counts and the plan shapes are
+judged. No rate and no latency: the disk and the CPUs of the load generators are shared. No
+measurement of the effect of a neighbor on this host exists. Stage 1 gives the first one.
+
+| Stage       | Alone? | Why                                                                                                                            |
+| ----------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| 1 Reproduce | No     | The limits are 12 % and 25 %. The risk is a false slow sample. Its guards: P at 27 of 30, rule D, and L4, which needs a count. |
+| 2 Plans     | No     | Plan shapes are not times.                                                                                                     |
+| 3 Probes    | No     | The arms alternate. A neighbor cannot put 11 of 12 samples of each arm on opposite sides.                                      |
+| 4 Fix A/B   | Yes    | Its margin is the p25–p75 of the fast samples, a few percent. Cache, memory bandwidth and turbo frequency can give that much.  |
+| 5 Reference | No     | The margin is 25 %, and L8 judges only the CPU for each event.                                                                 |
+
+Stage 4 runs with no other container with the label `eventlog.qa.run` on the host.
+
+**Rule D, a disturbed run.**
+
+- F_H is the third lowest sample of H at 1 writer in the first 10 valid runs of stage 1. A
+  replacement does not change it.
+- A run is disturbed when 2 or 3 of its 3 samples of H are above 1.12 × F_H. Stage 1 is
+  judged after its 10 runs.
+- A disturbed run does not count. Its report stays, and this RFC lists it. Start a new run
+  with the same options.
+- L1 and D together replace at most 3 runs in a stage. At the fourth, stop the stage, and
+  run it again with no other benchmark container.
+- One sample of H does not clear one sample of a cell, because a neighbor can change in
+  seconds. No decision uses one sample.
+- Recorded for each run, not judged: the busy share of the CPUs `4,5,7,12,13,15` and the
+  I/O pressure (`environment.start.host`, `environment.end.host`), and
+  `generator_event_loop_p99_ms` of each sample.
+
+| ID  | Rule, revised                                                                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| L1  | A sample is valid when the report is `complete` with no environment problem, the label is `reserved` at the start and the end, the CPU list in effect is `6,14`, it has 0 errors, and it has no `generator_limited` or `generator_allocation_limited` flag. Replacement: rule D.                                               |
+| L2  | No change. The value is the CPU for each event at 1 writer. F of a cell uses the 30 samples that count.                                                                                                                                                                                                                        |
+| L3  | No change to its three results. New: stages 2 and 3 run after each result. A second "no decision" continues as "not reproduced".                                                                                                                                                                                               |
+| L4  | The field must be a count, a size estimate, a plan shape or `autoanalyzed_at_ms`, not a duration or a CPU time. With fewer than 4 slow samples, L4 does not apply, and the record says "forced only".                                                                                                                          |
+| L5  | The H1 pair. Arm N is `no-autovacuum`. Arm A is `no-autovacuum` with the analyze at 500 ms. 12 samples for each arm and cell. Each cell has its own result (below).                                                                                                                                                            |
+| L8  | The reference is `--profile capacity --only C5`. `bench-compare` with its default margin flags no CPU for each event of the three cells at 1 writer. A rate flag is recorded, not judged. A quick run is disturbed when H at 1 writer has a CPU flag: replace it one time. The rerun of SOP 0006 and the margin do not change. |
+
+**L5, the results of each cell.**
+
+- **Switch:** one median is at least 1.25 times the other, and at least 11 of 12 samples of
+  each arm are on their side of the geometric mean of the two medians.
+- **No switch:** the ratio of the medians is below 1.12, and no arm has two modes.
+- **Two modes in arm N** (3 or more fast and 3 or more slow samples, L2): H1 is rejected,
+  because the switch needs no autovacuum. Go to the plan probes.
+- **Other results:** no decision. Repeat the pair one time, and judge 24 samples with 22 of
+  24. A second "no decision" counts as "no switch", and the record says "H1 not decided".
+- **Cause confirmed:** a switch, and in the explain pass of arm A one queue statement has a
+  plan shape with `first_ms` after the analyze that does not occur in the explain pass of
+  arm N. L4 also, when it applies.
+- **L3 "Reproduced", arm N has at least 11 of 12 fast, and no switch:** autovacuum is
+  necessary, but the analyze of the queue is not sufficient. Record it as the first rejected
+  hypothesis. Read the tables that autovacuum handled in the slow samples of stage 1. Write
+  the next probe as a new revision before its run.
+- At 500 ms, 90 % of the window is after the analyze. The pair finds a switch when the
+  modes differ by 1.28 or more.
+- The plan probes run only when L3 is "Reproduced" and H1 is rejected. After two rejected
+  hypotheses: "no cause found".
+
+**Branch "not reproduced".**
+
+- The pair shows a switch: the cause is real and rare. Record the frequency of stage 1.
+- The pair shows no switch: run the pair one time with `--cpu 0.5`, the condition of M5.
+  Then record the result, run stage 5, and set `Next step: The developer decides: close the
+  item, or keep it`. `Done when` does not change.
+- At the quota, L1 expects and records `cpu_quota_saturated`. Rule D does not apply, because
+  the pauses of the quota gave H a spread of 1.29 in `rfc0055-step4-run2`. The guard is the
+  alternation of the arms. "Two modes" uses F of arm N of the branch.
+
+**Limit of stage 1.** Its frequency is for `--only C5`. The autovacuum launcher divides its
+time between the databases of the volume, so a full run can have another frequency.
+
+**Runs.** Each run starts from a clean detached worktree at R, with `.agents` linked to the
+`.agents` of the main tree. R contains `1bf35b7`, so the adapter gives the image its own tag.
+
+```sh
+C5=publish-no-subscriptions,publish-single-group,publish-fanout,publish-patterns-10000,publish-history-1000
+B="--profile quick --only $C5 --writers 1 --repetitions 3"
+A="--cpuset 6,14 --cgroup-parent bench.slice --max-load 12 --timeout 20"
+S="node .agents/qa/swarm.js bench"
+```
+
+| Stage                               | Command                                                                                                                                                                                | Runs          |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Smoke, not measured                 | `$S ol3-smoke-offset --profile quick --only $C5 --writers 1 --repetitions 1 --probe no-autovacuum --autoanalyze-offset-ms 500 --cpuset 6,14 --cgroup-parent bench.slice --max-load 12` | 1             |
+| 1 Reproduce                         | `$S ol3-r-NN $B $A`                                                                                                                                                                    | 10 (01 to 10) |
+| 2 Plans, no probe                   | `$S ol3-explain-K $B --explain $A`                                                                                                                                                     | 2             |
+| 3 Probes, arm N                     | `$S ol3-probe-none-K $B --probe no-autovacuum $A`                                                                                                                                      | 4             |
+| 3 Probes, arm A                     | `$S ol3-probe-analyze-K $B --probe no-autovacuum --autoanalyze-offset-ms 500 $A`                                                                                                       | 4             |
+| 2 Plans of the arms, after a switch | `$S ol3-explain-none-1 $B --probe no-autovacuum --explain $A` and `$S ol3-explain-analyze-1 $B --probe no-autovacuum --autoanalyze-offset-ms 500 --explain $A`                         | 1 + 1         |
+| Branch at the quota                 | `$S ol3-probe-q-none-K $B --probe no-autovacuum --cpu 0.5 $A` and `$S ol3-probe-q-analyze-K $B --probe no-autovacuum --autoanalyze-offset-ms 500 --cpu 0.5 $A`                         | 4 + 4         |
+| Plan probes                         | `$S ol3-probe-force-generic-plan-K $B --probe force-generic-plan $A` and `$S ol3-probe-force-custom-plan-K $B --probe force-custom-plan $A`                                            | 4 + 4         |
+| 5 Reference                         | `$S ol3-reference-<date> --profile capacity --only $C5 $A`                                                                                                                             | 1             |
+| 5 Quick                             | `$S ol3-quick-K --profile quick --only $C5 $A`, each with `make bench-compare`                                                                                                         | 3             |
+
+- The order of the arms in stage 3 and in the branch: N, A, A, N, N, A, A, N.
+- **Names of replaced runs.** The adapter refuses a name that exists, and keeps the report
+  of a failed run. A run that L1 or D replaces keeps its report and its name. Its
+  replacement takes the next free number of its stage (for example `ol3-r-11`, or
+  `ol3-probe-none-5`), with the same options. A run that the adapter refuses before its
+  start (no report) starts again with the same name.
+- **Smoke.** It builds the seeds and proves the option. It passes when the report is
+  `complete`, the label is `reserved`, each sample has `probe_analyze.offset_ms` 500 and
+  `started_ms` from 500 to 650, the `autoanalyze_count` of `consumer_queues` is 0, and its
+  `reltuples` is above 0 after the window in the cells with a queue.
+- Stage 5 uses the commit of the fix, or R when no fix changes the code. Stage 4 runs after
+  the developer decides where the fix goes.
+
+**Estimate (RFC 0064).**
+
+- Process time: about 2.5 hours serial for stages 1 to 3 and 5. No run of these cells on a
+  reserved pair exists.
+  - `make format` 71 s, `make lint` 189 s, `make check` 682 s (RFC 0061, 2026-12-22): 1
+    run each.
+  - A `bench` run with 15 samples: about 3 to 4 minutes (9.9 s for each sample in
+    `rfc0055-step4-run2`), 22 runs, and at most 3 more in each stage.
+  - Reference: about 8 minutes. Quick: about 3 minutes, 3 runs. The image build and the
+    seeds of the first run: unknown.
+  - Branch at the quota or plan probes: 8 more runs each. Stage 4: not known before the
+    decision.
+  - Elapsed time: the serial time, because the item has 1 run at a time. Up to 3 runs of
+    other items run at the same time on other pairs.
+- AI work: 300k to 500k tokens.
+
+| Resource | Configured limit                         | Expected peak                              | Observed use |
+| -------- | ---------------------------------------- | ------------------------------------------ | ------------ |
+| CPU      | database `6,14`, no quota; runner 2 CPUs | 2 logical CPUs and 1 CPU                   | unknown      |
+| RAM      | database 1 GiB; runner 2 GiB             | below 1 GiB                                | unknown      |
+| Storage  | none                                     | one new volume with 5 small seeds: unknown | unknown      |
+| Time     | 20 minutes for each run                  | 2.5 hours                                  | unknown      |
+| I/O      | none                                     | one WAL flush for each commit: unknown     | unknown      |
 
 ### OL1: cause and fix (2026-11-29)
 
