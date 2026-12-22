@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
+import { GATE_LIMIT, allowedCpus, generatorFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -534,4 +534,121 @@ test('a record of the host can leave out the span counters', () =>
   assert.equal(hostCounters({ cpuset: '0', cgroupParent: null }, { span: false }).span, null);
   // Without them, the record still has the CPU of the run, with values or null.
   assert.ok(Object.keys(hostCounters({ cpuset: '0', cgroupParent: null }).span.cpus).includes('0'));
+});
+
+// A host of 16 CPUs: CPU n and n + 8 are the two threads of one core.
+function pairTree(root)
+{
+  for (let cpu = 0; cpu < 16; cpu++)
+  {
+    mkdirSync(join(root, `cpu${cpu}`, 'topology'), { recursive: true });
+    writeFileSync(join(root, `cpu${cpu}`, 'topology', 'thread_siblings_list'), `${cpu % 8},${cpu % 8 + 8}`);
+  }
+}
+
+test('the CPU list of the generator, and its overlap with the database (RFC 0065)', () =>
+{
+  const base = mkdtempSync(join(tmpdir(), 'eventlog-generator-'));
+  try
+  {
+    const cpus = join(base, 'cpu'), root = join(base, 'cgroup');
+    pairTree(cpus);
+    for (const [slice, list] of [['system.slice', '0-3,8-11'], ['user.slice', '0-3,8-11'], ['init.scope', '0-3,8-11']])
+    {
+      mkdirSync(join(root, slice), { recursive: true });
+      writeFileSync(join(root, slice, 'cpuset.cpus.effective'), list);
+    }
+    assert.equal(allowedCpus('Name:\tnode\nCpus_allowed_list:\t5,13\n'), '5,13');
+    assert.equal(allowedCpus('Name:\tnode\n'), null);
+    const database = [4, 12];
+    const apart = generatorFacts(database, { strict: true, status: 'Cpus_allowed_list:\t5,13\n', root, cpuFiles: cpus });
+    assert.deepEqual(apart, { cpus: '5,13', label: 'reserved', shared: [], problems: [] });
+    // CPU 4 alone shares the core of the database; the sibling 12 is in the database list too.
+    const sibling = generatorFacts(database, { strict: true, status: 'Cpus_allowed_list:\t4\n', root, cpuFiles: cpus });
+    assert.deepEqual(sibling.shared, [4, 12]);
+    assert.deepEqual(sibling.problems, ['the generator can use the CPUs 4,12 of the database or their siblings']);
+    const all = generatorFacts(database, { status: 'Cpus_allowed_list:\t0-15\n', root, cpuFiles: cpus });
+    assert.equal(all.label, 'pinned');
+    assert.deepEqual(all.problems, [], 'a closed-loop run only records the overlap');
+    assert.deepEqual(generatorFacts(database, { strict: true, status: '', root, cpuFiles: cpus }).problems, ['the CPU list of the generator is not known']);
+  }
+  finally
+  {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('the counters of io.stat and cpu.stat, and the cgroup of this process', () =>
+{
+  assert.deepEqual(ioWrites('259:0 rbytes=10 wbytes=4096 rios=1 wios=3 dbytes=0 dios=0\n8:0 rbytes=0 wbytes=100 rios=0 wios=2'), { write_bytes: 4196, write_ops: 5 });
+  assert.deepEqual(ioWrites(''), { write_bytes: 0, write_ops: 0 });
+  assert.equal(ioWrites(null), null);
+  assert.equal(usageUsec('usage_usec 1500\nuser_usec 1000\n'), 1500);
+  assert.equal(usageUsec(null), null);
+  const root = mkdtempSync(join(tmpdir(), 'eventlog-own-'));
+  try
+  {
+    mkdirSync(join(root, 'bench.slice', 'docker-abc.scope'), { recursive: true });
+    writeFileSync(join(root, 'bench.slice', 'docker-abc.scope', 'cgroup.procs'), '1\n');
+    assert.equal(ownCgroup(root, '0::/bench.slice/docker-abc.scope\n'), join(root, 'bench.slice', 'docker-abc.scope'));
+    assert.equal(ownCgroup(root, '0::/\n'), null);
+    assert.equal(ownCgroup(root, '0::/bench.slice/docker-gone.scope\n'), null);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the disturbance signals S1, S3 and S4 from the files of the host (RFC 0065)', () =>
+{
+  const base = mkdtempSync(join(tmpdir(), 'eventlog-signals-'));
+  try
+  {
+    const cpus = join(base, 'cpu'), root = join(base, 'cgroup');
+    pairTree(cpus);
+    const write = (path, files) =>
+    {
+      mkdirSync(join(root, path), { recursive: true });
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(root, path, file), text);
+    };
+    const database = join(root, 'bench.slice', 'docker-db.scope'), generator = join(root, 'bench.slice', 'docker-gen.scope');
+    const state = (db, gen, neighbor, systemWrites) =>
+    {
+      write('bench.slice/docker-db.scope', { 'cgroup.procs': '1', 'cpu.stat': `usage_usec ${db}\n`, 'io.stat': '259:0 wbytes=999999 wios=999' });
+      write('bench.slice/docker-gen.scope', { 'cgroup.procs': '1', 'cpu.stat': `usage_usec ${gen}\n` });
+      write('bench.slice/docker-other.scope', { 'cgroup.procs': '1', 'cpu.stat': `usage_usec ${neighbor}\n`, 'io.stat': `259:0 wbytes=${neighbor} wios=1` });
+      write('system.slice', { 'io.stat': `259:0 wbytes=${systemWrites} wios=${systemWrites / 4096}` });
+      write('user.slice', { 'io.stat': '' });
+    };
+    const pairs = { '4,12': database, '5,13': generator };
+    state(1_000_000, 0, 0, 4096);
+    const before = { ...signalCounters(pairs, { root, cpuFiles: cpus, stat: () => procStat({ 4: 100, 12: 100, 5: 0, 13: 0 }) }), at_ms: 0 };
+    // In 10 s: the database used 1.0 s of CPU time, and its CPUs were busy 1.1 s (110 ticks of
+    // 10 ms): S1 is 0.1. The generator used no CPU time: S1 is not known. The other container
+    // used 0.5 s, so 5 % of one CPU, and wrote 8192 bytes; system.slice wrote 8192 bytes.
+    state(2_000_000, 0, 500_000, 12288);
+    const after = { ...signalCounters(pairs, { root, cpuFiles: cpus, stat: () => procStat({ 4: 160, 12: 150, 5: 0, 13: 0 }) }), at_ms: 10_000 };
+    const interval = signalInterval(before, after);
+    assert.equal(interval.ms, 10_000);
+    assert.ok(Math.abs(interval.s1['4,12'] - 0.1) < 1e-12, `S1 is ${interval.s1['4,12']}`);
+    assert.equal(interval.s1['5,13'], null);
+    assert.deepEqual(Object.keys(interval.s4), ['bench.slice/docker-other.scope']);
+    assert.equal(interval.s4['bench.slice/docker-other.scope'], 0.05);
+    // The other container keeps 1 write operation; system.slice does 2 more.
+    assert.deepEqual(interval.s3, { write_bytes: 500_000 + 8192, write_ops: 2 });
+    // A container that is new in the interval counts from 0.
+    const fresh = signalInterval({ ...before, others: {} }, after);
+    assert.deepEqual(fresh.s3, { write_bytes: 500_000 + 8192, write_ops: 1 + 2 });
+  }
+  finally
+  {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a cache volume in use refuses the run', () =>
+{
+  assert.deepEqual(volumeProblems([], 'eventlog-bench-0123456789ab'), []);
+  assert.deepEqual(volumeProblems(['run-a'], 'eventlog-bench-0123456789ab'), ['the cache volume eventlog-bench-0123456789ab is in use by run-a: give the run its own volume with BENCH_CACHE']);
 });

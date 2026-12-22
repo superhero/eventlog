@@ -46,6 +46,12 @@ async function labeledContainers()
   return ids.length ? JSON.parse((await execute('docker', ['inspect', ...ids], { timeout: 10000 })).stdout) : [];
 }
 
+// The names of the running containers that mount a volume (RFC 0065).
+export async function volumeUsers(volume)
+{
+  return (await execute('docker', ['ps', '--filter', `volume=${volume}`, '--format', '{{.Names}}'], { timeout: 10000 })).stdout.split('\n').filter(Boolean);
+}
+
 // The end check of the other containers (RFC 0072): a labeled container that is not one of the
 // run, and that can use a CPU of the run or a sibling, is a problem. Without a CPU list, no
 // check.

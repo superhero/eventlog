@@ -724,3 +724,113 @@ export async function finishEnvironment(limits, block, { read = null, error = nu
   block.problems = problems;
   return block;
 }
+
+// The CPU list that a process can use, from the text of /proc/<pid>/status, or null.
+export function allowedCpus(status)
+{
+  const match = /^Cpus_allowed_list:\s*(\S+)$/mu.exec(status ?? '');
+  return match ? match[1] : null;
+}
+
+// The CPU list of the generator in effect, and its label (RFC 0065). The generator and the
+// consumers are this process. The problems name each CPU of the database, or its SMT sibling,
+// that the generator can use. Only an open-loop run (strict) refuses them: a closed-loop run
+// keeps them as a record.
+export function generatorFacts(databaseCpus, { strict = false, status = read('/proc/self/status'), root = cgroupRoot(), cpuFiles = cpuRoot() } = {})
+{
+  const cpus = allowedCpus(status);
+  const list = expand(cpus);
+  if (list === null) return { cpus: null, label: null, shared: null, problems: strict ? ['the CPU list of the generator is not known'] : [] };
+  const own = withSiblings(cpus, cpuFiles);
+  const shared = databaseCpus.filter(cpu => own.includes(cpu));
+  return { cpus, label: isolation(cpus, own, root).label, shared,
+    problems: strict && shared.length ? [`the generator can use the CPUs ${shared.join(',')} of the database or their siblings`] : [] };
+}
+
+// The write bytes and the write operations of the text of io.stat, over all devices, or null.
+export function ioWrites(text)
+{
+  if (typeof text !== 'string') return null;
+  const sum = key => [...text.matchAll(new RegExp(`\\b${key}=(\\d+)`, 'gu'))].reduce((total, match) => total + Number(match[1]), 0);
+  return { write_bytes: sum('wbytes'), write_ops: sum('wios') };
+}
+
+// The CPU time in the text of cpu.stat, in microseconds, or null.
+export function usageUsec(text)
+{
+  const match = /^usage_usec (\d+)$/mu.exec(text ?? '');
+  return match ? Number(match[1]) : null;
+}
+
+// The cgroup directory of this process under the root of the host, from /proc/self/cgroup, or
+// null when the process sees only its own cgroup ("/").
+export function ownCgroup(root = cgroupRoot(), text = read('/proc/self/cgroup'))
+{
+  const match = /^0::(\/\S*)$/mu.exec(text ?? '');
+  if (!match || match[1] === '/') return null;
+  const path = join(root, match[1]);
+  return existsSync(join(path, 'cgroup.procs')) ? path : null;
+}
+
+// The counters of the disturbance signals at one time (RFC 0065). pairs: { <list>: <cgroup
+// directory of the container on it> }, for example the database and the generator. The other
+// containers are the directories of bench.slice that are not one of the pairs. S3 reads io.stat
+// of system.slice, user.slice and of each other container; S4 reads cpu.stat of each other
+// container.
+export function signalCounters(pairs, { root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
+{
+  const ticks = cpuTimes(stat());
+  const own = Object.values(pairs).filter(Boolean);
+  const others = list(join(root, 'bench.slice')).map(name => join(root, 'bench.slice', name))
+    .filter(path => existsSync(join(path, 'cgroup.procs')) && !own.includes(path));
+  return {
+    at_ms: performance.now(),
+    pairs: Object.fromEntries(Object.entries(pairs).map(([cpus, directory]) => [cpus, {
+      busy_ticks: withSiblings(cpus, cpuFiles).map(cpu => ticks[`cpu${cpu}`]?.busy ?? null),
+      usage_usec: directory ? usageUsec(read(join(directory, 'cpu.stat'))) : null,
+    }])),
+    slices: Object.fromEntries(['system.slice', 'user.slice'].map(slice => [slice, ioWrites(read(join(root, slice, 'io.stat')))])),
+    others: Object.fromEntries(others.map(path => [relative(root, path), { usage_usec: usageUsec(read(join(path, 'cpu.stat'))), ...ioWrites(read(join(path, 'io.stat'))) }])),
+  };
+}
+
+// One interval of the disturbance signals between two reads of signalCounters, in the form of
+// disturbance in qa/capacity-open.js. S1 of a pair: its busy time less the CPU time of its
+// container, divided by that CPU time; null when a value is not known or the container used no
+// CPU time. S3: the write bytes and operations of the slices and the other containers. S4: the
+// CPU time of each other container, as a share of one CPU. A container that is new in the
+// interval counts from 0; one that ended does not count.
+export function signalInterval(before, after, ticksPerSecond = 100)
+{
+  const ms = after.at_ms - before.at_ms;
+  const delta = (a, b) => typeof a === 'number' && typeof b === 'number' && b >= a ? b - a : null;
+  const s1 = Object.fromEntries(Object.entries(after.pairs).map(([cpus, last]) =>
+  {
+    const first = before.pairs[cpus];
+    const ticks = last.busy_ticks.map((value, index) => delta(first?.busy_ticks[index], value));
+    const usage = delta(first?.usage_usec, last.usage_usec);
+    if (ticks.includes(null) || !usage) return [cpus, null];
+    const busy = ticks.reduce((total, value) => total + value, 0) * 1e6 / ticksPerSecond;
+    return [cpus, (busy - usage) / usage];
+  }));
+  const writes = (first, last) => ({ write_bytes: delta(first?.write_bytes ?? 0, last?.write_bytes ?? 0) ?? 0, write_ops: delta(first?.write_ops ?? 0, last?.write_ops ?? 0) ?? 0 });
+  const parts = [...Object.entries(after.slices).map(([name, last]) => writes(before.slices[name], last)),
+    ...Object.entries(after.others).map(([name, last]) => writes(before.others[name], last))];
+  return {
+    ms,
+    s1,
+    s3: { write_bytes: parts.reduce((total, part) => total + part.write_bytes, 0), write_ops: parts.reduce((total, part) => total + part.write_ops, 0) },
+    s4: Object.fromEntries(Object.entries(after.others).map(([name, last]) =>
+    {
+      const usage = delta(before.others[name]?.usage_usec ?? 0, last.usage_usec);
+      return [name, usage === null || !(ms > 0) ? null : usage / (ms * 1000)];
+    })),
+  };
+}
+
+// The refusal of a cache volume in use (RFC 0065): two servers on one data directory. names: the
+// running containers that mount the volume.
+export function volumeProblems(names, volume)
+{
+  return names.length ? [`the cache volume ${volume} is in use by ${names.join(', ')}: give the run its own volume with BENCH_CACHE`] : [];
+}

@@ -9,8 +9,7 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Stopped:** 2026-12-22, the cycle reached its limit of 2 hours of process time. Steps 1 and 2
-  of "Order" and `BENCH_CACHE` are done; continue with step 3.
+- **Started:** 2026-12-22
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,
