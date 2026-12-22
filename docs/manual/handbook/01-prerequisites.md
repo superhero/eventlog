@@ -88,7 +88,7 @@ To check the parameters, connect to the event database and run each statement:
 - `SHOW cron.use_background_workers;`
   - The result is `on`.
 - `SHOW cron.max_running_jobs;`
-  - The result is `4`.
+  - The result is `5`.
 
 ## Threads and memory of a connection
 
