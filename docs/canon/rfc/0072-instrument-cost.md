@@ -1,0 +1,249 @@
+# RFC 0072: Cost of the benchmark instruments
+
+2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 in
+progress
+
+## Job
+
+Backlog item `instrument-cost`, [issue #27](https://github.com/superhero/eventlog/issues/27).
+The harness reads the cgroup counters of the database on the host (`host`), in the database
+(`sql`) or in the container (`exec`) (issue #17). No run measured what each read costs. Each
+run must use the least intrusive evidence that is sufficient. The item also gives the
+registration step the checks of the other steps, and adds the frequency, the thermal counters
+and the other work on the run cores to the record (RFC 0061, "Not measured").
+
+## Decisions of the developer
+
+- **Runs at the same time.** The statement of the developer, 2026-12-22: "but you can run
+  some of these in paralllel no? I mean what's the point with running them in isolation if we
+  can't rely on simultanious tests taking place at the same time?" So the runs of this item
+  can run while other runs use other CPUs of sds-01. Each run records its neighbors.
+- **Accepted on 2026-12-22:** the materiality limit of 1,000 µs for each read, the pairs
+  below, the adapter change for parallel runs in a separate work (not in this item), the pilot
+  with sds-01 alone when the queue allows it, and the gate counterexample as the only run on
+  the workstation.
+
+## Facts that set the method
+
+- **Hardware of sds-01:** the L3 cache (16 MB) is shared by the CPUs `0-15`, and
+  `/sys/fs/resctrl` does not exist. Docker has one NVMe disk. Kernel 6.18, `intel_pstate`
+  active. No pair of CPUs has its own cache.
+- **Counters with no `perf`** (read on the host):
+  - `cpu<n>/acpi_cppc/feedback_ctrs` has two cumulative counters, `ref` and `del`.
+    `nominal_freq` is 0, so the record uses `cpufreq/base_frequency` (3,600,000 kHz). The
+    mean frequency of the busy time of a span is `base_frequency * Δdel / Δref`. A span of
+    1 s on CPU 1 gave 4.70 GHz.
+  - `cpu<n>/thermal_throttle/*_count` and `*_total_time_ms` are cumulative.
+  - `/sys/fs/cgroup/bench.slice/cpu.stat` gives `usage_usec` of all benchmark containers.
+  - `highest_perf` of CPU 1 is 49. It can differ between cores, so microseconds and shares do
+    not compare between pairs.
+  - 200 reads of `feedback_ctrs` of CPU 1 from CPU 2 added 13 to the `CAL` count of CPU 1.
+    One read can interrupt a busy CPU. So the harness reads `feedback_ctrs` only for the CPUs
+    of the run and their siblings.
+- **Registration in a full run:** the main container ran during the step, with the label and
+  the same CPU list. The step had no preflight, no gate and no environment record.
+
+## Pairs
+
+- All runs of this item use `7,15`, after item `memory-calibration` (RFC 0071) has finished
+  its runs on that pair. The synthetic neighbor of the pilot uses `6,14`, after item
+  `idempotent-probe-planning`.
+- `4,12` is the pair of each earlier record. The choice of a pair only prevents a collision:
+  no pair has its own cache.
+- The record adds `highest_perf` and `base_frequency` of the run CPUs.
+- The preflight of the harness fails when a labeled container can use a CPU of the run or a
+  sibling. The end checks fail the run when another container of the slice can use a CPU of
+  the run at the end.
+
+## What a neighbor can do to the paired difference
+
+A neighbor is another benchmark run on other CPUs of sds-01. The paired difference is a state
+less `none`, in one row.
+
+| Shared part                       | Effect on a window                                         | Effect on the paired difference                                             | Record that shows it                                  |
+| --------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------- |
+| L3 cache, memory bandwidth        | The busy work is slower. The idle cell does little work.   | None while the neighbor is steady in the row. More spread when it changes.  | No counter. The time of `none`, and the control.      |
+| Turbo and package heat            | A busy neighbor core lowers the frequency of the run core. | The same.                                                                   | Mean frequency and thermal counts of each window.     |
+| Disk                              | Commit waits.                                              | None by design: the busy work does not write, and the idle jobs are paused. | I/O stall of the database in each window.             |
+| Docker daemon (on `0-3,8-11`)     | An `exec` read is slower and less regular.                 | It changes the duration of `exec`, not its CPU time in the database.        | `read_ms` of each read, and the reads in each window. |
+| Runner CPUs (`0-3,8-11`, quota 2) | The reads of the runner are late.                          | Fewer reads in a window. The cost is for each read done.                    | The reads done, and the runner counters.              |
+| Kernel work for a neighbor        | Short work on the run cores at a container start or stop.  | Spread.                                                                     | Other work on the run cores (computed difference).    |
+
+## Cells, states and measures
+
+Two steps that run only when `STEP` names them: `instrument-idle` and `instrument-busy`. The
+default steps of RFC 0070 stay. Each step is one cell and one adapter run.
+
+- **States**, in the order of `balanced`: `none`, `control`, `host`, `sql`, `exec`, `span`.
+  - `control` is `none` a second time.
+  - `host`, `sql`, `exec`: K reads of the full record of `counterReader`, with that collector
+    forced, at equal intervals in the window. `sql` uses a second session that stays open in
+    each state.
+  - `span`: K reads of the span counters of the run CPUs.
+- **Meter, the same in each state:** one `host` read and one span read at each edge of each
+  window. Without the host files, the step stops with a message.
+- **`instrument-idle`:** the watcher and each job paused, as the paused state of
+  `job-interval`. Window 20 s. K = 20, one read each second. 1 warm-up row and 12 rows.
+  Measure: `usage_usec` of the database in the window.
+- **`instrument-busy`:** one call of a plv8 function that calls `contract_validate` n times
+  with the cached validator on one body (the work of `validation`, with no write). The lowest
+  of 3 warm-up calls sets n for a window of 4 s. K = 20, one read each 200 ms while the call
+  runs. 1 warm-up row and 30 rows. Measures: the time of the call on the database clock, and
+  `usage_usec`.
+- **Paired difference of a row:** the measure of the state less the measure of `none`,
+  divided by the reads done (K for `control`). Units: microseconds of database CPU for each
+  read (both cells), and microseconds of work time for each read (busy cell).
+- **Why K reads in a window:** 2 edge reads in a round of 1 s are below the noise of a row.
+  The cost is judged at the real rate: 2 reads for each span.
+- **Neighbor record of each window**, from the reads at its two edges: the CPU time of the
+  other benchmark containers (`usage_usec` of the slice less that of the database), the mean
+  frequency and the thermal counts of the run CPUs, the other work on the run cores, the I/O
+  stall of the database, and the reads done with their `read_ms`.
+
+## Limit and outcomes
+
+**Materiality limit: 1,000 µs for each read** (accepted, 2026-12-22).
+
+- The reads of one span can use one tenth of the half-width of its control band (SOP 0006).
+- A share span: 20 s, band ±0.10 % of one core. 0.01 % of 20 s is 2,000 µs of CPU.
+- A timed span: a round of 1 s (the shortest, RFC 0061), band ±2 %. 0.2 % of 1 s is
+  2,000 µs.
+- A span has 2 edge reads, so the limit is 1,000 µs for each read, in both units.
+
+The rules:
+
+1. **Control band:** the p25 and the p75 of the control difference are from -500 to +500 µs
+   for each read. Then the control of the cell is valid.
+2. **Outcome of a state in a cell with a valid control:** `below` when its p75 is below
+   1,000 µs, `above` when its p25 is above 1,000 µs, and `inconclusive` otherwise. In a cell
+   with no valid control, each state is `inconclusive`.
+3. **Changed row:** the range (largest less smallest) across the windows of one row, of the
+   neighbor CPU time or of the mean frequency, is at or above its threshold. The pilot sets
+   the two thresholds.
+4. **Problem, the run fails:** at the start or the end, another container of the slice can use
+   a CPU of the run.
+5. **Disturbed cell:** its control is not valid, and a quarter or more of its measured rows
+   are changed rows. A disturbed cell does not count. Run it again one time. If it is
+   disturbed again, run it one time with no other labeled container on sds-01. Record each
+   report. After that, the cell is `inconclusive`.
+6. **Not valid with fewer changed rows:** find the cause. Do not run again to get a valid
+   control.
+7. **The collector that the SOP names:** the first collector in the order `host`, `sql`,
+   `exec` that is `below` in both cells and both units. The order of SOP 0019 decides between
+   two collectors that are `below`, not the median. `inconclusive` counts as `above` here.
+8. **No collector is `below`:** set `Stopped`. The developer decides. `Done when` does not
+   change.
+9. Never remove a row. Never change a band or a threshold after a run.
+
+A failure to find a difference is not a proof that the cost is small: an `inconclusive`
+state stays `inconclusive`.
+
+## Stages
+
+| Stage | What                                                                                    | Evidence for a collector |
+| ----- | --------------------------------------------------------------------------------------- | ------------------------ |
+| 1     | Code, the gate counterexample, the smokes on sds-01, and one smoke of two runs at once. | no                       |
+| 2     | Pilot with the synthetic neighbor. It sets K, the window and the two thresholds.        | no                       |
+| 3     | Measured runs: one of each cell, at the commit of the rules of stage 2.                 | yes                      |
+| 4     | The SOPs name the collector, the edge reads change, one check run, and the item closes. | no                       |
+
+- `perf stat` is not a stage. It needs an install and the approval of the developer.
+- **First check of stage 1:** the span counters are not `null` in the runner. If they are
+  `null` with the mount of the CPU files, stop and find the cause. This is not an install.
+
+### Pilot (stage 2)
+
+`--neighbor 6,14`. Run it only with no other labeled container on sds-01.
+
+- The harness starts a second database container on `6,14` in the slice, with the label and
+  the limits. Its load: 2 sessions that scan a table of 256 MB in a loop (CPU, cache,
+  memory), 1 session that commits one row in a loop (disk), and one `exec` of `true` each
+  100 ms (Docker daemon).
+- Three modes: `quiet` (load off), `steady` (load on in the whole row), `on-control` (load on
+  only in the `control` window). Each mode has whole balanced sets of 6 rows: 1 set in the
+  idle cell (18 rows), 2 sets in the busy cell (36 rows).
+- The report gives each difference for each mode apart.
+
+Rules of the pilot:
+
+1. A threshold is two times the largest range of the `quiet` and `steady` rows. For the
+   neighbor CPU time it is at least 5 % of one core (`GATE_LIMIT`). The threshold must be
+   below the smallest range of the `on-control` rows. A quantity that cannot meet this rule is
+   not used. If no quantity meets the rule, stop and find the cause.
+2. `on-control` is the counterexample (SOP 0021, step 7): each of its rows must be a changed
+   row, and no `quiet` or `steady` row. The record says if the control leaves its band in each
+   cell. If the control stays in the band, that neighbor does not disturb that cell.
+3. If a median of `steady` differs from the median of `quiet` by 500 µs or more in a cell,
+   the measured run of that cell runs with no other labeled container on sds-01.
+4. If the control of the `quiet` rows is not in its band in the busy cell, use a window of
+   8 s with K = 40. More rows do not make a p25 to p75 smaller. If the control is still out,
+   stop: the developer decides.
+
+The outcome rule and the changed-row rule are pure functions in `qa/instrument-cost.js`, with
+synthetic input on each side of each limit (`qa/instrument-cost.test.js`).
+
+## Rules fixed now, and values set later
+
+- **Fixed now:** the pairs, the states, the meter, the limit, the control band, the three
+  outcomes, the changed-row rule, the disturbed rule, the rule for the named collector, and
+  the rules of the pilot.
+- **Set later, each by its rule above, and committed before the runs that use it:** K, the
+  window and the two thresholds (by the pilot, before stage 3), and the gate samples of the
+  pair (below).
+- **Environment of each report:** no failed status, no problem, `reserved` at the start and the
+  end, the CPU list `7,15` in effect, the gate passed, the commit of the rules, a clean tree,
+  and the image ID of the receipt.
+- **Gate of the pair:** `GATE_LIMIT` is from the CPUs 4 and 12. Take 61 read-only samples of
+  `cpu7` and `cpu15` with the reservation and with no labeled container on the pair (state B,
+  SOP 0019). Commit them before the first adapter run on the pair. The limit stays 5 % when
+  two times the largest share is at most 5 %. If not, stop. State A is not possible while
+  other runs use the reservation.
+- **Load gate:** `--max-load 12` (the headroom limit of the adapter), because neighbors add to
+  the load. The start gate of the harness decides.
+
+## Commands
+
+`R` is `--cpuset 7,15 --cgroup-parent bench.slice --max-load 12`. `M` is
+`make bench-micro CPUSET=7,15 CGROUP_PARENT=bench.slice`.
+
+| Stage | Adapter command (`node .agents/qa/swarm.js micro ...`)                                           | `make` command of the same run         |
+| ----- | ------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| 1     | `registration instrument-registration-<d> R`                                                     | `M STEP=registration`                  |
+| 1     | `validation,registration instrument-registration-full-<d> R`                                     | `M STEP=validation,registration`       |
+| 1     | `instrument-idle instrument-idle-smoke-<d> R --budget 3`                                         | `M STEP=instrument-idle BUDGET=3`      |
+| 1     | `attempt-checkpoint` on `6,14`, and while its database runs, `instrument-busy` on `R --budget 3` | `M STEP=instrument-busy BUDGET=3`      |
+| 2     | `instrument-idle instrument-idle-pilot-<d> R --neighbor 6,14`                                    | `M STEP=instrument-idle NEIGHBOR=6,14` |
+| 2     | `instrument-busy instrument-busy-pilot-<d> R --neighbor 6,14`                                    | `M STEP=instrument-busy NEIGHBOR=6,14` |
+| 3     | `instrument-idle instrument-idle-<d> R`                                                          | `M STEP=instrument-idle`               |
+| 3     | `instrument-busy instrument-busy-<d> R`                                                          | `M STEP=instrument-busy`               |
+| 4     | `job-interval instrument-job-interval-<d> R`                                                     | `M STEP=job-interval`                  |
+
+The gate counterexample, on the workstation, starts no container. It must give exit code 1
+and a failed report with the gate reason:
+
+```sh
+taskset -c 0 timeout 600 yes > /dev/null &
+make bench-micro STEP=registration CPUSET=0 OUTPUT=.agents/benchmarks/micro/instrument-gate-fail.json
+```
+
+## Edge reads (stage 4, after the result)
+
+This is a method change, after the measured runs.
+
+- `containerCpu` in `qa/microbench.js`, the meter of `watcher-idle`, `job-interval`,
+  `watcher-loop` and `event-id`, and the two `throttled()` helpers use the reader of the run,
+  and thus the collector that the SOP names.
+- `qa_micro_pace`: keep its two `pg_read_file` reads if `sql` is `below`, and say so here. If
+  not, move them to the client, around the call.
+- The paused shares of `watcher-idle`, `job-interval` and `watcher-loop` have 2 `exec` reads
+  now. So absolute shares do not cross this change. Net shares and ratios do.
+
+## Not measured
+
+Written before the runs:
+
+- A read that ends before a span. The busy cell has its reads in the window, which is taken
+  as an upper limit.
+- Each part of the neighbor load apart.
+- The event loop monitor and `pg_stat_statements` (only in `qa/capacity.js`).
+- Other pairs than `7,15`.
