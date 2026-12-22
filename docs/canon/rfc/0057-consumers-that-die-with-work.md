@@ -870,12 +870,13 @@ against run b (0.56, 0.99 and 1.10), and the hit ratio of rounds 1 to 10 and of 
   V1 to V3 hold: the control is 1.011 (p25 to p75 0.984 to 1.027).
 - **V4 fails for the hit.** Q is 11.10 for the hit, 1.40 and 1.39 for the two misses, and 1.01
   and 1.00 for the plain append and the control. The rounds show a step, not a ramp from the
-  start: rounds 1 to 22 of the hit are 105 to 114 µs, and from round 23 the hit is 908 µs and
-  rises by about 25 µs in each round to 1,352 µs. In the same round, both misses go up by
-  about 85 µs and stay flat. The plain append does not change.
+  start: rounds 1 to 23 of the hit are 105 to 114 µs, and from round 24 the hit is 908 µs and
+  rises by about 25 µs in each round to 1,352 µs. From round 23, both misses go up by about
+  85 µs and stay flat. The plain append does not change.
 - **Ratios of R1:** hit over plain 0.58 (p25 to p75 0.55 to 5.41), the miss on a new root 1.14
   (1.12 to 1.54), the miss on a root of 15 events 1.22 (1.18 to 1.64). Before the step, the hit
-  is 0.55 of a plain append, as in run b (0.56).
+  is 0.55 of a plain append, as in run b (0.56). The median of 0.58 comes from where the step
+  falls (round 24 of 40): after the step, the hit is about 5.7 times a plain append.
 - **Branch:** the hit drifts with a valid control, so the host, the quota and the earlier steps
   are excluded. The next run is `idempotent-lookup`.
 - **The first `idempotent-lookup` run failed** in 10 s
@@ -918,48 +919,71 @@ end, no environment problem, no memory limit event (peak 0.63 GiB of 1 GiB).
 - **The diagnostic run** (`idempotent-diagnostic-reserved-2026-12-22a.json`, 3.6 minutes)
   repeats R1: control 0.993, the hit 106 to 112 µs in rounds 1 to 22, then 896 µs in round 23
   and a rise to 1,346 µs; both misses up by about 85 µs from round 23. Q of the hit is 11.23.
-- **Counters:** `log` had no autovacuum (it is off in the step), and its dead rows grew by
-  about 8,200 in each round. The partition of the aggregate had an autovacuum at the end of
-  rounds 4, 21 and 31, and no autoanalyze. The step of the hit is in the round after the
-  second autovacuum.
+- **Counters** (the report counts rounds from 0; here they count from 1): `log` had no
+  autovacuum (it is off in the step), and its dead rows grew by about 8,200 in each round. The
+  partition of the aggregate had an autovacuum in rounds 6, 23 and 33, with 4,100, 4,100 and
+  2,050 dead rows left after it, and no autoanalyze. At the first autovacuum, `n_live_tup` went
+  from 131,732 to 131,705; at the second, from 131,705 to 80,182. The hit steps in round 23,
+  the round of the second autovacuum.
 - **Plans of the probe:** the same plan before and after the rounds (an index-only scan of the
   partition key and an index scan of `log_pkey`), with 0.02 ms of execution. The planning time
-  rose from 0.21 to 1.13 ms (hit root) and from 0.10 to 0.87 ms (new root). After
-  `VACUUM ANALYZE` it was 0.11 ms again.
+  rose from 0.21 to 1.13 ms (hit root) and from 0.10 to 0.87 ms (new root), and the planning
+  buffers from 86 to 1,428 (hit root) and from 8 to 1,385 (new root). After `VACUUM ANALYZE`,
+  the planning took 0.11 ms and 10 buffers.
 - **Hit rounds after the last round:** 1,297 µs as it is, 135 µs with a generic plan, and
   268 µs after `VACUUM ANALYZE`. The median of hit rounds 1 to 5 is 107 µs.
 - **`idempotent-lookup`** (`idempotent-lookup-reserved-2026-12-22b.json`, 29 minutes, all
-  controls 0.995 to 1.004): the probe alone takes 11 µs (hit) and 23 µs (miss) at 15 events,
+  controls 0.985 to 1.004): the probe alone takes 11 µs (hit) and 23 µs (miss) at 15 events,
   0.06 and 0.12 of a plain append (196 µs). The whole append at 15 events: hit 120 µs (0.61),
   miss 240 µs (1.22). The rounds of this step do not drift.
 
-**The rules set before the run, as written:**
+**The rules of `dcca694`, as written:**
 
-- Statistics: the partition counter rose one round before the step, but the plan shape did
-  not change. Not met.
+- **Cheaper:** the hit is cheaper than a plain append when the p75 of `hit_over_plain` is
+  below 1.0. The p75 is 5.41 (R1) and 5.45 (the diagnostic run). Thus the rule does not show
+  that the hit is cheaper.
+- **Flat extra cost:** present when `miss_new_over_plain_median` is above 1.25. It is 1.14, so
+  by the rule no flat cost is present. After the step, the miss on a new root is 1.55 of a
+  plain append.
+
+**The rules of the diagnostic variant, as written:**
+
+- Statistics: the partition counter rose in the round of the step, but the plan shape did not
+  change. Not met.
 - Rolled-back rows: the hit after `VACUUM ANALYZE` is 268 µs, 2.5 times the median of rounds
   1 to 5. Not met.
 - Plan cache: the hit with a generic plan is 135 µs, 1.26 times the median of rounds 1 to 5,
   against a limit of 1.25. Not met, by 0.01.
 
-**Ratio on reserved CPUs with a valid control:** a hit takes 0.58 of a plain append (R1,
-median of all rounds), 0.55 before the step, and 0.61 in the whole append of
-`idempotent-lookup`. A hit is cheaper than a plain append, as in run b (0.56).
+**Ratio on reserved CPUs with a valid control, in two states:**
 
-**Cause of the ratio of 5.44 (Claude Code, from the evidence above; no rule confirmed it
-alone):** an effect of the method, not a regression. The step makes 2,050 appends in each
-round and rolls them back, with autovacuum off on `log`. After an autovacuum of the partition,
-the cached plan of the probe in the trigger is planned again in each call, and the planning
-time grows with the dead entries that the rolled-back appends leave in `log_pkey`. The
-execution of the probe does not change. On 2026-12-15 the step ran after two other steps in
-the same database, so the hit was already past the step at round 1, and it rose in each round.
+- **Cached plan:** a hit takes 0.55 of a plain append before the step (R1), and 0.61 in the
+  whole append of `idempotent-lookup`, with valid controls. Run b had 0.56.
+- **A plan in each call, with no dead entries:** one hit round after `VACUUM ANALYZE` took
+  268 µs, 1.37 of the plain median of 196 µs. That round has no control.
+
+**Cause of the step on 2026-12-22 (Claude Code, from the evidence above; no rule confirmed it
+alone):** an effect of the method. The step makes 2,050 appends in each round and rolls them
+back, with autovacuum off on `log`. After the second autovacuum of the partition, the probe of
+the trigger is planned again in each call, and the planning time grows with the dead entries
+that the rolled-back appends leave in `log_pkey`. The execution of the probe does not change.
 The plain append has no probe, so its time did not change.
 
-**A finding of the system, apart from the method:** the probe can be planned in each call. After
-`VACUUM ANALYZE`, with no dead entries, a hit still took 268 µs, against 107 µs before the
-step and 135 µs with a generic plan. Thus a planning of about 0.08 ms for each probe call can
-apply in production, when the plan cache of a session chooses custom plans. The backlog item
-`idempotent-probe-planning` holds it.
+**Cause of the ratio of 5.44 of 2026-12-15:** not tested. A candidate: on 2026-12-22 the
+autovacuums of the partition came about 46, 118 and 160 s after the first round. On
+2026-12-15 a round took about 22 s at 0.5 CPU, so 118 s fell in the 5 warm-up rounds, and each
+timed round was after the step.
+
+**Regression:** none in this repository. No commit changed the append path after `a11c4ec`.
+Run b could not show the state of a plan in each call, so the time before `a11c4ec` is not
+known. `idempotent-lookup` and the harness of run b do not reach that state either: they
+vacuum or replace the functions between the designs.
+
+**A finding of the system, apart from the method:** the probe can be planned in each call.
+After `VACUUM ANALYZE`, with no dead entries, a hit still took 268 µs, against 107 µs before
+the step and 135 µs with a generic plan. The misses also changed in the same round: the miss on
+a new root from 222 to 305 µs (1.12 to 1.55 of a plain append), and the miss on a root of 15
+events from 233 to 323 µs. The backlog item `idempotent-probe-planning` holds it.
 
 **Cost:** process time about 37 minutes of runs (R1 3.7 minutes, the failed lookup run
 0.6 minutes, the diagnostic run 3.6 minutes, the lookup run 29 minutes), two runs of

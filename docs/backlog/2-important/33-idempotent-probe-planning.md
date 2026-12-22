@@ -4,14 +4,17 @@ so that an idempotent append does not pay a new planning in each call.
 Now the trigger `contract_validate_trigger` calls `aggregate_root_event_id`, and the plan
 cache of a session can plan this query again in each call. On sds-01 on 2026-12-22, a hit
 took 107 µs with the cached plan, 268 µs with a new plan in each call after `VACUUM ANALYZE`,
-and 135 µs with a generic plan (RFC 0057, "Result of the idempotent hit ratio"). The planning
-time also grows with dead entries at the end of `log_pkey`.
+and 135 µs with a generic plan (RFC 0057, "Result of the idempotent hit ratio"). The misses
+changed too: a miss on a new root from 222 to 305 µs (1.12 to 1.55 of a plain append), and a
+miss on a root of 15 events from 233 to 323 µs. The planning time also grows with dead entries
+at the end of `log_pkey`.
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md), "Result of
   the idempotent hit ratio (2026-12-22)"
 - **Next step:** Write the options in RFC 0057: a generic plan for the probe (for example
   `plan_cache_mode` on the function, or a prepared form), a probe in PL/pgSQL with a fixed
-  plan, or no change. Then measure the chosen option with the step `idempotent` and a control.
+  plan (check first: it uses the same plan cache), or no change. Then measure the chosen
+  option with the step `idempotent` and a control.
 - **Done when:** RFC 0057 records the decision, and if a change is built, a run of the step
   `idempotent` on reserved CPUs with a valid control shows the hit with no step in its rounds.
 - **Estimate:**
