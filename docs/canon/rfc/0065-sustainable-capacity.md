@@ -1,7 +1,8 @@
 # RFC 0065: Sustainable capacity
 
-2026-12-16 · Developer and Claude Code · Outcome: Accepted as a definition; the steady-state
-criteria are not set, no code
+2026-12-16 to 2026-12-22 · Developer and Claude Code · Outcome: Accepted as a definition; the
+rules of a parallel run and of the steady-state criteria are set before the pilot, the values are
+not set
 
 ## Job
 
@@ -86,6 +87,113 @@ from a pilot, and commit it before the first measured run that it judges (SOP 00
    with no claim of capacity. Do not claim a maximum when the run did not reach saturation.
 4. **Keep the record.** Raw samples, the spread over repetitions, and the process time of each
    scenario (RFC 0064). The isolation and the resource record come from RFC 0061.
+
+## Parallel runs (2026-12-22)
+
+The developer, 2026-12-22: "but you can run some of these in paralllel no? I mean what's the point
+with running them in isolation if we can't rely on simultanious tests taking place at the same
+time?"
+
+Outcome: a capacity run can share the host with other runs. Each run gets its own CPUs. A
+neighbor can still take shared resources, so each hold records the disturbance (see
+"Disturbance rule"). The rules below are set before the pilot.
+
+### CPUs
+
+| Part      | CPUs                | Limits                   |
+| --------- | ------------------- | ------------------------ |
+| Database  | `4,12` (one core)   | no quota, 1 GiB, no swap |
+| Generator | `5,13` (the runner) | 2 GiB                    |
+| Others    | `6,14` and `7,15`   | other runs at that time  |
+
+- Each run gets whole pairs. A sibling thread is not a core.
+- The lists are options. The caller assigns the pairs. No lock exists: the checks find an
+  overlap only when the other container exists.
+- The generator and the consumers stay one process. The runner is a container in `bench.slice`
+  (RFC 0061).
+- A run has its own cache volume (`BENCH_CACHE`), and its own image tag for each commit.
+
+### Shared parts
+
+| Shared part          | Effect on a sustained rate                                             | Shown by            |
+| -------------------- | ---------------------------------------------------------------------- | ------------------- |
+| Threads of the run   | Kernel work or another task takes CPU time.                            | S1                  |
+| L3, memory bandwidth | More CPU time for each event, so a lower limit. Not measurable here.   | S2, S4              |
+| Turbo and heat       | More busy cores give a lower frequency. Heat can throttle.             | S2, S4, records     |
+| Disk                 | Each commit waits for a flush. A neighbor that writes makes it slower. | S3                  |
+| Docker daemon        | `docker-proxy` is in the query path. A build of a neighbor writes.     | bridge path, S3     |
+| Cache volume         | Two servers on one data directory.                                     | refusal, own volume |
+| Image tag            | A neighbor at another commit moves `:local`.                           | tag for each commit |
+
+sds-01 has one L3 of 16 MiB, no RDT, one NVMe disk, and turbo on. `fsync` and
+`synchronous_commit` are on.
+
+### Disturbance rule
+
+A hold is `disturbed` when one signal is above its limit. Each measure is the largest value of a
+10 s interval in the held span.
+
+| Signal | Measure                                                                                                                                  | Limit                                                          |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| S1     | For each pair: the busy time (`/proc/stat`) less the CPU time of its container, divided by that CPU time                                 | 2 times the largest quiet pilot value, up to a whole percent   |
+| S2     | A control before and after the hold: database CPU time for each committed event, divided by the reference                                | 1 ± 2 times the largest quiet deviation, up to a whole percent |
+| S3     | Write bytes and write operations of all other cgroups (`io.stat` of `system.slice`, `user.slice`, the other containers of `bench.slice`) | 2 times the largest quiet pilot value                          |
+| S4     | CPU time of each other container of `bench.slice`                                                                                        | 5 % of one CPU (an idle container uses 0.12 %, RFC 0061)       |
+
+- An interval is quiet when S4 is below its limit. The pilot takes each limit from quiet intervals
+  only.
+- S2 has two possible controls: an open loop at `0.25K` for 30 s, and a closed loop for 15 s that
+  keeps the database CPUs busy. The pilot keeps the control with the narrower quiet range. If each
+  range is above 5 %, S2 only records.
+- Records only: the frequency each second, the thermal counters, and the I/O pressure of the
+  database.
+
+| Hold                  | Result                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Passes, not disturbed | Held.                                                                                                                                |
+| Passes, disturbed     | Held, with the mark. A neighbor only takes resources, so the lower bound stays true.                                                 |
+| Fails, not disturbed  | Not held. The sweep stops, and the report names the limit.                                                                           |
+| Fails, disturbed      | Not valid, no verdict. One rerun of the rate. If the rerun is also not valid, the sweep stops with the limit `not found: disturbed`. |
+
+- Thus the limit of a run needs a quiet span. While a neighbor works, the report gives a lower
+  bound only.
+- Each hold stays in the report. A rerun does not replace a valid hold. No limit changes after a
+  run.
+
+### Open loop and sweep
+
+- Arrival `k` is at `t0 + k / rate`. A tick of 1 ms releases each due arrival with its own
+  scheduled time.
+- Each writer has its own connection and aggregate. A connection is free at the commit.
+- The queue is bounded, first in, first out, by default the arrivals of 1 s. An arrival that finds
+  no idle connection and no place in the queue is dropped.
+- Counts of the held span, by scheduled time: offered = admitted + dropped. Admitted = committed +
+  rejected (SQLSTATE 55P03, 57014) + failed + not sent.
+- The generator is the limit when it is `generator_limited`, or `generator_schedule_late`: the
+  p99 of the schedule lag is above 2 times the largest quiet pilot value, and at least 2 ms.
+- Sweep: the rates in ascending order. Stop at the first hold that is not held. Then hold the
+  highest held rate one more time. The lower bound is the highest rate with two held holds. A
+  hold that cannot end before the deadline does not start, and the limit is then `time`.
+
+### Rules of the steady-state values
+
+Each value comes from the pilot. The developer decides the values (issue #13), with the pilot
+table. With no answer in 30 minutes, the recommendation applies, and this RFC records that. A
+commit sets the values before the measured run (SOP 0006).
+
+| Criterion      | Method                                                                                                                                                                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Duration       | Warm-up: 1 time `autovacuum_naptime`. Held span: 2 times `checkpoint_timeout`. The pilot must show 2 checkpoints and 1 autovacuum of `log` in the span, and flat 10 s rates after the warm-up. If not, add one `checkpoint_timeout`.         |
+| Backlog growth | The slope of the open work (least squares), divided by the offered rate. Limit: 2 times the largest value of the full pilot holds at `0.5K`. Floor: the finalization limit divided by the held span (5 s / 600 s = 0.83 %).                  |
+| Latency        | The p99 from the scheduled arrival: 1,000 ms to the commit (the statement timeout of the writers, SOP 0006), and 5,000 ms to the finalization (the wait limit of the lifecycle workload).                                                    |
+| Errors         | (Dropped + rejected + failed) divided by offered. Limit: 2 times the largest share of the full pilot holds at `0.5K`. Floor: the statement timeout divided by the held span (1 s / 600 s = 0.17 %), so one stop of 1 s does not fail a hold. |
+
+- `K` is the knee of the closed loop: the highest committed rate of `lifecycle-independent`.
+- A criterion with no value only records.
+- Check of the values: each quiet pilot hold at `0.5K` passes, and each hold at `1.2K` fails. If
+  not, stop and find the cause.
+- The pilot needs 5 quiet controls of each type and 2 quiet holds. If not, stop and ask for a
+  quiet span.
 
 ## What stays open
 
