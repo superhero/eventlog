@@ -17,9 +17,13 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Started:** 2026-12-22
-- **Next step:** Stage 1 of RFC 0072: the code, then the gate samples of `7,15` and the smokes
-  on sds-01 when the adapter accepts runs at the same time and `7,15` is free.
+- **Stopped:** 2026-12-22, the process time of the cycle reached its limit (SOP 0020)
+- **Next step:** Continue stage 1 of RFC 0072 with the two steps `instrument-idle` and
+  `instrument-busy` in `qa/microbench.js`, with `NEIGHBOR`, `BUDGET` for the two steps, the
+  `Makefile`, `make help`, `tests/make/make.feature` and SOP 0006. They use the rules of
+  `qa/instrument-cost.js`. The span counters, the forced collector, the end check of the
+  neighbors and the registration step are done. Then the gate samples of `7,15` and the smokes
+  on sds-01.
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.
