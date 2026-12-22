@@ -910,6 +910,62 @@ Reading, set before the run:
 - The run is valid with V1 to V3. V4 is recorded, not judged: this run is a diagnosis.
 - Name: `idempotent-diagnostic-reserved-2026-12-22a`. Timeout: 45 minutes.
 
+#### Result of the idempotent hit ratio (2026-12-22)
+
+Runs at commit `4a7384a`, sds-01, CPU list `4,12`, no quota, `reserved` at the start and the
+end, no environment problem, no memory limit event (peak 0.63 GiB of 1 GiB).
+
+- **The diagnostic run** (`idempotent-diagnostic-reserved-2026-12-22a.json`, 3.6 minutes)
+  repeats R1: control 0.993, the hit 106 to 112 µs in rounds 1 to 22, then 896 µs in round 23
+  and a rise to 1,346 µs; both misses up by about 85 µs from round 23. Q of the hit is 11.23.
+- **Counters:** `log` had no autovacuum (it is off in the step), and its dead rows grew by
+  about 8,200 in each round. The partition of the aggregate had an autovacuum at the end of
+  rounds 4, 21 and 31, and no autoanalyze. The step of the hit is in the round after the
+  second autovacuum.
+- **Plans of the probe:** the same plan before and after the rounds (an index-only scan of the
+  partition key and an index scan of `log_pkey`), with 0.02 ms of execution. The planning time
+  rose from 0.21 to 1.13 ms (hit root) and from 0.10 to 0.87 ms (new root). After
+  `VACUUM ANALYZE` it was 0.11 ms again.
+- **Hit rounds after the last round:** 1,297 µs as it is, 135 µs with a generic plan, and
+  268 µs after `VACUUM ANALYZE`. The median of hit rounds 1 to 5 is 107 µs.
+- **`idempotent-lookup`** (`idempotent-lookup-reserved-2026-12-22b.json`, 29 minutes, all
+  controls 0.995 to 1.004): the probe alone takes 11 µs (hit) and 23 µs (miss) at 15 events,
+  0.06 and 0.12 of a plain append (196 µs). The whole append at 15 events: hit 120 µs (0.61),
+  miss 240 µs (1.22). The rounds of this step do not drift.
+
+**The rules set before the run, as written:**
+
+- Statistics: the partition counter rose one round before the step, but the plan shape did
+  not change. Not met.
+- Rolled-back rows: the hit after `VACUUM ANALYZE` is 268 µs, 2.5 times the median of rounds
+  1 to 5. Not met.
+- Plan cache: the hit with a generic plan is 135 µs, 1.26 times the median of rounds 1 to 5,
+  against a limit of 1.25. Not met, by 0.01.
+
+**Ratio on reserved CPUs with a valid control:** a hit takes 0.58 of a plain append (R1,
+median of all rounds), 0.55 before the step, and 0.61 in the whole append of
+`idempotent-lookup`. A hit is cheaper than a plain append, as in run b (0.56).
+
+**Cause of the ratio of 5.44 (Claude Code, from the evidence above; no rule confirmed it
+alone):** an effect of the method, not a regression. The step makes 2,050 appends in each
+round and rolls them back, with autovacuum off on `log`. After an autovacuum of the partition,
+the cached plan of the probe in the trigger is planned again in each call, and the planning
+time grows with the dead entries that the rolled-back appends leave in `log_pkey`. The
+execution of the probe does not change. On 2026-12-15 the step ran after two other steps in
+the same database, so the hit was already past the step at round 1, and it rose in each round.
+The plain append has no probe, so its time did not change.
+
+**A finding of the system, apart from the method:** the probe can be planned in each call. After
+`VACUUM ANALYZE`, with no dead entries, a hit still took 268 µs, against 107 µs before the
+step and 135 µs with a generic plan. Thus a planning of about 0.08 ms for each probe call can
+apply in production, when the plan cache of a session chooses custom plans. The backlog item
+`idempotent-probe-planning` holds it.
+
+**Cost:** process time about 37 minutes of runs (R1 3.7 minutes, the failed lookup run
+0.6 minutes, the diagnostic run 3.6 minutes, the lookup run 29 minutes), two runs of
+`make check` (736 s and 747 s), and the adapter stage `images` (0.6 minutes, 2 runs). AI work:
+unknown for the implementation; the plan used about 200k tokens.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
