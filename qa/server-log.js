@@ -24,3 +24,37 @@ export async function serverLog(container, pattern)
   stream.destroy?.();
   return filterServerLog(chunks.join(''), pattern);
 }
+
+// The lines before the first line that has the barrier and that match the pattern. Null when
+// the text has no barrier line yet.
+export function linesBefore(text, barrier, pattern)
+{
+  const lines = text.split('\n');
+  const end = lines.findIndex(line => line.includes(barrier));
+  if (end < 0) return null;
+  return lines.slice(0, end).filter(line => pattern.test(line));
+}
+
+// Reads the log of a container until it has the barrier line, and returns the lines before it
+// that match the pattern. The limit only stops a hang (SOP 0021, steps 4 and 5): a log that
+// lags shows the barrier late, and a read with no barrier is read again.
+export async function serverLogBefore(container, barrier, pattern, limit = 30_000)
+{
+  const until = Date.now() + limit;
+  for (;;)
+  {
+    const stream = await container.logs();
+    const chunks = [];
+    stream.on('data', chunk => chunks.push(chunk.toString()));
+    await new Promise(done =>
+    {
+      stream.on('end', done);
+      setTimeout(done, 2000);
+    });
+    stream.destroy?.();
+    const lines = linesBefore(chunks.join(''), barrier, pattern);
+    if (lines) return lines;
+    if (Date.now() > until) throw new Error(`the server log has no line "${barrier}" after ${limit} ms`);
+    await new Promise(done => setTimeout(done, 500));
+  }
+}

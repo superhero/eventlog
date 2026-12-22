@@ -313,9 +313,11 @@ Feature: Pacing and due work
       Given group "qa-pacer-backoff" has due work, and another connection holds its group lock
       When the owner runs the pacer for 36 seconds with a lock timeout of 20 ms
       Then the server log gets one warning for the group, with SQLSTATE 55P03
-      And the session of the run gets one message of the level DEBUG for each failed try, with its number, its time and the earliest time of the next try
+      And the session of the run gets the same warning, one time
+      And the session of the run gets one message of the level DEBUG for each failed try, with its number, the time of its start, the time of its failure and the earliest time of the next try
       And the pauses are 0.2 s, doubled after each failure, at most 10 s
-      And each next try comes after its pause, and less than 0.5 s after it
+      And from try 2, no try starts before the end of the pause before it
+      And from try 2, each try fails less than 0.5 s after the end of the pause before it
       And the pacer tries the group 9 times
 
     @qa:pacer-failing-schedule
@@ -323,9 +325,10 @@ Feature: Pacing and due work
       Given schedule "qa-pacer-failing" is due, and another connection holds its schedule lock
       When the owner runs the pacer with a lock timeout of 20 ms until try 7 of the schedule
       Then the server log gets one warning for the schedule, with SQLSTATE 55P03
-      And the session of the run gets one message of the level DEBUG for each failed try, with its number, its time and the earliest time of the next try
+      And the session of the run gets the same warning, one time
+      And the session of the run gets one message of the level DEBUG for each failed try, with its number, the time of its start, the time of its failure and the earliest time of the next try
       And the pauses are 0.2 s, doubled after each failure, at most 10 s
-      And no try comes before the end of the pause before it
+      And from try 2, no try starts before the end of the pause before it
       And no "schedule run" is appended
 
   Rule: A replay applies the stored clock decisions
