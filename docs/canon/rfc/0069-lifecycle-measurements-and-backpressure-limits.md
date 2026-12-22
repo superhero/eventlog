@@ -117,3 +117,51 @@ assignments (RFC 0035). Question 9 has the options.
   p99 74 ms and 67 ms. The timelines have 489 and 100 rows.
 - **Token use:** about 290k for the plan, and the implementation and review are recorded in
   the commit that closes the review.
+
+## Backpressure limits (issues #25 and #26)
+
+### Now
+
+- One unconfirmed queued event for each consumer in a group (`lineage/0027`). A confirmation
+  frees it and can assign the next event at once (`lineage/0060`). RFC 0023 records:
+  "Confirmation, not finalization, is the right moment" (2026-11-17).
+- A finalization is an append of `event finalized`. It starts no assignment pass
+  (`tests/event-publishing.feature`, "A finalization assigns nothing").
+- Two scenarios of `@pgtap:queue-waiting` prove the examples of issue #25 with only the gate of
+  today: a confirmation of A makes B eligible.
+
+### Decided or stated by the developer
+
+- A confirmation is the ACK. A finalization tells that the processing ended.
+- One rolling pace of the assignments stays. The three rates do not become three caps. A freed
+  slot gives no credit to the pace (RFC 0035).
+- An assignment occupies one slot in each gate that applies, and each limit that applies must
+  pass.
+- The acceptance criteria of issues #25 and #26 apply if the limits are built.
+- RFC 0057: no load on the hot path with no benchmark. A consumer can confirm ahead (S5).
+
+### Proposed, not decided
+
+The finalization gate, the scope, the configuration, the defaults ("candidates pending
+discussion"), the hard limit on ongoing work, and what a finalization starts.
+
+### Questions for the developer
+
+Each recommendation is the recommendation of Claude Code, not an answer of the developer.
+
+| #   | Question                                 | Options                                                                                                                                                                                                                                                                                                                                        | Recommendation                                                                                                         |
+| --- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 1   | Term                                     | A: keep "confirmation", and name the limits by the states of a queued event: unconfirmed, ongoing and unfinished. B: rename confirmation to acknowledgement in the model, the events and the code (166 files). C: ACK only in the names of the limits.                                                                                         | A. C breaks rule 3 of SOP 0014. `ACK_RECOVERY` already exists as a name.                                               |
+| 2   | Which limits                             | A: none in the database; the SDK helper confirms only when a slot is free. B: an unfinished limit (the finalization gate of issue #25). C: B, and a hard ongoing limit with admission at the confirmation.                                                                                                                                     | B, then C. A cannot give a limit that consumers share, and a late confirmation breaks the rule to start only after it. |
+| 3   | Scope                                    | A: each consumer in a group. B: the group. C: one consumer across groups, which crosses the group locks.                                                                                                                                                                                                                                       | A and B. Not C in the first build: the consumer limits its own total.                                                  |
+| 4   | Configuration                            | A: an event of the group, as `consumer group paced`, with optional `unconfirmed`, `ongoing` and `unfinished`, a projection and its own role. Omitted is no limit, except unconfirmed, which stays 1. B: a capacity in `consumer registered`. C: a setting (SOP 0016). D: on the subscription, as the recovery mode.                            | A, and B later only if the consumers of one group need different capacities.                                           |
+| 5   | A full ongoing limit at the confirmation | A: refuse with its own SQLSTATE; the consumer confirms again after its own finalization. B: wait in the database: not possible, because the confirmation holds the group lock and the finalization needs it. C: record a pending confirmation, and admit it at a finalization with a notification.                                             | A for the consumer scope. The group scope also needs question 6.                                                       |
+| 6   | What a finalization starts               | A: nothing, as today; then the gate of issue #25 waits for an unrelated pass. B: an entry point `consumers_finalize_with_retry` that appends the event and runs the pass only in a group with a limit (a breaking change of the handbook, SOP 0010, the SDK and the tests). C: the pacer steps the groups with a limit (up to one round late). | B, with a `bench-micro` step and a control.                                                                            |
+| 7   | How to count                             | A: count the rows under the group lock; unfinished is unconfirmed plus ongoing, and each end frees a slot once. B: stored counters.                                                                                                                                                                                                            | A, and B only if the measurement needs it. A draining consumer keeps its ongoing work in a group count.                |
+| 8   | Defaults                                 | Decide after the benchmark of issue #26: unconfirmed 1, ongoing at the declared capacity, and no unfinished limit, against an unfinished limit of 4.                                                                                                                                                                                           | Decide after the benchmark.                                                                                            |
+| 9   | The admin read of the paces              | A: no change; a comment tells the limit. B: `statistics_read_paces` takes a rolling peak from the log events. C: a new read of the three stages.                                                                                                                                                                                               | B, after a measurement of its cost.                                                                                    |
+
+### Work
+
+The backlog holds the work: the decision, the build of the decided limits, the benchmark of
+the prefetch, and the admin read.
