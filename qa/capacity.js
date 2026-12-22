@@ -23,6 +23,8 @@ const fingerprint = file => createHash('sha256').update(readFileSync(file)).dige
 // wrote (RFC 0058). Seeded databases are kept between runs (SOP 0006). Roles belong to the cluster, so each
 // structure has its own cluster, in a volume named after it.
 const cacheVolume = cacheVolumeName(createHash('sha256').update(structure.map(file => `${file}:${fingerprint(file)}`).join('\n')).digest('hex').slice(0, 12), options.cache);
+// The open-loop runner is the next step of RFC 0065; until it exists, RATES stops the run.
+if (options.rates) throw new Error('RATES: the open-loop runner is not built yet (RFC 0065); run the independent workloads without RATES');
 // make bench-clean keeps the volume of the current structure.
 if (options.printVolume)
 {
@@ -186,7 +188,7 @@ async function call(connection, worker, test)
     const body = JSON.stringify({ phase: active.id, token, padding: 'x'.repeat(test.paddingBytes) });
     active.body_bytes_min = Math.min(active.body_bytes_min, Buffer.byteLength(body));
     active.body_bytes_max = Math.max(active.body_bytes_max, Buffer.byteLength(body));
-    const aggregate = aggregates[test.sharedAggregate ? 0 : worker];
+    const aggregate = test.independent ? `capacity-${worker}` : aggregates[test.sharedAggregate ? 0 : worker];
     const sql = test.publish ? "CALL log_insert_and_queue_with_retry($1, '1', $2, '1.0', $3::JSONB, NULL)" : "CALL log_insert_with_retry($1, '1', $2, '1.0', $3::JSONB, NULL)";
     const result = (await connection.query(sql, [aggregate, test.failing ? 'without contract' : 'created', body])).rows[0];
     assert.ok(result?.event_id, 'write procedure returns event_id or raises');
@@ -690,6 +692,9 @@ async function measure(test, count, repetition, variant)
     if (options.probe) await applyProbe(database);
     if (options.explain) await startExplain(database);
     await recordPlv8();
+    // An independent workload writes capacity-<writer>, up to 16 writers (RFC 0065). The base has
+    // the contracts of the fixed aggregates only, so the run database registers the others.
+    if (test.independent) for (let i = aggregates.length; i < count; i++) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [`capacity-${i}`]);
     for (let i = 0; i < count; i++)
     {
       const connection = connect(databaseUri(test.read ? 'capacity_reader' : 'capacity_writer', database), true);

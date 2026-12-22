@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -620,4 +620,59 @@ test('the cache volume has no suffix by default, and the suffix of BENCH_CACHE w
   assert.equal(cacheVolumeName('0123456789ab', null), 'eventlog-bench-0123456789ab');
   assert.equal(cacheVolumeName('0123456789ab', 'cpu-6_14'), 'eventlog-bench-0123456789ab-cpu-6_14');
   assert.notEqual(cacheVolumeName('0123456789ab', 'cpu-6_14'), cacheVolumeName('0123456789ab', 'cpu-7_15'));
+});
+
+test('the independent workloads permit up to 16 writers; the fixed aggregates permit 4 (RFC 0065)', () =>
+{
+  const only = name => ['--profile', 'capacity', '--only', name];
+  assert.deepEqual(capacityOptions([...only('lifecycle-independent'), '--writers', '1,8,16']).writers, [1, 8, 16]);
+  assert.deepEqual(capacityOptions([...only('append-independent,lifecycle-independent'), '--writers', '16']).writers, [16]);
+  assert.throws(() => capacityOptions([...only('lifecycle-independent'), '--writers', '17']), /between 1 and 16/u);
+  assert.throws(() => capacityOptions([...only('append-distinct'), '--writers', '8']), /between 1 and 4 \(up to 16 only with independent workloads\)/u);
+  assert.throws(() => capacityOptions([...only('append-independent,append-distinct'), '--writers', '8']), /between 1 and 4/u);
+  assert.throws(() => capacityOptions(['--profile', 'capacity', '--writers', '8']), /between 1 and 4/u);
+  // Opt-in: the default runs do not change.
+  assert.ok(!workloads('capacity').some(test => test.independent));
+  const lifecycle = workloads('capacity', ['lifecycle-independent'])[0];
+  assert.deepEqual([lifecycle.groups, lifecycle.consumersPerGroup, lifecycle.distinctGroups, lifecycle.lifecycle, lifecycle.publish], [16, 1, true, true, true]);
+  assert.equal(workloads('capacity', ['append-independent'])[0].publish, false);
+});
+
+test('the options of the open loop and their refusals (RFC 0065)', () =>
+{
+  const base = ['--profile', 'capacity', '--only', 'lifecycle-independent', '--writers', '8'];
+  assert.deepEqual(capacityOptions([...base, '--rates', '50,100,100', '--hold-seconds', '600', '--warm-seconds', '60', '--control', '25,closed', '--queue', '0']),
+    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0 });
+  assert.deepEqual(capacityOptions(base).rates, null);
+  assert.deepEqual(capacityOptions([]).control, []);
+  for (const [args, message] of [
+    [[...base.slice(0, 4), '--writers', '4,8', '--rates', '50'], /one writer count/u],
+    [['--profile', 'capacity', '--only', 'append-distinct', '--rates', '50'], /own aggregates/u],
+    [['--rates', '50'], /own aggregates/u],
+    [[...base, '--rates', '0'], /rates must be/u],
+    [[...base, '--rates', '50,x'], /rates must be/u],
+    [[...base, '--rates', '50', '--hold-seconds', '0'], /hold-seconds must be/u],
+    [[...base, '--rates', '50', '--warm-seconds', '601'], /warm-seconds must be/u],
+    [[...base, '--rates', '50', '--control', 'open'], /control must be/u],
+    [[...base, '--rates', '50', '--queue', '1.5'], /queue must be/u],
+    [[...base, '--hold-seconds', '600'], /need rates/u],
+    [[...base, '--queue', '10', '--control', 'closed'], /control, queue need rates/u],
+  ]) assert.throws(() => capacityOptions(args), message, JSON.stringify(args));
+  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null });
+});
+
+test('the criteria and the signal limits have no value before the pilot; S4 has its fixed limit', () =>
+{
+  assert.deepEqual(Object.values(steadyState), [null, null, null, null, null]);
+  assert.deepEqual(signalLimits, { s1: null, s2: null, s3: null, s4: 0.05 });
+  assert.equal(scheduleLagLimit, null);
+});
+
+test('make bench-compare ignores the open-loop holds', () =>
+{
+  const row = (kind, rate) => ({ kind, workload: { name: 'append-independent' }, variant: 'check', writers: 1, repetition: 1, flags: [], committed_events_per_second: rate, database_cpu_usec_per_event: 100, latency: { p95_ms: 1, p99_ms: 1 } });
+  const closed = compareReports({ measurements: [row(undefined, 100)] }, { measurements: [row(undefined, 100)] });
+  const mixed = compareReports({ measurements: [row(undefined, 100), row('open', 5)] }, { measurements: [row(undefined, 100), row('open', 900)] });
+  assert.deepEqual(mixed, closed);
+  assert.throws(() => compareReports({}, { measurements: [] }), /the reference is not a capacity report/u);
 });

@@ -16,6 +16,7 @@ export function capacityOptions(args)
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
     explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
+    rates: { type: 'string' }, 'hold-seconds': { type: 'string' }, 'warm-seconds': { type: 'string' }, control: { type: 'string' }, queue: { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -31,7 +32,11 @@ export function capacityOptions(args)
     return value;
   };
   const writers = [...new Set((values.writers ?? (smoke ? '1,2' : quick ? '1,4' : '1,2,4')).split(',').map(Number))];
-  if (!writers.length || writers.some(value => !Number.isInteger(value) || value < 1 || value > 4)) throw new Error('writers must be integers between 1 and 4');
+  // More than 4 writers only when each writer has its own aggregate: each named workload is
+  // independent (RFC 0065). The fixed aggregates would add contention.
+  const independent = Boolean(values.only) && workloads(values.profile, values.only.split(',')).every(test => test.independent);
+  const maxWriters = independent ? 16 : 4;
+  if (!writers.length || writers.some(value => !Number.isInteger(value) || value < 1 || value > maxWriters)) throw new Error(`writers must be integers between 1 and ${maxWriters}${independent ? '' : ' (up to 16 only with independent workloads)'}`);
   const repetitions = number('repetitions', smoke || quick ? 1 : 3, 1, 3);
   if (!Number.isInteger(repetitions)) throw new Error('repetitions must be an integer');
   const only = values.only ? values.only.split(',') : null;
@@ -60,7 +65,8 @@ export function capacityOptions(args)
   // also set.
   const cpuset = cpuList(values.cpuset ?? null);
   const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
-  return { profile: values.profile, seconds, writers, repetitions,
+  const open = openOptions(values, { independent, writers });
+  return { ...open, profile: values.profile, seconds, writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
     cache: values.cache ?? null, plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null,
     autoanalyzeOffsetMs: offset === undefined ? null : Number(offset), limits };
@@ -79,6 +85,44 @@ export function cacheVolumeName(hash, cache = null)
 {
   return `eventlog-bench-${hash}${cache ? `-${cache}` : ''}`;
 }
+
+// The options of the open loop (RFC 0065). RATES gives the rates of the holds, in events per
+// second, with one writer count and independent workloads only. HOLD and WARM give the held span
+// and the warm-up in seconds, CONTROL the S2 controls (a rate or closed), and QUEUE the size of
+// the queue (default: the arrivals of 1 s). Without RATES, the other options are refused.
+export function openOptions(values, { independent, writers })
+{
+  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue'];
+  if (values.rates === undefined)
+  {
+    const given = names.filter(name => values[name] !== undefined);
+    if (given.length) throw new Error(`${given.join(', ')} need rates (RATES)`);
+    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null };
+  }
+  if (!independent) throw new Error('rates need workloads with their own aggregates: ONLY=append-independent or lifecycle-independent');
+  if (writers.length !== 1) throw new Error('rates need one writer count');
+  const rates = values.rates.split(',').map(Number);
+  if (rates.some(rate => !Number.isFinite(rate) || rate <= 0 || rate > 100000)) throw new Error('rates must be numbers above 0 and at most 100000');
+  const seconds = (name, min, max) =>
+  {
+    if (values[name] === undefined) return null;
+    const value = Number(values[name]);
+    if (!Number.isFinite(value) || value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}`);
+    return value;
+  };
+  const control = values.control === undefined ? [] : values.control.split(',').map(item => item === 'closed' ? 'closed' : Number(item));
+  if (control.some(item => item !== 'closed' && !(Number.isFinite(item) && item > 0 && item <= 100000))) throw new Error('control must be closed or rates above 0');
+  const queue = values.queue === undefined ? null : Number(values.queue);
+  if (queue !== null && !(Number.isInteger(queue) && queue >= 0 && queue <= 1000000)) throw new Error('queue must be an integer between 0 and 1000000');
+  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue };
+}
+
+// The steady-state criteria of an open-loop hold and the limits of the disturbance signals
+// (RFC 0065). Null only records, as GATE_LIMIT does. The pilot proposes the values; a commit sets
+// them before the measured run (SOP 0006).
+export const steadyState = { duration_seconds: null, backlog_growth: null, commit_p99_ms: null, finalization_p99_ms: null, errors: null };
+export const signalLimits = { s1: null, s2: null, s3: null, s4: 0.05 };
+export const scheduleLagLimit = null;
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
 // no quota) and the logical CPUs of its list. A counter that is not known gives the value that
@@ -117,7 +161,7 @@ export function workloads(profile, only = null, optIn = false)
     if (unknown.length) throw new Error(`unknown workloads in the ${profile} profile: ${unknown.join(', ')}`);
     return workloads(profile, null, true).filter(test => only.includes(test.name));
   }
-  const base = { publish: true, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, optIn: false, repetitions: 3 };
+  const base = { publish: true, independent: false, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, optIn: false, repetitions: 3 };
   const cases = [
     { name: 'append-distinct', publish: false },
     { name: 'append-shared', publish: false, sharedAggregate: true },
@@ -173,6 +217,11 @@ export function workloads(profile, only = null, optIn = false)
     // second (RFC 0035). The report gives the largest number of assignments in any window, and
     // the fraction of the pace delivered. Opt-in, and only with the pacer job (JOBS=1).
     { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], timeline: true, optIn: true },
+    // Each writer has its own aggregate capacity-<writer>, 1 to 16 (RFC 0065). In the lifecycle
+    // workload, each aggregate has its own group with one consumer. Opt-in: the closed loop, or
+    // the open loop with RATES.
+    { name: 'append-independent', publish: false, independent: true, optIn: true, repetitions: 1 },
+    { name: 'lifecycle-independent', groups: 16, consumersPerGroup: 1, distinctGroups: true, lifecycle: true, independent: true, optIn: true, repetitions: 1 },
     // Each restart of a consumer leaves its offline consumer rows (ADR B05), so a group
     // collects them. The selection and the closed-connection check read the group's rows.
     { name: 'publish-churn-1000', groups: 1, consumersPerGroup: 2, churn: 1000 },
@@ -600,11 +649,14 @@ export function notValidText(cell)
 // not clean.
 export function compareReports(reference, reports, margin = 0.25)
 {
-  const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
-  sides.forEach((source, index) =>
+  [reference, ...Array.isArray(reports) ? reports : [reports]].forEach((source, index) =>
   {
     if (!Array.isArray(source?.measurements)) throw new Error(`${index ? `report ${index}` : 'the reference'} is not a capacity report`);
   });
+  // An open-loop hold has no closed-loop cell to compare (RFC 0065).
+  const closed = source => ({ ...source, measurements: source.measurements.filter(row => row.kind !== 'open') });
+  reference = closed(reference);
+  const sides = [reference, ...(Array.isArray(reports) ? reports : [reports]).map(closed)];
   const key = (row, writers = row.writers) => `${row.workload.name}\t${row.variant}\t${writers}`;
   const referenceRows = Map.groupBy(reference.measurements, row => key(row));
   const lowest = row =>

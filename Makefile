@@ -169,7 +169,8 @@ bench: qa-build
 		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
 		$(if $(AUTOANALYZE_OFFSET_MS),--autoanalyze-offset-ms $(AUTOANALYZE_OFFSET_MS)) \
 		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY)) \
-		$(if $(BENCH_CACHE),--cache $(BENCH_CACHE))
+		$(if $(BENCH_CACHE),--cache $(BENCH_CACHE)) $(if $(RATES),--rates $(RATES)) $(if $(HOLD),--hold-seconds $(HOLD)) \
+		$(if $(WARM),--warm-seconds $(WARM)) $(if $(CONTROL),--control $(CONTROL)) $(if $(QUEUE),--queue $(QUEUE))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -458,7 +459,8 @@ PERFORMANCE
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
                          [AUTOANALYZE_OFFSET_MS=n]
                          [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
-                         [BENCH_CACHE=name]
+                         [BENCH_CACHE=name] [RATES=n[,n]] [HOLD=s] [WARM=s]
+                         [CONTROL=n|closed[,...]] [QUEUE=n]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -497,6 +499,11 @@ PERFORMANCE
       BENCH_CACHE=name (a-z, 0-9, _, . and -) gives the run its own volume,
       eventlog-bench-<hash>-<name>, so runs at the same time never share a
       database, for example BENCH_CACHE=cpu-6_14 with CPUSET=6,14.
+      ONLY=append-independent or lifecycle-independent gives each writer its
+      own aggregate, so WRITERS can be up to 16. RATES (events per second),
+      HOLD and WARM (seconds), CONTROL and QUEUE are the open loop of RFC 0065,
+      with one WRITERS value: the runner is not built yet, so RATES stops the
+      run.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
                      [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the

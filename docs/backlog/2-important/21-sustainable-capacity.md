@@ -45,9 +45,11 @@ Notes:
   2. The pure module `qa/capacity-open.js` and its tests.
   3. The environment: the CPU list of the generator, S1, S3 and S4, and the refusal of a cache
      volume in use (`qa/environment.js`, `qa/database-container.js`).
-  4. The open-loop path in `qa/capacity.js`, the options, and the make variables `RATES`,
-     `HOLD`, `WARM`, `CONTROL` and `QUEUE` (`BENCH_CACHE` exists). Then `--runner-cpuset` in the
-     local adapter, and the smoke.
+  4. The options and the make variables `RATES`, `HOLD`, `WARM`, `CONTROL` and `QUEUE`, the
+     two independent workloads (closed loop, up to 16 writers), and the criteria with no value.
+     Then the open-loop runner in `qa/capacity.js` (now `RATES` stops the run): one hold for
+     each step of `sweep`, the S1 to S4 intervals, the S2 controls, the four rates, and the
+     report with `kind: 'open'`. Then `--runner-cpuset` in the local adapter, and the smoke.
   5. The pilot, and its record with the proposed values.
   6. The values, committed before the measured run.
   7. The measured run and its record.

@@ -54,6 +54,11 @@ Feature: The plan of each make target
       | bench             | CPU=2                                   | --cpu 2                                      |
       | bench             | MEMORY=4                                | --memory 4                                   |
       | bench             | BENCH_CACHE=cpu-6_14                    | --cache cpu-6_14                             |
+      | bench             | RATES=50,100                            | --rates 50,100                               |
+      | bench             | HOLD=600                                | --hold-seconds 600                           |
+      | bench             | WARM=60                                 | --warm-seconds 60                            |
+      | bench             | CONTROL=25,closed                       | --control 25,closed                          |
+      | bench             | QUEUE=100                               | --queue 100                                  |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
@@ -117,6 +122,11 @@ Feature: The plan of each make target
       | bench         |                                | --cpu              |
       | bench         |                                | --memory           |
       | bench         |                                | --cache            |
+      | bench         |                                | --rates            |
+      | bench         |                                | --hold-seconds     |
+      | bench         |                                | --warm-seconds     |
+      | bench         |                                | --control          |
+      | bench         |                                | --queue            |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --mode             |
