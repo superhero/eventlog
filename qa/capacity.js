@@ -11,8 +11,8 @@ import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
-import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings } from './environment.js';
+import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
+import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings, volumeProblems } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -966,11 +966,21 @@ try
   // The common database container (RFC 0061): no swap, 4096 PIDs, and no health check after the
   // start. Each plv8 backend has 1 + min(max(CPUs - 1, 1), 16) tasks for the CPUs of the host
   // (RFC 0068), so the PID limit must hold 100 connections on a host with many CPUs.
+  // One server for each data directory (RFC 0065): the container has the name of its cache
+  // volume, so Docker refuses a second container on the same volume, also in a race.
+  const volumeProblem = volumeProblems(await volumeUsers(cacheVolume), cacheVolume);
+  if (volumeProblem.length) throw new Error(volumeProblem[0]);
   container = await databaseContainer('eventlog-qa-postgres:local', options.limits, { database: 'capacity', username: 'capacity_admin', password: 'qa-only' })
+    .withName(`${cacheVolume}-server`)
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'capacity' })
     .withStartupTimeout(120000)
     .withBindMounts([{ source: cacheVolume, target: '/var/lib/postgresql' }])
-    .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
+    .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start()
+    .catch(error =>
+    {
+      if (/already in use|Conflict/u.test(error.message)) throw new Error(`the cache volume ${cacheVolume} is in use: the container ${cacheVolume}-server exists. Give this run its own volume with BENCH_CACHE, or remove a stopped container of that name`);
+      throw error;
+    });
   report.database_limits = await verifyDatabaseContainer(container.getId(), options.limits);
   console.log(`Benchmark cache: volume ${cacheVolume}`);
   await connectAdmin();
@@ -990,7 +1000,7 @@ try
     // ALL=1 repairs it. BENCH_VOLUMES limits ALL=1 to this volume, so the other caches stay.
     if ((await admin.query("SELECT\n  1\nFROM\n  pg_database\nWHERE\n  datname = 'base_partial';")).rowCount)
     {
-      throw new Error(`incomplete benchmark cache in ${cacheVolume}: a run stopped while it built the structure. To repair it, run: make bench-clean ALL=1 BENCH_VOLUMES=${cacheVolume}`);
+      throw new Error(`incomplete benchmark cache in ${cacheVolume}: a run stopped while it built the structure. To repair it, run: make bench-clean ALL=1 EXACT=1 BENCH_VOLUMES=${cacheVolume}`);
     }
     await admin.query("CREATE DATABASE base_partial;");
     await cronDatabase('base_partial');

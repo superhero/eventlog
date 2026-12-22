@@ -145,11 +145,13 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    removes its own service and fails.
 3. **Give each `bench` (capacity) run its own database.** Never share one. The volume
    `eventlog-bench-<hash>` holds the PostgreSQL data directory of the seeds. `BENCH_CACHE`
-   gives a run its own volume, `eventlog-bench-<hash>-<name>`. The adapter gives each `bench`
-   run with `--cpuset` the name `cpu-<pair>`, for example `cpu-6_14`. It refuses a `bench` run
-   while a running container mounts the same volume, or while another `bench` run with the
-   same `BENCH_CACHE` is live. The first run on a pair builds its seeds. Do not run
-   `make bench-clean` while a `bench` run is live.
+   gives a run its own volume, `eventlog-bench-<hash>-<name>`. The database container has the
+   name `<volume>-server`, so Docker refuses a second server on the same volume, also without
+   the adapter. The adapter gives each `bench` run with `--cpuset` the name `cpu-<pair>`, for
+   example `cpu-6_14`. A run at a commit with no `--cache` option uses the volume with no
+   suffix. The adapter refuses a `bench` run when a running container mounts its volume, or
+   when another live `bench` run has the same `BENCH_CACHE`. The first run on a pair builds
+   its seeds. Do not run `make bench-clean` while a `bench` run is live.
 4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
    bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A
    neighbor can make a run slower without a CPU in common.

@@ -82,6 +82,7 @@ Feature: The plan of each make target
       | chaos             | SEED=7                                  | CHAOS_SEED=7 npm run test:chaos              |
       | bench-clean       | ALL=1                                   | [ "1" = 1 ]                                  |
       | bench-clean       | BENCH_VOLUMES=qa-make-bench-            | docker volume ls -q --filter name=qa-make-bench- |
+      | bench-clean       | EXACT=1                                 | [ "1" = 1 ] && [ "$volume" != "eventlog-bench-" ] |
       | all               | ENV=staging                             | EVENTLOG_ENV=staging npm run build           |
       | all               | EVENTLOG_ENV=staging                    | EVENTLOG_ENV=staging npm run build           |
       | config            | ENV=staging                             | npm run --silent config -- apply --env staging |
@@ -150,6 +151,7 @@ Feature: The plan of each make target
       | portal-up   |           | EVENTLOG_ENV=local EVENTLOG_PORTAL_HOST=127.0.0.1 EVENTLOG_PORTAL_INSECURE_COOKIE=true npm run portal:start |
       | bench-clean |           | docker volume ls -q --filter name=eventlog-bench-         |
       | bench-clean |           | [ "" = 1 ]                                                |
+      | bench-clean |           | if [ -z "$keep" ]; then                                   |
     Then each command has the value of its variable
 
   Scenario: An exported ENV of the shell does not select the environment of the settings

@@ -190,8 +190,10 @@ bench-latency: qa-build
 bench-clean: qa-build
 	$(if $(BENCH_VOLUMES),,$(error BENCH_VOLUMES must not be empty: it is the name prefix of the volumes that make bench-clean deletes))
 	keep=$$(npm run --silent qa:capacity -- --print-volume); \
+	if [ -z "$$keep" ]; then echo "bench-clean: the volume of the current structure is not known, so nothing is deleted" >&2; exit 1; fi; \
 	for volume in $$(docker volume ls -q --filter name=$(BENCH_VOLUMES)); do \
 	  case "$$volume" in "$(BENCH_VOLUMES)"*) ;; *) continue ;; esac; \
+	  if [ "$(EXACT)" = 1 ] && [ "$$volume" != "$(BENCH_VOLUMES)" ]; then continue; fi; \
 	  case "$$volume" in "$$keep"|"$$keep"-*) [ "$(ALL)" = 1 ] || continue ;; esac; \
 	  docker volume rm $$volume; \
 	done
@@ -692,12 +694,15 @@ PERFORMANCE
       machine.
       Why: the microbenchmark measures the step alone; this target measures
       whole writes with 1, 2 and 4 writers and a held aggregate lock.
-  make bench-clean [ALL=1] [BENCH_VOLUMES=prefix]
+  make bench-clean [ALL=1] [BENCH_VOLUMES=prefix] [EXACT=1]
       Deletes the kept benchmark databases of other structures (the
       eventlog-bench-* volumes, or the volumes whose names start with
       BENCH_VOLUMES, which must not be empty). The volume of the current
       structure stays, with each BENCH_CACHE suffix, because the next run uses
       it. ALL=1 deletes those too. Docker does not delete a volume in use.
+      BENCH_VOLUMES is a prefix, so eventlog-bench-<hash> also matches
+      eventlog-bench-<hash>-<cache>. EXACT=1 deletes only the volume with the
+      name BENCH_VOLUMES. The target stops when the current volume is not known.
       When: a comparison is done, or the disk is full. Each structure that
       was measured has its own volume, and a 10,000,000-row seed takes about 6 GB.
 
