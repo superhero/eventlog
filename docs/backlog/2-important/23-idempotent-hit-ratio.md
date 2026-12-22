@@ -11,26 +11,28 @@ cut of issue #8, the CPU quota, or the host.
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md), "Benchmark
   plan"; [issue #8](https://github.com/superhero/eventlog/issues/8)
-- **Next step:** On sds-01, run `make bench-micro STEP=idempotent CPUSET=4,12
-  CGROUP_PARENT=bench.slice` with the CPUs reserved (SOP 0019), and compare the ratio with
-  run b.
+- **Started:** 2026-12-22
+- **Next step:** Run R1 of RFC 0057, "Idempotent hit ratio on reserved CPUs", on sds-01 with
+  the CPUs reserved (SOP 0019), and follow its branches.
 - **Done when:** RFC 0057 gives the ratio of a hit over a plain append from a run with a valid
   control on reserved CPUs, and the cause of the ratio of 5.44: a regression with its commit,
   or an effect of the method or the host.
 - **Estimate:**
-  - Process time: about 30 minutes, and runs that are unknown.
-    - `make bench-micro STEP=idempotent` on sds-01: unknown, less than 21 minutes (the plan
-      of issue #8), 1 or 2 runs.
-    - `make check`: about 10 minutes (RFC 0064), 1 run if a fix follows.
-  - AI work: 60k to 150k tokens.
+  - Process time: 15 to 60 minutes, and about 100 minutes if R3 and the harness variant run.
+    - Adapter stage `images`: 0.5 to 0.7 minutes (receipts), 1 run for each commit.
+    - `make bench-micro STEP=idempotent` on `4,12`: unknown, 5 to 20 minutes, 1 to 2 runs.
+    - `make bench-micro STEP=idempotent-lookup`: unknown, 10 to 30 minutes, 0 to 1 run.
+    - R3 (`recovery,recovery-notify,idempotent`): unknown, 20 to 58 minutes, 0 to 1 run.
+    - `make check`: about 11 minutes (issue #27 comments), only with the harness variant.
+  - AI work: 250k to 400k tokens.
 
-| Resource | Configured limit | Expected peak  | Observed use |
-| -------- | ---------------- | -------------- | ------------ |
-| CPU      | `4,12`, no quota | 2 logical CPUs | unknown      |
-| RAM      | 1 GiB            | 1 GiB          | unknown      |
-| Storage  | none             | 1 GiB          | unknown      |
-| Time     | none             | 30 minutes     | unknown      |
-| I/O      | none             | unknown        | unknown      |
+| Resource | Configured limit | Expected peak                | Observed use |
+| -------- | ---------------- | ---------------------------- | ------------ |
+| CPU      | `4,12`, no quota | 1 logical CPU                | unknown      |
+| RAM      | 1 GiB            | below 1 GiB                  | unknown      |
+| Storage  | none             | below 1 GiB                  | unknown      |
+| Time     | 45 or 75 minutes | 5 to 20 minutes for each run | unknown      |
+| I/O      | none             | unknown                      | unknown      |
 
 Notes:
 

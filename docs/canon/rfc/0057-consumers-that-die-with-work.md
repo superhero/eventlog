@@ -791,6 +791,78 @@ p25–p75 of the ratios.
 - **No more runs.** The run budget of this step is used. No overall run until E2 is built
   (ADR A09).
 
+### Idempotent hit ratio on reserved CPUs (2026-12-22, set before the run)
+
+Backlog item `idempotent-hit-ratio`, issue #27. The rules below are set before the first run
+on sds-01 (SOP 0006). The run uses the step `idempotent` at the current code, on the CPU
+list `4,12` with no quota, in a reserved session (SOP 0019).
+
+**Facts from the report of 2026-12-15** (`recovery-idempotent-2026-12-15a.json`):
+
+- The ratio of 5.44 is a ramp, not a level. The hit rises in each of the 40 rounds, from
+  1,958 to 7,805 µs. The other designs are flat:
+
+  | Design         | Median of rounds 1 to 10 (µs) | Median of rounds 31 to 40 (µs) | Quotient |
+  | -------------- | ----------------------------- | ------------------------------ | -------- |
+  | plain          | 857                           | 830                            | 0.97     |
+  | control        | 835                           | 863                            | 1.03     |
+  | miss, new root | 1,378                         | 1,352                          | 0.98     |
+  | miss, 15       | 1,469                         | 1,462                          | 1.00     |
+  | hit            | 2,459                         | 6,961                          | 2.83     |
+
+- The host load fell from 7.65 to 2.2 while the hit rose, and the designs ran in a balanced
+  order. Thus the load and the quota do not explain the ramp. In run b the hit was flat.
+- Three ratios moved, not one. The two misses went from 0.99 and 1.10 (run b) to 1.62 and
+  1.73: a flat extra cost of about 530 to 630 µs for each idempotent append.
+- A run at `45c8ffe` is not possible: the commit is not in this repository, and SOP 0006,
+  "Scenarios", does not rebuild old code. Each file on the append path has only the first
+  commit `a11c4ec`. Thus a regression in the code cannot get a commit below `a11c4ec`.
+- The harness changed with issue #8 (`454b970`): the old harness replaced the trigger function
+  and the entry procedures, and built and dropped an index on `log`, in each round. Now no
+  statement resets a cached plan. On 2026-12-15 the step also ran after `recovery` and
+  `recovery-notify` in one database.
+- Candidate cause, from the code only, not measured: `aggregate_root_event_id` joins the
+  partitioned `aggregates` with `log`. A flat planning cost for each call, and a part that
+  grows with the rolled-back rows at the end of `log_pkey`, fit the numbers. A hit calls the
+  probe two times.
+
+**Validity of a run:**
+
+- V1: the report has no failed status and no environment problem, the label is `reserved`
+  at the start and the end, the CPU list in effect is `4,12`, and the start gate passed.
+- V2: the commit of the report is the commit of these rules, the tree is clean, and the
+  receipt shows `system.slice` on `0-3,8-11` before and after the run.
+- V3: `control_over_plain_median` is from 0.98 to 1.02 (SOP 0006).
+- V4, the drift rule: for each design, Q is the median of rounds 31 to 40 divided by the
+  median of rounds 1 to 10. Steady is 0.80 to 1.25. A drift is 1.5 or more. A value between
+  them is not clear.
+- At most one rerun of a run that fails V1 to V3, or that is not clear in V4. After two such
+  runs, the item stops.
+
+**What the record gives:** the three ratios over the plain append, with p25 to p75, each
+against run b (0.56, 0.99 and 1.10), and the hit ratio of rounds 1 to 10 and of rounds 31 to
+40.
+
+- The hit is cheaper than a plain append when the p75 of `hit_over_plain` is below 1.0.
+- A flat extra cost is present when `miss_new_over_plain_median` is above 1.25.
+
+**Branches, all at the current code:**
+
+| Result of R1 (`idempotent` alone, no quota)    | Next                                                                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Valid, no drift, hit cheaper, no flat cost     | R2: the same with a quota of 0.5 CPU. If clean, R3: `recovery,recovery-notify,idempotent`. If clean, the cause is the host of 2026-12-15, by exclusion. V4 judges R2, R3 |
+| The hit drifts, with a valid control           | The host, the quota and the earlier steps are excluded. Run `idempotent-lookup`, then the harness variant if necessary                                                   |
+| No drift, but a flat cost or a hit not cheaper | Run `idempotent-lookup`, then the harness variant if necessary                                                                                                           |
+
+- `idempotent-lookup` gives the probe alone and the whole append at 15 events, each with a
+  control, divided by the plain append of the same report. A probe above 0.5 of a plain
+  append puts the cost in the probe itself.
+- The harness variant needs its own commit with `make check`, and its rules here, before its
+  run.
+- Names: `idempotent-reserved-2026-12-22a`, `idempotent-quota-2026-12-22a`,
+  `idempotent-lookup-reserved-2026-12-22a`. Timeouts: 45 minutes for R1 and R2, 75 minutes
+  for `idempotent-lookup` and R3.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
