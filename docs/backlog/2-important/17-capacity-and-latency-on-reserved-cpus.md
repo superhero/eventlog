@@ -9,8 +9,6 @@ stopped for about 1 s (RFC 0061, "Session of 2026-12-16"). The capacity referenc
 the earlier host, in report format 1.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
-- **Blocked by:**
-  - `memory-calibration`
 - **Blocks:**
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
@@ -37,7 +35,7 @@ the earlier host, in report format 1.
 | Resource | Configured limit    | Expected peak       | Observed use |
 | -------- | ------------------- | ------------------- | ------------ |
 | CPU      | `4,12`, no quota    | 2 logical CPUs      | unknown      |
-| RAM      | 1 GiB               | 1 GiB               | unknown      |
+| RAM      | 1 GiB (RFC 0071)    | 1 GiB               | unknown      |
 | Storage  | none                | 6 GiB for each seed | unknown      |
 | Time     | 7200 s for each run | unknown             | unknown      |
 | I/O      | none                | unknown             | unknown      |
