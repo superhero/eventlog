@@ -129,7 +129,7 @@ const read = async (reader, path) =>
 
 async function readProcesses(reader, pids)
 {
-  const { rows } = await reader.query("SELECT\n  p.pid,\n  (SELECT pg_catalog.count(*) FROM pg_catalog.pg_ls_dir ('/proc/' || p.pid || '/task')) AS tasks,\n  pg_catalog.pg_read_file ('/proc/' || p.pid || '/status') AS status,\n  a.state\nFROM\n  pg_catalog.unnest($1::INTEGER[]) AS p (pid)\n  LEFT JOIN pg_catalog.pg_stat_activity AS a ON a.pid = p.pid;", [pids]);
+  const { rows } = await reader.query("SELECT\n  p.pid,\n  (SELECT pg_catalog.count(*) FROM pg_catalog.pg_ls_dir ('/proc/' || p.pid || '/task', TRUE, FALSE)) AS tasks,\n  pg_catalog.pg_read_file ('/proc/' || p.pid || '/status', TRUE) AS status,\n  a.state\nFROM\n  pg_catalog.unnest($1::INTEGER[]) AS p (pid)\n  LEFT JOIN pg_catalog.pg_stat_activity AS a ON a.pid = p.pid;", [pids]);
   const reads = {};
   for (const row of rows)
   {
@@ -211,7 +211,7 @@ async function repetition(reader, connect, cell, index)
     const events = key => (groupAfter.memory_events[key] ?? 0) - (groupBefore.memory_events[key] ?? 0);
     summary.memory_valid = events('max') === 0 && events('oom_kill') === 0;
     summary.cgroup = { before: groupBefore, after: groupAfter, pids_change: groupAfter.pids_current - groupBefore.pids_current, memory_change: groupAfter.memory_current - groupBefore.memory_current };
-    summary.raw = { pids, before, after };
+    summary.raw = { pids, before, after, again };
     return summary;
   }
   finally
@@ -255,7 +255,6 @@ export async function plv8Threads({ uri, admin, memoryGiB, repetitions = 3 })
       transparent_hugepage: (await read(reader, '/sys/kernel/mm/transparent_hugepage/enabled'))?.trim() ?? null,
       mem_available_kib: Number(/^MemAvailable:\s+(\d+)/mu.exec(await read(reader, '/proc/meminfo') ?? '')?.[1] ?? NaN),
       max_connections: maxConnections,
-      plv8_memory_limit: (await reader.query("SELECT pg_catalog.current_setting ('plv8.memory_limit', TRUE) AS value;")).rows[0].value,
       server_version: (await reader.query('SHOW server_version;')).rows[0].server_version,
       plv8_version: (await reader.query("SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'plv8';")).rows[0]?.extversion ?? null,
       smaps_rollup_readable: (await read(reader, `/proc/${readerPid}/smaps_rollup`)) !== null,
@@ -280,7 +279,12 @@ export async function plv8Threads({ uri, admin, memoryGiB, repetitions = 3 })
       const runs = [];
       for (let index = 0; index < repetitions; index++) runs.push(await repetition(reader, connect, cell, index));
       const all = key => runs.flatMap(run => run[key] === null ? [] : [run[key].min, run[key].max]);
+      // Rule R3: the prediction of RFC 0068, 1 task before the call, and after it 1 with no plv8
+      // or the count of the source.
+      const predicted = cell.state === 'baseline' ? 1 : facts.expected_tasks;
+      const counts = runs.flatMap(run => [run.tasks_before?.min, run.tasks_before?.max, run.tasks_after?.min, run.tasks_after?.max]);
       results[name] = { ...cell, valid: runs.every(run => run.valid), memory_valid: runs.every(run => run.memory_valid),
+        predicted_tasks: predicted, as_predicted: counts.every((count, index) => count === (index % 4 < 2 ? 1 : predicted)),
         tasks_before: range(all('tasks_before')), tasks_after: range(all('tasks_after')),
         rss_anon_change_kib_median: median(runs.map(run => run.rss_anon_change_kib?.median).filter(Number.isFinite)),
         pss_anon_change_kib_median: median(runs.map(run => run.pss_anon_change_kib?.median).filter(Number.isFinite)),
