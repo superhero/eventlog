@@ -87,6 +87,9 @@ class TargetsWorld extends QuickPickleWorld
   portal?: ChildProcess;
   portalPort = 0;
   report?: string;
+  // The volumes of the test whose names do not start with the project, for the After hook.
+  readonly otherVolumes: string[] = [];
+  keptVolume = '';
 
   readonly setupPassword = randomBytes(24).toString('hex');
 
@@ -205,6 +208,8 @@ After(async (world: TargetsWorld) =>
     const down = spawnSync('docker', ['compose', 'down', '--volumes', '--remove-orphans'], { cwd: root, env: composeEnvironment(world.project), encoding: 'utf8', timeout: 300_000 });
     const volumes = (spawnSync('docker', ['volume', 'ls', '-q', '--filter', `name=${world.project}-`], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(name => name.startsWith(`${world.project}-`));
     if (volumes.length) spawnSync('docker', ['volume', 'rm', ...volumes], { encoding: 'utf8' });
+    // Only the exact names that the scenario made.
+    if (world.otherVolumes.length) spawnSync('docker', ['volume', 'rm', ...world.otherVolumes], { encoding: 'utf8' });
     rmSync(world.folder, { recursive: true, force: true });
     // A down that failed or that a signal stopped leaves the project in the set, so the handler
     // of a signal tries again.
@@ -341,6 +346,59 @@ Then('the volumes {string} and {string} of the test are deleted, and the volume 
   const volumes = world.docker(['volume', 'ls', '-q', '--filter', `name=${world.project}-`]).split('\n').filter(Boolean);
   for (const name of [first, second]) assert.ok(!volumes.includes(world.volume(name)), `${world.volume(name)} must be deleted`);
   assert.ok(volumes.includes(world.volume(other)), `${world.volume(other)} must stay`);
+});
+
+// EXACT=1 (RFC 0065): the name is also the prefix of the volume with a BENCH_CACHE suffix, so
+// only EXACT=1 keeps that volume. The repair message of an incomplete cache uses this form.
+When('make bench-clean runs with EXACT=1 and the name {string} of the test', async (world: TargetsWorld, name: string) =>
+{
+  await world.make('bench-clean', ['EXACT=1', `BENCH_VOLUMES=${world.volume(name)}`]);
+});
+
+Then('the volume {string} of the test is deleted, and the volumes {string} and {string} stay', (world: TargetsWorld, deleted: string, first: string, second: string) =>
+{
+  const volumes = world.docker(['volume', 'ls', '-q', '--filter', `name=${world.project}-`]).split('\n').filter(Boolean);
+  assert.ok(!volumes.includes(world.volume(deleted)), `${world.volume(deleted)} must be deleted: ${volumes.join(', ')}`);
+  for (const name of [first, second]) assert.ok(volumes.includes(world.volume(name)), `${world.volume(name)} must stay: ${volumes.join(', ')}`);
+});
+
+// The rule of the current structure (RFC 0065): make bench-clean keeps the volume of the current
+// structure and each of its BENCH_CACHE volumes, <current>-<cache>, unless ALL=1. The volume of the
+// test has the name of the current volume and a suffix with the project of the test, so the
+// prefix of bench-clean matches it alone.
+Given('a volume of the test with the name of the current bench volume and a suffix', async (world: TargetsWorld) =>
+{
+  // The name of the current volume needs the build of QA, as make bench-clean has it.
+  await world.make('qa-build');
+  const current = spawnSync('npm', ['run', '--silent', 'qa:capacity', '--', '--print-volume'], { cwd: root, env: world.environment(), encoding: 'utf8', timeout: 120_000 });
+  assert.equal(current.status, 0, `--print-volume failed:\n${current.stdout}${current.stderr}`);
+  const name = current.stdout.trim();
+  assert.match(name, /^eventlog-bench-[0-9a-f]{12}$/u, `the current volume: ${name}`);
+  world.keptVolume = `${name}-${world.project}-cache`;
+  world.otherVolumes.push(world.keptVolume);
+  world.docker(['volume', 'create', world.keptVolume]);
+});
+
+When('make bench-clean runs with the prefix of that volume', async (world: TargetsWorld) =>
+{
+  await world.make('bench-clean', [`BENCH_VOLUMES=${world.keptVolume.slice(0, -'cache'.length)}`]);
+});
+
+When('make bench-clean runs with the prefix of that volume and ALL=1', async (world: TargetsWorld) =>
+{
+  await world.make('bench-clean', ['ALL=1', `BENCH_VOLUMES=${world.keptVolume.slice(0, -'cache'.length)}`]);
+});
+
+Then('that volume stays', (world: TargetsWorld) =>
+{
+  const volumes = world.docker(['volume', 'ls', '-q', '--filter', `name=${world.keptVolume}`]).split('\n').filter(Boolean);
+  assert.ok(volumes.includes(world.keptVolume), `${world.keptVolume} must stay: ${volumes.join(', ')}`);
+});
+
+Then('that volume is deleted', (world: TargetsWorld) =>
+{
+  const volumes = world.docker(['volume', 'ls', '-q', '--filter', `name=${world.keptVolume}`]).split('\n').filter(Boolean);
+  assert.ok(!volumes.includes(world.keptVolume), `${world.keptVolume} must be deleted: ${volumes.join(', ')}`);
 });
 
 Then('the volume that only contains the prefix stays', (world: TargetsWorld) =>
