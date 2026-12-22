@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GenericContainer, getContainerRuntimeClient } from 'testcontainers';
+import { postgresImage } from './environment.js';
 
 // A client on a failed host sends no close (RFC 0028). The consumer runs in its own container,
 // and leaves the network without a close. The server must end its process through keepalives,
@@ -29,7 +30,7 @@ export async function validateFailedHost(client, network, connectionUri)
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-failed-host\",\"event\":\"created\",\"schema\":{}}'::JSONB);");
     await client.query("CALL log_insert ('system consumer coordination', 'qa-failed-host', 'consumer group subscription registered', '1.0', '{\"consumer_group_name\":\"qa-failed-host\",\"aggregate\":\"qa-failed-host\",\"event\":\"created\",\"version\":\"1.0\"}'::JSONB);");
 
-    consumer = await new GenericContainer('eventlog-qa-postgres:local')
+    consumer = await new GenericContainer(postgresImage())
       .withNetwork(network).withEntrypoint(['sleep']).withCommand(['infinity'])
       .withCopyContentToContainer([{ content: script, target: '/qa/consumer.sh' }])
       .start();

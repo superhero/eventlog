@@ -150,14 +150,17 @@ sql js md:
 
 # The application image takes the settings of ENV. The QA image takes the defaults only, so the
 # recipe builds build/ again for it.
+# The tag of the QA database image. The adapter can give each clone its own tag (RFC 0072).
+QA_POSTGRES_IMAGE ?= eventlog-qa-postgres:local
+
 images: all
 	$(SETTINGS) docker compose build
 	docker build -f qa/Dockerfile.tools -t eventlog-qa-tools:local .
 	EVENTLOG_ENV=defaults npm run build
-	docker build --target qa -t eventlog-qa-postgres:local .
+	docker build --target qa -t $(QA_POSTGRES_IMAGE) .
 
 images-qa: qa-build
-	docker build --target qa -t eventlog-qa-postgres:local .
+	docker build --target qa -t $(QA_POSTGRES_IMAGE) .
 
 bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
@@ -255,7 +258,9 @@ SETUP
 
   make images-qa
       Builds only the QA PostgreSQL image, so the application image that make up
-      uses does not change. Use it in a worktree.
+      uses does not change. Use it in a worktree. QA_POSTGRES_IMAGE gives
+      the tag of the QA PostgreSQL image (default eventlog-qa-postgres:local);
+      each QA target reads the same variable (RFC 0072).
       When: once per machine, and after changing Dockerfile or qa/Dockerfile.tools.
       Why: check, bench and up need them. The first build compiles plv8 with
       half the CPUs and can take an hour; later builds reuse that layer.

@@ -109,6 +109,11 @@ const list = path =>
     return [];
   }
 };
+// The image of the test database (RFC 0072). The adapter can give each clone its own image tag
+// in QA_POSTGRES_IMAGE, so runs at different commits do not share one tag. Without it, the image
+// of make images.
+export const postgresImage = (standard = 'eventlog-qa-postgres:local') => process.env.QA_POSTGRES_IMAGE || standard;
+
 const cpuDirectories = () => list('/sys/devices/system/cpu').filter(name => /^cpu\d+$/u.test(name)).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
 // The total of one line of a pressure file, in microseconds, or null.
 const pressureTotal = (text, kind = 'some') =>

@@ -5,6 +5,7 @@ import pg from 'pg';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sqlFiles } from './format.js';
+import { postgresImage } from './environment.js';
 import { serverLog } from './server-log.js';
 import { validateWriteApi } from './write-api.js';
 import { validateQueueAssignment } from './queue-assignment.js';
@@ -75,7 +76,7 @@ export async function integration(only = [])
   {
     // The failed-host probe removes a client container from this network (RFC 0028).
     network = await new Network().start();
-    container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
+    container = await new PostgreSqlContainer(postgresImage())
       .withResourcesQuota({ memory: 1, cpu: 0.5 })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID || 'ci' })
       .withNetwork(network).withNetworkAliases('postgres')
