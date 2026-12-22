@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, lifeSegments, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, lifeSegments, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -335,4 +335,25 @@ test('a new memory limit event marks the run', () =>
   assert.equal(atMemoryLimit(record(quotaFiles), record(more)), true);
   assert.equal(atMemoryLimit(record(quotaFiles), record(quotaFiles)), false);
   assert.equal(atMemoryLimit(record({}), record(quotaFiles)), null);
+});
+
+test('QA_POSTGRES_IMAGE replaces the image of the test database', () =>
+{
+  const saved = process.env.QA_POSTGRES_IMAGE;
+  try
+  {
+    delete process.env.QA_POSTGRES_IMAGE;
+    assert.equal(postgresImage(), 'eventlog-qa-postgres:local');
+    assert.equal(postgresImage('other:local'), 'other:local');
+    process.env.QA_POSTGRES_IMAGE = '';
+    assert.equal(postgresImage(), 'eventlog-qa-postgres:local');
+    process.env.QA_POSTGRES_IMAGE = 'eventlog-qa-postgres:abc123';
+    assert.equal(postgresImage(), 'eventlog-qa-postgres:abc123');
+    assert.equal(postgresImage('eventlog-qa-postgres:local'), 'eventlog-qa-postgres:abc123');
+  }
+  finally
+  {
+    if (saved === undefined) delete process.env.QA_POSTGRES_IMAGE;
+    else process.env.QA_POSTGRES_IMAGE = saved;
+  }
 });

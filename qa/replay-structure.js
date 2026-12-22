@@ -3,6 +3,7 @@ import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import pg from 'pg';
 import { resolve } from 'node:path';
 import { sqlFiles } from './format.js';
+import { postgresImage } from './environment.js';
 
 // The structure and the contracts are projected from events (ADR B04). A second database
 // gets only the kernel, then the stored structure and contract events in event_id order
@@ -135,7 +136,7 @@ WHERE
   aggregate = ANY ($1)
 ORDER BY
   event_id;`, [replayed])).rows;
-  const container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
+  const container = await new PostgreSqlContainer(postgresImage())
     .withResourcesQuota({ memory: 1, cpu: 0.5 })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID || 'ci' })
     .withDatabase('eventlog').withUsername('eventlog_admin').withPassword('qa-only')
