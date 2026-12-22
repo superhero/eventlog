@@ -165,7 +165,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      gives the spread of three repetitions. Read it as the other runs in this step. Never
      raise the margin to pass a run.
    - Keep each full run of main as `.agents/benchmarks/capacity/main-<date>.json`; the
-     newest is the reference until the next full run.
+     newest is the reference until the next full run. The RFC of a full run gives its class
+     (RFC 0061, R5): class A, alone, or class B, with neighbors. `make bench-compare` cannot
+     read the class. Against class B, the rate is a lower bound, the CPU for each event, the
+     p95 and the p99 are upper bounds, and a clean comparison is no proof.
 
    - `make bench-micro` runs the designs in one session, alternating in short rounds after
      warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in

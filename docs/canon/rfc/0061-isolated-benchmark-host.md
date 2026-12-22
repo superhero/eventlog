@@ -520,6 +520,108 @@ after the end of the call before it.
 4. **The start gate** (issue #18, `375ed2b`). A run on a CPU list fails after three tries
    above 5 %.
 
+## Session of 2026-12-22: rules of item 17
+
+Item 17 (issue #27) needs a cause for the canceled write ("Timeline of the latency failure"),
+the generator on its own CPUs, and a capacity reference in report format 2. These rules are
+committed before the first run of the item. No rule or limit changes after a run.
+
+- **A run that is not a measurement.** At 21:36 an import of `qa/capacity.js` for a syntax
+  check ran the capacity smoke on the workstation, from the item-17 worktree, with a dirty
+  tree. Its report `capacity/2026-12-22T20-36-05.265Z.json` stays, with a note file beside it:
+  not a measurement, never a reference. A syntax check uses `node --check`.
+
+### Causes and their evidence
+
+| Cause                                                    | Evidence that shows it                                                                                   |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| H4: the lock order or the retry of the write path        | A passed call, its blocking backends, and the `CONTEXT` line of its cancel                               |
+| H1: the commit or a write waits for the disk             | Wait events of the type `IO` or `LWLock:WALWrite`, a change of `io.pressure`, a checkpoint in the window |
+| H2: reclaim at `memory.max` (1 GiB, 160 database copies) | No wait event, with a change of `memory.pressure`, `memory.events` and the reclaim                       |
+| H3: other work or a throttle on the database CPUs        | No wait event, with a change of `cpu.pressure` and the span facts (17 ms of throttle is not sufficient)  |
+| Excluded: the generator, the fixture                     | "Timeline of the latency failure"                                                                        |
+
+The records of each window come from `qa/latency.js` and the pure rules of
+`qa/latency-core.js` (`cause_search` of the report gives the limits):
+
+- **Calls.** Each measurement has `started_at`, and the writer, the submit time, the end time
+  and the SQLSTATE of each late or failed call (`late_calls`). A call is late when it is open
+  for more than 20 ms. A call that started before the release of the fixture lock is late
+  only when it is open 100 ms after the release: in the 41 other held windows of 2026-12-16,
+  the largest value was 52 ms.
+- **Samples.** While a call is late, the role `bench_sampler` (`pg_read_all_stats`) reads each
+  10 ms the state, the wait event, `pg_blocking_pids` and the locks (with `waitstart`) of each
+  backend of the database copy. At most 100 samples in a window. A window with no late call
+  gets only the timer. `sampler.samples` gives the count.
+- **Changes.** From before the window to after the drain: the database counters, the pressure
+  of the host (`hostCounters` with no span, RFC 0072), `pg_stat_checkpointer`, and the largest
+  event loop delay (`window_changes`).
+- **Server log.** The report has the cancel lines with their `CONTEXT` and `STATEMENT` lines,
+  and the last 200 checkpoint lines, also after a failure (`server_log`). A lock wait below
+  `deadlock_timeout` (1 s) writes no line.
+- **Class of a window** (`window_class`): `passed` when a late call of a shared aggregate was
+  passed, that is, a call of another writer started more than 1 ms later and ended first.
+  Otherwise the most frequent wait event of the root backends (the active writers that wait
+  for no lock), or `none`. The start barrier sends the first calls within microseconds, so
+  the margin of 1 ms keeps them out. Over the 162 measurements of 2026-12-16, with the canceled
+  call put back, the rule gives `passed` for measurement 162 only.
+  A local run of the harness on the workstation with 0.5 CPU (a check of the mechanics, not a
+  measurement) gave `passed` in 57 of 168 windows: with a quota, a call can wait for the CPU
+  before it reaches the lock. Thus the class alone is not a cause. R1 also needs a long event
+  and a blocker.
+
+### Rules
+
+- **R1, cause search.** A long event is a failed call, or a call open for more than 100 ms
+  (for a call that started before the release, 100 ms after the release). Judge each long
+  event alone (`long_events`). The cause is found in one of two cases:
+  - A probe (SOP 0021) gives the timeline of "Timeline of the latency failure".
+  - A long event has the class `passed` or the SQLSTATE 57014, and a sample in its open time
+    names the backend that blocks it, with the wait of that backend (`blocker`; no wait event
+    means that it ran on a CPU).
+
+  Otherwise the cause is not found. Then the windows with the class `none` and their pressure
+  changes are recorded as the evidence for or against H2 and H3. The windows with calls of
+  20 to 100 ms get a class as a second record. They do not decide the cause. At most 2 search
+  runs: L1, then L2 only when R1 finds no cause in L1.
+
+  | Result                                       | Action                                                                                            |
+  | -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+  | The write path (H4)                          | No harness change. Record the evidence. A backlog item (SOP 0005, "Defects", 3).                  |
+  | The harness, for example a drop still writes | A fix of `qa/latency.js` (SOP 0005), in one commit, with a test.                                  |
+  | The host (H1 to H3) or a neighbor            | No change. The records stay in the report. A cause at 1 GiB is a question for the developer.      |
+  | Not found after L2                           | Record each cause that the evidence excludes. The records stay. Continue, and tell the developer. |
+
+  In each case, the statement timeout of 1000 ms, the lock timeout and each validity limit
+  stay the same.
+- **R2, smoke.** A smoke passes when the run exits 0, `environment.problems` is empty, the
+  label is `reserved` at the start and the end, the CPU list in effect is the list asked, the
+  swap limit is 0, and the container record has no health check. At most 4 latency runs in
+  total for the item. If the latency smoke fails after them, the item is `Stopped`.
+- **R3, generator.** A `bench` or `latency` run gives its generator its own pair with
+  `--runner-cpuset` (SOP 0019, "Runs at the same time", rule 9). The run is valid for item 17
+  when `environment.generator` has the list asked, the label `reserved`, and no CPU of the
+  database. A search run before `--runner-cpuset` exists (item 21) is not a smoke.
+- **R4, reference.** The reference is valid when R2 and R3 are true, `format_version` is 2,
+  the status is `complete`, `cache.templates_built` is empty, the receipt has the commit and
+  the image inputs of the run, and each database container has `image.id`. List each flagged
+  cell: its metrics are not valid in the reference (SOP 0006, step 6). No rerun replaces a
+  cell.
+- **R5, neighbors and heat.** The record of the reference gives the label of the receipt, the
+  neighbor CPU share and the package throttle rate (`environment.neighbors`). The run is
+  `hot` above 5 package throttle events for each minute. Basis: 2 times the largest rate
+  alone (2 in 58 s). The smallest rate with neighbors was 12 (111 in 552 s, RFC 0071). The
+  limit is provisional.
+
+  | Class             | When                                                                               | What the reference can claim                                                                                                                                               |
+  | ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | A, alone          | Label `alone`, neighbor CPU share at most 5 % of one CPU (S4 of RFC 0065), not hot | Each valid metric. It is the `REFERENCE` of `make bench-compare`.                                                                                                          |
+  | B, with neighbors | Each other case, also a value that is not known                                    | Errors, plans, buffers and recoveries. The rate is a lower bound. The CPU for each event, the p95 and the p99 are upper bounds. A clean comparison against it is no proof. |
+
+- **R6, no wait.** A run does not wait for a host with no neighbor. If no two pairs are free,
+  the item is `Stopped` (SOP 0020). The item is done with class A or B. With class B, "What
+  stays open" gets "a class A reference", and the item `cpu-and-ram-profiles` gets a note.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
