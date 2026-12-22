@@ -57,6 +57,19 @@ and the other work on the run cores to the record (RFC 0061, "Not measured").
   sibling. The end checks fail the run when another labeled container, in the slice or not,
   can use a CPU of the run or a sibling at the end.
 
+### Revision of the pair (2026-12-22, before the first run)
+
+The coordinator of the session gave the pair on 2026-12-22: `7,15` is in use by item
+`memory-calibration`, and `4,12` is free after the full micro run (RFC 0070). So:
+
+- All runs of this item use `4,12` in place of `7,15`. Each `7,15` in this RFC, also in
+  "Commands" (`R` is `--cpuset 4,12 --cgroup-parent bench.slice --max-load 12`), now reads
+  `4,12`. The neighbor of the pilot and the other run of the two-run smoke stay on `6,14`.
+- **Gate samples:** the rule "Gate of the pair" asks for samples of a new pair. `GATE_LIMIT`
+  is from the samples of `cpu4` and `cpu12` with the reservation (RFC 0061, "Gate pilot"), so
+  `4,12` needs no new samples, and the limit stays 5 %.
+- The other rules do not change.
+
 ## What a neighbor can do to the paired difference
 
 A neighbor is another benchmark run on other CPUs of sds-01. The paired difference is a state
