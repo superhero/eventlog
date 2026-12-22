@@ -40,6 +40,18 @@ Feature: The make targets that start containers
     Then the volumes "bench-a" and "bench-b" of the test are deleted, and the volume "other" stays
     And the volume that only contains the prefix stays
 
+  Scenario: bench-clean with EXACT=1 deletes only the volume with the name of the prefix
+    Given the volumes "bench-d" and "bench-d-cpu-4_12" of the test exist, and the volume "other" of the test
+    When make bench-clean runs with EXACT=1 and the name "bench-d" of the test
+    Then the volume "bench-d" of the test is deleted, and the volumes "bench-d-cpu-4_12" and "other" stay
+
+  Scenario: bench-clean keeps the volumes of the current structure, unless ALL=1
+    Given a volume of the test with the name of the current bench volume and a suffix
+    When make bench-clean runs with the prefix of that volume
+    Then that volume stays
+    When make bench-clean runs with the prefix of that volume and ALL=1
+    Then that volume is deleted
+
   Scenario: Short benchmark runs write their reports
     When make bench-micro runs the step "validation" into a report of the test
     Then the report of bench-micro has the step "validation"
