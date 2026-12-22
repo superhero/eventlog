@@ -35,9 +35,12 @@ at the end of `log_pkey`.
   probe"). A run on the workstation showed no step in 40 rounds, with a control that is not
   valid.
 - With the default `plan_cache_mode` and a root of 60,000 events in another aggregate, the new
-  probe kept custom plans (a generic cost of 1,663, against 108 for the custom plan). Thus it
-  is planned again in each call. With no large root, it changed to generic plans after 5
-  calls. The result is correct and the execution is fast.
+  probe kept custom plans (a generic cost of 1,663, against 108 for the custom plan). Thus the
+  function can be planned again in each call. With no large root, it changed to generic plans
+  after 5 calls. The result is correct and the execution is fast. Source: the review of
+  ecae3c4, with prepared statements of the two bodies on the development database, 10 calls
+  each, and 2,000 roots of 10 events in the aggregate of the probe. Not measured through the
+  function, and no timing.
 - Decision point: accept a new plan in each call, or measure
   `SET plan_cache_mode = force_generic_plan` on the function with a large root in another
   aggregate.

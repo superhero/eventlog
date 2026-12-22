@@ -1000,10 +1000,11 @@ The cause is in main: the plan of `aggregate_root_event_id`.
   partitions. The micro steps `closed-check` and `live-waiting` publish each event on root
   `1`, so one root of an aggregate has many events. Then the estimate is large. With
   `LIMIT 1`, the planner selects a merge join that reads `log` in ID order from its start.
-- **Source of the times:** the reviewer of the NUMERIC build measured them on PostgreSQL 18.6,
-  with temporary tables and 60,000 events on one root. A call took 0.15 ms with the custom
-  plan and 45 ms with the generic plan. The record is in RFC 0056 on the branch
-  `rfc0056-numeric-key`, which is not on main.
+- **Source of the times:** the reviewer of the NUMERIC build measured them on PostgreSQL 18.6.
+  A call took 0.15 ms with the custom plan and 45 ms with the generic plan. The record is in
+  RFC 0056 on the branch `rfc0056-numeric-key`, which is not on main. The use of temporary
+  tables and the 60,000 events on one root come from the report of the reviewer. They have no
+  other record.
 - **Risk:** this plan is also a risk of production. Each session can get it after its fifth
   idempotent append.
 - **Decision (Claude Code, a defect fix by SOP 0005, "Defects"):** the probe reads the event
@@ -1015,8 +1016,11 @@ The cause is in main: the plan of `aggregate_root_event_id`.
   the join of before, the tests of the join and of the index condition failed.
 - **Observation:** with the default `plan_cache_mode` and a root of 60,000 events in another
   aggregate, the new body kept custom plans. The cost of the generic plan was 1,663, against
-  108 for the custom plan. Thus the probe is planned again in each call. With no large root,
-  it changed to generic plans after 5 calls. The result is correct and the execution is fast.
+  108 for the custom plan. Thus the function can be planned again in each call. With no large
+  root, it changed to generic plans after 5 calls. The result is correct and the execution is
+  fast. Source: the review of ecae3c4, with prepared statements of the two bodies on the
+  development database, 10 calls each, and 2,000 roots of 10 events in the aggregate of the
+  probe. Not measured through the function, and no timing.
 - **Run on the workstation** (`idempotent-probe-scalar-workstation-2026-12-22.json`, steps
   `idempotent` and `idempotent-lookup`, 0.5 CPU, label `shared`, a host load of 7 to 12, a tree
   with changes of other work, 76 minutes):
@@ -1030,7 +1034,7 @@ The cause is in main: the plan of `aggregate_root_event_id`.
     0.12 to 0.32 ms.
   - `idempotent-lookup`: 11 controls are 0.989 to 1.015. Two controls are not in the range
     0.98 to 1.02: the probe of a miss on a root of 15 events (0.976), and the probe of a hit on
-    a root of 100 events (1.020). These two comparisons are not valid.
+    a root of 100 events (1.0205). These two comparisons are not valid.
   - The probe alone takes 33 to 34 µs for a hit, and for a miss on a root of 1 event. A miss
     takes 81 µs on a root of 15 events and 358 µs on a root of 100 events, because it reads
     the name of each event of the root.
