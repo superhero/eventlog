@@ -15,7 +15,9 @@ or rejected.
   of 2026-12-12 and 2026-12-13. If the design changes, a subtask holds the build, and a part B
   drain of cell 10000x1 on reserved CPUs records the new rate. Issue #30 changed this field on
   2026-12-22.
-- **Estimate:** the sum of the subtasks.
+- **Estimate:**
+  - Process time: the subtasks.
+  - AI work: the subtasks.
 
 The item `remaining-settings` also lists the sleep of the pacer round. Decide the design
 first, so that a setting does not get a value that the design removes.

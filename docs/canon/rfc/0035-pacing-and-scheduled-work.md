@@ -977,7 +977,7 @@ D²/(2k).
 - Decide if the design must change. The findings for the product:
   - the plan of the batch read at 10,000 rows and more;
   - the second and third read of the batch at 100 and 200 consumers;
-  - the pacer round with few consumers;
+  - the pacer round with few consumers (see "Event-driven pacing (issue #30, 2026-12-22)");
   - the cost of a confirmation with the statistics of the small tables (smoke 3).
 - Method change 13: made. See "Method changes 4" and "Result of part A after change 13".
 - Not measured: the dead entries of the unconfirmed indexes in the reads of the product.
@@ -1424,17 +1424,17 @@ does not change the design.
 
 #### The callers of the assignment now
 
-| Caller                                                | File               | Clock |
-| ----------------------------------------------------- | ------------------ | ----- |
-| A publication                                         | `lineage/0035:30`  | no    |
-| A publication of the index builder                    | `lineage/0099:29`  | no    |
-| A registration                                        | `lineage/0058:12`  | no    |
-| A confirmation                                        | `lineage/0060:12`  | no    |
-| An unregistration                                     | `lineage/0047:65`  | no    |
-| A closure by the connection watcher                   | `lineage/0180:106` | no    |
-| A coordination event with a consumer group, by append | `lineage/0008:148` | no    |
-| The same, by the checked append                       | `lineage/0153:69`  | no    |
-| The step of the pacer                                 | `lineage/0118:42`  | yes   |
+| Caller                              | File                   | Clock |
+| ----------------------------------- | ---------------------- | ----- |
+| A publication                       | `lineage/0035:30`      | no    |
+| A publication of the index builder  | `lineage/0099:29`      | no    |
+| A registration                      | `lineage/0058:12`      | no    |
+| A confirmation                      | `lineage/0060:12`      | no    |
+| An unregistration                   | `lineage/0047:65`      | no    |
+| A closure by the connection watcher | `lineage/0180:106`     | no    |
+| An unpace, by the append            | `lineage/0008:146-148` | no    |
+| An unpace, by the checked append    | `lineage/0153:67-69`   | no    |
+| The step of the pacer               | `lineage/0118:42`      | yes   |
 
 - A finalization frees no capacity now (issue #25).
 - The window check is in the same routine, under the group lock, for each caller. A clock
@@ -1442,12 +1442,12 @@ does not change the design.
 
 #### The waiting conditions of the issue, and what handles each one now
 
-| Waiting condition                         | Next useful wake-up                                        | Now                                     |
-| ----------------------------------------- | ---------------------------------------------------------- | --------------------------------------- |
-| Future work, or a recurring schedule      | The earliest due time, or a change that moves it earlier   | The next pacer round                    |
-| A full rolling window                     | The first slot release, by the boundary rule of the window | The next pacer round                    |
-| No free consumer, or no backpressure slot | A change of the capacity, with the deadlines still active  | A transition with no clock: no due work |
-| An expiry or a failed operation           | The earliest deadline or retry time                        | The next pacer round, and the back-off  |
+| Waiting condition                         | Next useful wake-up                                        | Now                                                                                         |
+| ----------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Future work, or a recurring schedule      | The earliest due time, or a change that moves it earlier   | The next pacer round                                                                        |
+| A full rolling window                     | The first slot release, by the boundary rule of the window | The next pacer round                                                                        |
+| No free consumer, or no backpressure slot | A change of the capacity, with the deadlines still active  | The transition assigns only work with no due time. Due work waits for the next pacer round. |
+| An expiry or a failed operation           | The earliest deadline or retry time                        | The next pacer round, and the back-off                                                      |
 
 #### LISTEN and NOTIFY (PostgreSQL 18)
 
@@ -1457,9 +1457,12 @@ does not change the design.
 - NOTIFY: no delivery "until and unless the transaction is committed". A listener in a
   transaction gets it only "just after the transaction is completed". The same channel and
   payload in one transaction give one event, and "notifications from different transactions
-  will never get folded". A full queue (8 GB) makes "transactions calling NOTIFY ... fail at
+  will never get folded". With a full queue (8 GB), "transactions calling NOTIFY will fail at
   commit". A session that listens and stays in a transaction stops the cleanup of the queue.
 - libpq: "You can use select() to wait for data to arrive from the server".
+- Sources: <https://www.postgresql.org/docs/18/sql-listen.html>,
+  <https://www.postgresql.org/docs/18/sql-notify.html> and
+  <https://www.postgresql.org/docs/18/libpq-notify.html>.
 - The documentation gives no wait for a notification inside the server. Thus, in the
   database, time-only work is a poll or a computed sleep, and a wait on a signal needs a
   client process.
@@ -1467,8 +1470,9 @@ does not change the design.
 #### Known costs of a job each second
 
 - `job-interval` (RFC 0058, "Benchmark results"): a fixed job of 1 s costs 0.838 % of one core
-  (0.523 to 0.972 %), against the limit of 1 % of RFC 0057, run e. 2 of 8 windows were above
-  1 %. Each start of a pg_cron job costs about 8 ms of CPU.
+  (p25 to p75: 0.523 to 0.972 %), against the limit of 1 % of RFC 0057, run e. 2 of 8 windows
+  were above 1 %. The job skipped its runs, so the value is the cost of the starts only. Each
+  start of a pg_cron job costs about 8 ms of CPU.
 - PS8 of this RFC: each job run that appends adds one "connection registered" (ADR B05).
 - ADR E03: PostgreSQL serializes the commits of all transactions that notify.
 - Not verified: the depth of the run queue of pg_cron (RFC 0058, "Job timing").
@@ -1500,7 +1504,9 @@ the worker count of SOP 0008.
 - **T2:** a pg_cron job with one pass, at an interval of seconds.
 - **L:** a client that is used only in QA, with LISTEN and a timeout from the database time.
 
-**Part 3, ownership:** one limited turn through a narrow routine, with no clock parameter and
+#### Part 3, ownership
+
+One limited turn through a narrow routine, with no clock parameter and
 no owner login. A pg_cron sweep covers a runner that stopped.
 
 **Recommendation (Claude Code), before the evidence: C1 with T1.** pg_cron stays the only
@@ -1530,6 +1536,10 @@ the feature file with the build of the design that the developer selects.
   fails. Use the window calculation of `qa/capacity-core.js`, which issues #24 and #26 name.
   Do not write a second one.
 - No row stays without an assignment, and no row gets two assignments for one attempt.
+
+The section gets the numbers of the new cells before the first smoke of the comparison: the
+pace of the paced cell, the count and the due offsets of the time-only events, the repeats,
+and the order of the designs.
 
 **Drain cells** (`due-drain-pacer`, with designs): 10000x1, 10000x10, 10000x100, and one
 paced cell, because "Not measured" lists a paced group. Each row of the seed is due at the
@@ -1592,8 +1602,12 @@ the reference of the prototypes.
   2. Run: `node .agents/qa/swarm.js micro due-drain-pacer due-drain-pacer-2026-12-22-b1
      --cells 1000x1,10000x10,10000x100,10000x1 --cpuset 4-6 --cgroup-parent bench.slice
      --max-load 8 --budget 50 --timeout 70 --deadline 80`.
-- The host sequence of RFC 0061 ("Host commands") and SOP 0019, steps 2 and 7: no container
-  with the label `eventlog.qa.run`, the reservation, the run, and the restore.
+- The host sequence of RFC 0061 ("Host commands") and SOP 0019, steps 2 and 7:
+  1. `node .agents/qa/swarm.js images`, then a wait until the load is below the gate.
+  2. No container with the label `eventlog.qa.run`.
+  3. The reservation. Read back `0-3,8-11`.
+  4. The smoke and the run.
+  5. The restore. Read back `0-15`.
 - The validity rows of part B stay as they are. 10000x1 has one repeat, so it has no spread.
 - **Prediction:** 10000x1 near 1200 s and 10000x10 near 130 s, because the round sets the
   time and RFC 0062 changed only the read. 10000x100 near 19 to 22 s.

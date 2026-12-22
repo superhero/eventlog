@@ -16,4 +16,15 @@ Now a confirmation assigns no due work, because it gives no clock (`lineage/0060
 - **Estimate:**
   - Process time: about 20 minutes.
     - `make check`: about 10 minutes (RFC 0064), 2 runs.
+    - Smoke: unknown, 1 run.
   - AI work: 300k to 600k tokens.
+
+| Resource | Configured limit              | Expected peak  | Observed use |
+| -------- | ----------------------------- | -------------- | ------------ |
+| CPU      | `4-6`, no quota               | 3 logical CPUs | unknown      |
+| RAM      | 1 GiB                         | 1 GiB          | unknown      |
+| Storage  | none                          | 1 GiB          | unknown      |
+| Time     | 125 minutes (adapter timeout) | unknown        | unknown      |
+| I/O      | none                          | unknown        | unknown      |
+
+- The runs use the CPU reservation of SOP 0019.

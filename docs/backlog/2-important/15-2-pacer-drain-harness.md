@@ -14,6 +14,7 @@ cell.
   `qa/due-drain.js`, with unit tests in `qa/due-drain.test.js`.
 - **Done when:** the harness has the design switch, the start signal, the three timings, the
   strict window self-check, the paced cell, the time-only cells and the new validity row,
+  with their numbers in RFC 0035 before the first smoke of the comparison,
   with unit tests. `make help` and SOP 0006 name them. `make check` passes, and a smoke of
   each new cell with the design `main` passes its gate.
 - **Estimate:**
@@ -21,10 +22,12 @@ cell.
     - `make check`: about 10 minutes (RFC 0064), 2 runs.
   - AI work: 200k to 400k tokens.
 
-| Resource | Configured limit             | Expected peak  | Observed use |
-| -------- | ---------------------------- | -------------- | ------------ |
-| CPU      | `4-6`, no quota              | 3 logical CPUs | unknown      |
-| RAM      | 1 GiB                        | 1 GiB          | unknown      |
-| Storage  | none                         | 1 GiB          | unknown      |
-| Time     | 70 minutes (adapter timeout) | unknown        | unknown      |
-| I/O      | none                         | unknown        | unknown      |
+| Resource | Configured limit              | Expected peak  | Observed use |
+| -------- | ----------------------------- | -------------- | ------------ |
+| CPU      | `4-6`, no quota               | 3 logical CPUs | unknown      |
+| RAM      | 1 GiB                         | 1 GiB          | unknown      |
+| Storage  | none                          | 1 GiB          | unknown      |
+| Time     | 125 minutes (adapter timeout) | unknown        | unknown      |
+| I/O      | none                          | unknown        | unknown      |
+
+- The runs use the CPU reservation of SOP 0019.

@@ -1,5 +1,5 @@
 As the developer of this project, I want a part B drain of main with the read of RFC 0062 on
-reserved CPUs, so that the prototypes of event-driven pacing have a current baseline.
+reserved CPUs, so that RFC 0035 has a part B result with the read of RFC 0062.
 
 Now the only part B result is from 2026-12-12 (commit `f33f31a`), before RFC 0062 changed the
 read. RFC 0062 measured only the isolated read.
@@ -11,7 +11,8 @@ read. RFC 0062 measured only the isolated read.
 - **Next step:** Run the smoke, then the run, of "Baseline of main" in RFC 0035.
 - **Done when:** RFC 0035 has the result of a valid run, or the reason that it is not valid.
 - **Estimate:**
-  - Process time: about 55 minutes.
+  - Process time: about 55 minutes, and one run that is unknown.
+    - `node .agents/qa/swarm.js images`: unknown, 1 run.
     - Smoke `micro due-drain-pacer --cells 1000x1`: about 10 minutes (estimate), 1 run.
     - Run of four cells: about 45 minutes (B1 of 2026-12-12 used a budget of 50 minutes), 1
       run.
