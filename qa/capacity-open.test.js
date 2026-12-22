@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, signalLimits, slope, summary, sweep, verdict, wholePercentUp } from './capacity-open.js';
+import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdReport, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, signalLimits, slope, summary, sweep, verdict, wholePercentUp } from './capacity-open.js';
 
 // The open-loop generator with a given clock (SOP 0021, step 2). The send function keeps each
 // operation; the test completes it. No timer runs.
@@ -378,4 +378,37 @@ test('a hold that cannot end before the deadline does not start, and the limit i
   assert.deepEqual(sweep([100, 200], [held(100)], { now: 6480001, deadline: 7200000, holdMs: 720000 }), { next: null, limit: 'time', lower_bound: null, lower_bound_reason: 'time' });
   assert.deepEqual(sweep([100, 200], [held(100)], { now: 6480000, deadline: 7200000, holdMs: 720000 }).next, { rate: 200, reason: 'sweep' });
   assert.deepEqual(sweep([100, 200], [held(100), notHeld(200)], { now: 7000000, deadline: 7200000, holdMs: 720000 }), { next: null, limit: 'database', lower_bound: null, lower_bound_reason: 'time' });
+});
+
+test('the report of a hold joins the counts, the measures, the verdict, the signals and the limit (RFC 0065)', () =>
+{
+  // 10 arrivals each second for 4 s, each committed 2 ms after its arrival. The lifecycle
+  // finalizes each event 10 ms later, so the open work stays flat.
+  const records = Array.from({ length: 40 }, (_, k) => ({ k, scheduled: k * 100, queued: false, sent: k * 100, done: k * 100 + 2, outcome: 'committed', finalized: k * 100 + 12 }));
+  const base = { records, from: 0, to: 4000, rate: 10, criteria: { duration_seconds: 4, backlog_growth: 0.01, commit_p99_ms: 5, finalization_p99_ms: 50, errors: 0 },
+    intervals: [calm], controls: [1], limits, generator: { cores: 0.1, quota: 1 }, database: { cores: 0.5, cpus: 2 }, lagLimit: 2 };
+  const held = holdReport({ ...base, lifecycle: true, applies: Object.keys(base.criteria) });
+  assert.equal(held.kind, 'open');
+  assert.equal(held.result, 'held');
+  assert.equal(held.limit, null);
+  assert.equal(held.measures.backlog_growth, 0);
+  assert.equal(held.measures.commit_p99_ms, 2);
+  assert.equal(held.measures.finalization_p99_ms, 12);
+  assert.deepEqual(held.flags, []);
+  // The append form has no finalization; its open work is the admissions less the commits.
+  const append = holdReport({ ...base, lifecycle: false, applies: ['duration_seconds', 'backlog_growth', 'commit_p99_ms', 'errors'] });
+  assert.equal(append.result, 'held');
+  assert.equal(append.measures.finalization_p99_ms, undefined);
+  // Commits of 10 ms: the commit criterion fails. With no disturbance, the hold is not held,
+  // and the database at 90 % of its CPUs is the limit.
+  const slow = records.map(record => ({ ...record, done: record.scheduled + 10, finalized: record.scheduled + 20 }));
+  const notHeld = holdReport({ ...base, records: slow, lifecycle: true, applies: Object.keys(base.criteria), database: { cores: 1.8, cpus: 2 } });
+  assert.deepEqual([notHeld.result, notHeld.limit, notHeld.verdict.failed], ['not held', 'database', ['commit_p99_ms']]);
+  // The same hold with a neighbor above S4 is not valid, with no limit.
+  const disturbed = holdReport({ ...base, records: slow, lifecycle: true, applies: Object.keys(base.criteria), intervals: [{ ...calm, s4: { other: 0.2 } }] });
+  assert.deepEqual([disturbed.result, disturbed.disturbed, disturbed.limit], ['not valid', true, null]);
+  // A lifecycle that never finalizes: the open work grows by the rate, so growth is 1.
+  const stuck = holdReport({ ...base, records: records.map(record => ({ ...record, finalized: undefined })), lifecycle: true, applies: Object.keys(base.criteria) });
+  assert.equal(stuck.measures.backlog_growth, 1);
+  assert.deepEqual(stuck.verdict.failed, ['backlog_growth', 'finalization_p99_ms']);
 });

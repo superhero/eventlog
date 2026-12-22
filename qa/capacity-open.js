@@ -409,3 +409,30 @@ export function sweep(rates, holds, { now, deadline, holdMs, pilot = false })
   if (lower === null && next === null && reason === null) reason = candidates.length ? 'not known' : 'no held rate';
   return { next, limit, lower_bound: lower, lower_bound_reason: lower === null ? reason : null };
 }
+
+// The report of one hold (RFC 0065), from its records and records of the host. records: the
+// records of openLoop, a lifecycle record with its finalized time. from and to: the held span in
+// ms. lifecycle: the workload finalizes each event, so the open work is the commits less the
+// finalizations; else the admissions less the commits. criteria and applies: the steady-state
+// criteria and the names that apply. intervals and controls: the input of disturbance, with
+// limits. generator: { cores, quota }, database: { cores, cpus }, and lagLimit for the flags.
+export function holdReport({ records, from, to, rate, lifecycle, criteria, applies, intervals = [], controls = [], limits, generator = {}, database = {}, lagLimit: lag = null })
+{
+  const span = records.filter(({ scheduled }) => scheduled >= from && scheduled < to);
+  const counts = holdCounts(records, from, to);
+  const latency = holdLatency(records, from, to);
+  const committed = span.filter(({ outcome }) => outcome === 'committed');
+  const [starts, ends] = lifecycle
+    ? [committed.map(({ done }) => done), committed.filter(({ finalized }) => Number.isFinite(finalized)).map(({ finalized }) => finalized)]
+    : [span.filter(({ outcome }) => outcome !== 'dropped').map(({ scheduled }) => scheduled), committed.map(({ done }) => done)];
+  const points = openWork(starts, ends, from, to);
+  const work = slope(points);
+  const growth = work === null ? null : work / rate;
+  const measures = holdMeasures({ counts, latency: lifecycle ? latency : { ...latency, to_finalization: undefined }, growth, heldSeconds: (to - from) / 1000 });
+  const judged = verdict(measures, criteria, applies);
+  const flags = generatorFlags({ generatorCores: generator.cores ?? null, quota: generator.quota ?? null, lagP99: latency.schedule_lag.p99_ms, lagLimit: lag });
+  const signals = disturbance(intervals, controls, limits);
+  const { result, disturbed } = holdResult({ passed: judged.passed, disturbed: signals.disturbed, unknown: signals.unknown });
+  const limit = result === 'not held' ? limitOf({ flags, databaseCores: database.cores ?? null, databaseCpus: database.cpus ?? null, failed: judged.failed, dropped: counts.dropped }) : null;
+  return { kind: 'open', rate, counts, latency, open_work: points, measures, verdict: judged, flags, disturbance: signals, result, disturbed, limit };
+}
