@@ -139,6 +139,37 @@ test('the largest number of assignments in any window, and the fraction of the p
   assert.equal(paceDelivery([100], [10, 1], 0, 2000).delivered_fraction, 0.05);
 });
 
+// Issue #26: one excess assignment in any window [t, t + 1 s) fails the pace, also across a
+// boundary of a fixed second.
+test('a pace of 100 in each second: 101 assignments within 999 ms are above the pace, and 1000 ms apart are not', () =>
+{
+  const hundred = Array.from({ length: 100 }, () => 0);
+  assert.deepEqual([paceDelivery([...hundred, 999], [100, 1], 0, 1000)].map(({ window_maximum, above_pace }) => [window_maximum, above_pace]), [[101, true]]);
+  assert.deepEqual([paceDelivery([...hundred, 1000], [100, 1], 0, 2000)].map(({ window_maximum, above_pace }) => [window_maximum, above_pace]), [[100, false]]);
+});
+
+// The temporal form of the same rule: in the order of the times, the assignment i + 100 comes at
+// least 1 s after the assignment i. It agrees with above_pace for each case.
+test('a pace of 100 in each second: each pair 100 positions apart in time order is at least 1 s apart', () =>
+{
+  const gapsHold = times =>
+  {
+    const sorted = [...times].sort((a, b) => a - b);
+    return sorted.every((time, index) => index < 100 || time - sorted[index - 100] >= 1000);
+  };
+  const cases = [
+    [...Array.from({ length: 100 }, () => 0), 999],
+    [...Array.from({ length: 100 }, () => 0), 1000],
+    Array.from({ length: 300 }, (_, index) => index * 10),
+    Array.from({ length: 300 }, (_, index) => index * 10 + (index % 100 === 0 ? 0 : 5)),
+    [...Array.from({ length: 60 }, () => 990), ...Array.from({ length: 41 }, () => 1010)],
+  ];
+  for (const times of cases) assert.equal(gapsHold(times), !paceDelivery(times, [100, 1], 0, 5000).above_pace, `the gaps and the window agree for ${times.length} times`);
+  assert.equal(gapsHold(cases[0]), false);
+  assert.equal(gapsHold(cases[1]), true);
+  assert.equal(gapsHold(cases[4]), false);
+});
+
 test('separate in-window commits from drained responses and label sparse percentiles', () =>
 {
   const events = [{ started: 0, finished: 9 }, { started: 8, finished: 11 }, { started: 1, finished: 10 }];
