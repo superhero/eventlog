@@ -10,10 +10,10 @@ million events.
   #28)" and "Decision"
 - **Blocks:**
   - `event-correction`
-- **Approval:** needed for the build, because it changes each table key and about 90 lineage
-  files. Issue #28 names the choice of the key, not the build.
-- **Next step:** The developer decides questions 0 to 6 of "Corrections (issue #28)" in RFC
-  0056, and approves the build.
+- **Approval:** the build, by the developer in the session of 2026-12-22: "yes ofc you have
+  my confirmation". The developer gave no answer to questions 1 to 6, so the build uses
+  integers only (question 0, option b). Corrections stay in `event-correction`.
+- **Next step:** Build the `NUMERIC` key on a build branch, with integers only.
 - **Done when:**
   - `make check` passes with the `NUMERIC` key: integers from a sequence with a cache of 1,
     made after the lock, and `recorded_at`.
