@@ -2,7 +2,7 @@ import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { Wait } from 'testcontainers';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cleanupProblems, containerProblems, hostLimits, isolation, postgresImage, startGate, withSiblings } from './environment.js';
+import { cleanupProblems, containerProblems, hostLimits, isolation, neighborProblems, postgresImage, startGate, withSiblings } from './environment.js';
 
 const execute = promisify(execFile);
 
@@ -33,15 +33,29 @@ export async function preflight(limits)
 {
   if (!limits.cpuset) return { isolation: isolation(null, []), gate: null, problems: [] };
   const cpus = withSiblings(limits.cpuset);
-  const ids = (await execute('docker', ['ps', '--quiet', '--filter', 'label=eventlog.qa.run'], { timeout: 10000 })).stdout.split('\n').filter(Boolean);
-  const inspects = ids.length ? JSON.parse((await execute('docker', ['inspect', ...ids], { timeout: 10000 })).stdout) : [];
-  const problems = cleanupProblems(inspects, cpus, limits.cgroupParent);
+  const problems = cleanupProblems(await labeledContainers(), cpus, limits.cgroupParent);
   const gate = await startGate({ cpus });
   if (!gate.passed) problems.push(gate.reason);
   return { isolation: isolation(limits.cpuset, cpus), gate, problems };
 }
 
-// Reads the container with docker inspect, and throws when it differs from the limits.
+// The docker inspect records of the running containers with the label eventlog.qa.run.
+async function labeledContainers()
+{
+  const ids = (await execute('docker', ['ps', '--quiet', '--filter', 'label=eventlog.qa.run'], { timeout: 10000 })).stdout.split('\n').filter(Boolean);
+  return ids.length ? JSON.parse((await execute('docker', ['inspect', ...ids], { timeout: 10000 })).stdout) : [];
+}
+
+// The end check of the other containers (RFC 0072): a labeled container that is not one of the
+// run, and that can use a CPU of the run or a sibling, is a problem. Without a CPU list, no
+// check.
+export async function otherContainers(limits, ownIds = [])
+{
+  return limits.cpuset ? neighborProblems(await labeledContainers(), withSiblings(limits.cpuset), limits.cgroupParent, ownIds) : [];
+}
+
+// Reads the container with docker inspect, and throws when it differs from the limits. The
+// record names the image and its ID (RFC 0072).
 
 export async function verifyDatabaseContainer(id, limits)
 {
@@ -49,5 +63,5 @@ export async function verifyDatabaseContainer(id, limits)
   const problems = containerProblems(inspect, limits);
   if (problems.length) throw new Error(`the database container differs from its limits: ${problems.join('; ')}`);
   return { memory_bytes: inspect.HostConfig.Memory, swap_bytes: 0, pids: inspect.HostConfig.PidsLimit, cpu: inspect.HostConfig.NanoCpus ? inspect.HostConfig.NanoCpus / 1e9 : null,
-    cpuset: inspect.HostConfig.CpusetCpus || null, cgroup_parent: inspect.HostConfig.CgroupParent || null, health_check: 'none' };
+    cpuset: inspect.HostConfig.CpusetCpus || null, cgroup_parent: inspect.HostConfig.CgroupParent || null, health_check: 'none', image: inspect.Config?.Image ?? null, image_id: inspect.Image ?? null };
 }

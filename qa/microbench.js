@@ -13,7 +13,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
-import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
+import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
@@ -3807,9 +3807,9 @@ try
   // stops before a step runs. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
   const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
-  environment = async () => ({ host: hostCounters(), database: await readCounters() });
+  environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
   const environmentStart = await environment();
-  environmentBlock = { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
+  environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Design a of the closed-connection check reads the activity directly, as the owner did before
@@ -5542,7 +5542,7 @@ WHERE
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, ...commit, steps: requested,
           host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart,
-          environment: { settings: hostSettings(), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
+          environment: { settings: hostSettings(limits), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
       } }) : {};
   // The sequential event ID (RFC 0056), step 1: the ID alone in 1 and 8 sessions, then the
   // append into the copies, alone and in a batch.
@@ -5694,7 +5694,7 @@ FROM
     rounds.registration_subscription = measured.rounds.subscription;
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
-  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment });
+  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), ...commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
     database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
@@ -5728,7 +5728,7 @@ catch (error)
   if (!written)
   {
     const block = environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label };
-    if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error });
+    if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
     mkdirSync(dirname(output), { recursive: true });
     // The data of the last checkpoint stays in the report.
     writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: runStarted, ...commit, steps: requested, database_limits: limits, error: error.message, ...checkpointed, environment: block }, null, 2) + '\n');

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
-import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
+import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
@@ -497,9 +497,9 @@ try
   // stops before a measurement. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
   const readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
-  environment = async () => ({ host: hostCounters(), database: await readCounters() });
+  environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
   const environmentStart = await environment();
-  environmentBlock = { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
+  environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   report = {
@@ -524,7 +524,7 @@ try
   if (baseline && hash(baseline.file) !== baseline.sha256) throw new Error('the baseline file changed during the run');
   report.machine.load_end = loadavg();
   report.duration_s = (performance.now() - startedAt) / 1000;
-  await finishEnvironment(limits, report.environment, { read: environment });
+  await finishEnvironment(limits, report.environment, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
@@ -543,7 +543,7 @@ catch (error)
   if (!baselineFile || resolve(baselineFile) !== resolve(output))
   {
     report ??= { database_limits: limits, environment: environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label } };
-    if (!report.environment.problems) await finishEnvironment(limits, report.environment, { read: container ? environment : null, error });
+    if (!report.environment.problems) await finishEnvironment(limits, report.environment, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
     Object.assign(report, { error: error.message, completed_measurements: completed, duration_s: (performance.now() - startedAt) / 1000 });
     save();
     console.error(`Partial report: ${output}`);

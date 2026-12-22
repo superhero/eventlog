@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, lifeSegments, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, startGate } from './environment.js';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -356,4 +356,143 @@ test('QA_POSTGRES_IMAGE replaces the image of the test database', () =>
     if (saved === undefined) delete process.env.QA_POSTGRES_IMAGE;
     else process.env.QA_POSTGRES_IMAGE = saved;
   }
+});
+
+test('a forced collector reads only with its own means, or throws', async () =>
+{
+  const root = cgroupTree({ 'bench.slice/docker-abc.scope': { 'cgroup.procs': '', ...containerFiles } });
+  try
+  {
+    const client = { query: async () => ({ rows: [reservedFiles] }) };
+    const output = Object.entries(containerFiles).map(([file, text]) => `==> ${file}\n${text}`).join('');
+    const container = { exec: async () => ({ exitCode: 0, output }) };
+    const read = collector => counterReader({ id: 'abc', cgroupParent: 'bench.slice', client, container, root, collector })();
+    assert.equal((await read('host')).collector, 'host');
+    // The host files exist, but the forced collector does not use them.
+    assert.equal((await read('sql')).collector, 'sql');
+    assert.equal((await read('exec')).collector, 'exec');
+    assert.equal((await read(null)).collector, 'host');
+    assert.throws(() => counterReader({ id: 'xyz', cgroupParent: 'bench.slice', client, root, collector: 'host' }), /the host collector finds no cgroup directory of the container xyz/u);
+    assert.throws(() => counterReader({ id: 'abc', container, root, collector: 'sql' }), /the sql collector needs a client/u);
+    assert.throws(() => counterReader({ id: 'abc', client, root, collector: 'exec' }), /the exec collector needs a container/u);
+    assert.throws(() => counterReader({ id: 'abc', client, root, collector: 'perf' }), /the collector "perf" is not host, sql or exec/u);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The CPU files of a host in a temporary directory: the feedback counters, the base frequency,
+// the highest performance level and the thermal counts of each CPU, by number.
+const cpuTree = cpus => cgroupTree(Object.fromEntries(Object.keys(cpus).map(cpu => [`cpu${cpu}`, {}]).concat(Object.entries(cpus).flatMap(([cpu, values]) => [
+  [`cpu${cpu}/acpi_cppc`, values.ref === undefined ? {} : { feedback_ctrs: `ref:${values.ref} del:${values.del}\n`, highest_perf: '49\n' }],
+  [`cpu${cpu}/cpufreq`, { base_frequency: '3600000\n' }],
+  [`cpu${cpu}/topology`, { thread_siblings_list: `${values.siblings}\n` }],
+  [`cpu${cpu}/thermal_throttle`, { core_throttle_count: `${values.core}\n`, core_throttle_total_time_ms: `${values.core * 10}\n`, package_throttle_count: `${values.package}\n`, package_throttle_total_time_ms: '0\n' }],
+]))));
+// A /proc/stat text with the busy ticks of each CPU: user, nice, system, idle, iowait, irq,
+// softirq, steal.
+const procStat = busy => Object.entries(busy).map(([cpu, ticks]) => `cpu${cpu} ${ticks} 0 0 1000 0 0 0 0`).join('\n');
+
+test('the span counters give the mean frequency, the throttle counts, the other work and the neighbors', () =>
+{
+  // ref and del are above 2^53, so they must not lose digits.
+  const before = cpuTree({ 7: { ref: '9007199254740993', del: '9007199254740993', core: 1, package: 4, siblings: '7,15' }, 15: { ref: '1000', del: '1000', core: 0, package: 4, siblings: '7,15' } });
+  const after = cpuTree({ 7: { ref: '9007199254741993', del: '9007199254742293', core: 3, package: 5, siblings: '7,15' }, 15: { ref: '2000', del: '2500', core: 0, package: 5, siblings: '7,15' } });
+  const slices = [cgroupTree({ 'bench.slice': { 'cpu.stat': 'usage_usec 1000000\nuser_usec 1\n' } }), cgroupTree({ 'bench.slice': { 'cpu.stat': 'usage_usec 1900000\nuser_usec 1\n' } })];
+  try
+  {
+    const first = spanCounters([7, 15], { cgroupParent: 'bench.slice', root: slices[0], cpuFiles: before, stat: () => procStat({ 7: 100, 15: 50 }) });
+    const last = spanCounters([7, 15], { cgroupParent: 'bench.slice', root: slices[1], cpuFiles: after, stat: () => procStat({ 7: 130, 15: 70 }) });
+    assert.equal(first.cpus[7].ref, '9007199254740993');
+    assert.equal(first.slice_usage_usec, 1000000);
+    const changes = spanChanges(first, last);
+    assert.deepEqual([changes.cpus[7].ref, changes.cpus[7].del, changes.cpus[15].del], [1000, 1300, 1500]);
+    // The database used 300,000 µs: the run cores were busy 500,000 µs, and the slice used
+    // 900,000 µs.
+    const facts = spanDelta(first, last, 300000);
+    assert.equal(facts.cpus[7].mean_frequency_khz, 3600000 * 1.3);
+    assert.equal(facts.cpus[15].mean_frequency_khz, 3600000 * 1.5);
+    assert.equal(facts.mean_frequency_khz, 3600000 * 2800 / 2000);
+    assert.deepEqual([facts.core_throttle_count, facts.core_throttle_ms, facts.package_throttle_count], [2, 20, 1]);
+    assert.deepEqual([facts.busy_usec, facts.database_usec, facts.other_work_usec, facts.neighbor_usec], [500000, 300000, 200000, 600000]);
+    // Without the database time, the differences are not known.
+    assert.deepEqual([spanDelta(first, last).other_work_usec, spanDelta(first, last).neighbor_usec, spanDelta(first, last).busy_usec], [null, null, 500000]);
+    // Two parts, such as two lives of the container, add up.
+    const twice = spanFacts([changes, changes], 600000);
+    assert.deepEqual([twice.parts, twice.busy_usec, twice.other_work_usec, twice.mean_frequency_khz], [2, 1000000, 400000, 3600000 * 2800 / 2000]);
+    // A counter that went down, such as after a reboot, is not known.
+    assert.equal(spanDelta(last, first, 300000).mean_frequency_khz, null);
+    assert.equal(spanDelta(last, first, 300000).other_work_usec, null);
+    assert.equal(spanFacts([changes, null]), null);
+    assert.equal(spanDelta(null, last), null);
+  }
+  finally
+  {
+    for (const root of [before, after, ...slices]) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('without the CPU files or the slice, a span counter is null', () =>
+{
+  const empty = cgroupTree({});
+  try
+  {
+    const record = spanCounters([7], { cgroupParent: 'bench.slice', root: empty, cpuFiles: empty, stat: () => null });
+    assert.deepEqual(record.cpus[7], { ref: null, del: null, base_frequency_khz: null, core_throttle_count: null, core_throttle_ms: null, package_throttle_count: null, package_throttle_ms: null, busy_ticks: null });
+    assert.equal(record.slice_usage_usec, null);
+    const facts = spanDelta(record, record, 0);
+    assert.deepEqual([facts.mean_frequency_khz, facts.busy_usec, facts.other_work_usec, facts.neighbor_usec], [null, null, null, null]);
+  }
+  finally
+  {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test('the settings give the highest performance level and the base frequency of each run CPU and sibling', () =>
+{
+  const root = cpuTree({ 7: { ref: '1', del: '1', core: 0, package: 0, siblings: '7,15' }, 15: { ref: '1', del: '1', core: 0, package: 0, siblings: '7,15' } });
+  try
+  {
+    assert.deepEqual(hostSettings({ cpuset: '7' }, root).cpus, { 7: { highest_perf: 49, base_frequency_khz: 3600000 }, 15: { highest_perf: 49, base_frequency_khz: 3600000 } });
+    assert.equal(hostSettings(null, root).cpus, null);
+  }
+  finally
+  {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the end of a run gives the span facts over each life, and the other containers as problems', async () =>
+{
+  const span = (ref, del, busy, slice) => ({ at_ms: 0, cpus: { 7: { ref: String(ref), del: String(del), base_frequency_khz: 3600000, core_throttle_count: 0, core_throttle_ms: 0, package_throttle_count: 0, package_throttle_ms: 0, busy_ticks: busy } }, slice_usage_usec: slice });
+  const usage = (files, value) => ({ ...files, cpu_stat: files.cpu_stat.replace(/usage_usec \d+/u, `usage_usec ${value}`) });
+  const at = (value, host) => ({ host: { span: host }, database: parseDatabaseCounters(usage(quotaFiles, value)) });
+  const reserved = () => ({ label: 'reserved', reasons: [] });
+  // Two lives: the database used 100,000 µs in each one, and the core was busy 150,000 µs.
+  const block = { isolation: 'reserved', start: at(0, span(0, 0, 0, 0)), restarts: [{ before: at(100000, span(100, 120, 15, 400000)), after: at(0, span(200, 240, 20, 500000)) }] };
+  const done = await finishEnvironment(defaults, block, { read: async () => at(100000, span(300, 360, 35, 900000)), isolationEnd: reserved, neighbors: async () => [] });
+  assert.deepEqual(done.problems, []);
+  assert.deepEqual([done.span.parts, done.span.busy_usec, done.span.database_usec, done.span.other_work_usec, done.span.neighbor_usec, done.span.mean_frequency_khz], [2, 300000, 200000, 100000, 600000, 3600000 * 1.2]);
+  assert.deepEqual(done.neighbors_end, []);
+  // A run with no span counters has no span facts.
+  assert.equal((await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: async () => record(quotaFiles), isolationEnd: reserved })).span, null);
+  const neighbor = await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: async () => record(quotaFiles), isolationEnd: reserved, neighbors: async () => ['another container of the slice can use a CPU of the run: /other can use the CPUs 7'] });
+  assert.deepEqual(neighbor.problems, ['another container of the slice can use a CPU of the run: /other can use the CPUs 7']);
+  const failed = await finishEnvironment(defaults, { isolation: 'reserved', start: record(quotaFiles) }, { read: async () => record(quotaFiles), isolationEnd: reserved, neighbors: async () =>
+  {
+    throw new Error('docker is not available');
+  } });
+  assert.deepEqual(failed.problems, ['the check of the other containers at the end failed: docker is not available']);
+});
+
+test('at the end, another labeled container on a CPU of the run is a problem, but a container of the run is not', () =>
+{
+  const container = (id, name, cpuset, parent = '', labels = { 'eventlog.qa.run': 'micro' }) => ({ Id: id, Name: name, Config: { Labels: labels }, HostConfig: { CpusetCpus: cpuset, CgroupParent: parent } });
+  const inspects = [container('aaa111', '/own', '7,15', 'bench.slice'), container('bbb222', '/other', '15'), container('ccc333', '/pair', '6,14', 'bench.slice'), container('ddd444', '/slice', '', 'bench.slice'), container('eee555', '/service', '7', '', {})];
+  assert.deepEqual(neighborProblems(inspects, [7, 15], 'bench.slice', ['aaa111']), ['another container of the slice can use a CPU of the run: /other can use the CPUs 15', 'another container of the slice can use a CPU of the run: /slice can use the CPUs 7,15']);
+  assert.deepEqual(neighborProblems(inspects.slice(0, 1), [7, 15], 'bench.slice', ['aaa']), []);
+  assert.equal(neighborProblems(inspects.slice(0, 1), [7, 15], 'bench.slice', []).length, 1);
 });
