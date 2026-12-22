@@ -3,8 +3,8 @@ sequence, and the time in `recorded_at`, so that the event order does not depend
 clock, and a correction can later get an exact position.
 
 Now the event ID is a UUIDv7. The developer chose the `NUMERIC` key on 2026-12-21 (issue #28).
-Step 3 of RFC 0056 did not run. One read has no verdict: the statistics of assignment at 1
-million events.
+The build is on the branch `rfc0056-numeric-key`. Step 3 ran on 2026-12-22 (RFC 0056, "Results
+of step 3 (2026-12-22)").
 
 - **Source:** [RFC 0056](../../canon/rfc/0056-sequential-event-id.md), "Corrections (issue
   #28)" and "Decision"
@@ -14,8 +14,8 @@ million events.
   my confirmation". The developer gave no answer to questions 1 to 6, so the build uses
   integers only (question 0, option b). Corrections stay in `event-correction`.
 - **Started:** 2026-12-22
-- **Next step:** Run step 3 on sds-01 from the build branch `rfc0056-numeric-key` (RFC 0056,
-  "Build (2026-12-22)").
+- **Next step:** The developer reviews the results of step 3 and question 7 of RFC 0056, before
+  the merge.
 - **Done when:**
   - `make check` passes with the `NUMERIC` key: integers from a sequence with a cache of 1,
     made after the lock, and `recorded_at`.
@@ -35,16 +35,16 @@ million events.
   - AI work: 2M to 4M tokens. The build changes about 90 lineage files and about 80 other
     files. One feature used 760k tokens (RFC 0057).
 
-| Resource | Configured limit | Expected peak  | Observed use |
-| -------- | ---------------- | -------------- | ------------ |
-| CPU      | `4,12`, no quota | 2 logical CPUs | unknown      |
-| RAM      | 1 GiB            | 1 GiB          | unknown      |
-| Storage  | none             | unknown        | unknown      |
-| Time     | 7200 s each run  | unknown        | unknown      |
-| I/O      | none             | unknown        | unknown      |
+| Resource | Configured limit | Expected peak  | Observed use                                             |
+| -------- | ---------------- | -------------- | -------------------------------------------------------- |
+| CPU      | `5,13`, no quota | 2 logical CPUs | 2 logical CPUs                                           |
+| RAM      | 1 GiB            | 1 GiB          | 1 GiB, at the limit in each run                          |
+| Storage  | none             | unknown        | unknown                                                  |
+| Time     | 7200 s each run  | unknown        | 665 to 832 s for a pair run, 3700 s for the full profile |
+| I/O      | none             | unknown        | unknown                                                  |
 
-The CPU list `4-6` is from the NUMERIC runs of RFC 0056. The run of step 3 sets its values
-before its start (SOP 0006).
+Step 3 ran on the CPUs 5,13, beside runs of other items (RFC 0056, "Deviations from the
+method").
 
 The build is one change on a build branch, because `make check` passes only when all layers
 change. It is larger than one cycle of SOP 0020. The order: `sql/` and the lineage, pgTAP and
