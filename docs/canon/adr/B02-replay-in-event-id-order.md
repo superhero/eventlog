@@ -1,6 +1,7 @@
 # ADR B02: Events replay in event_id order
 
-Status: Accepted · 2026-11-10, revised 2026-11-12, consequences revised 2026-11-29
+Status: Accepted · 2026-11-10, revised 2026-11-12, consequences revised 2026-11-29 and
+2026-12-22 (the sequence of RFC 0056)
 
 ## Context
 

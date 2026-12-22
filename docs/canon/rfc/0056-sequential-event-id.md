@@ -1,8 +1,9 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21 · Developer
-and Claude Code · Outcome: the developer chose the NUMERIC key (issue #28), the build waits for
-its approval, and the correction design has open questions
+2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
+approved 2026-12-22 · Developer and Claude Code · Outcome: the developer chose the NUMERIC key
+(issue #28) and approved the build, which is on a branch before step 3; the correction design and
+the notification channel have open questions
 
 ## Proposal
 
@@ -856,6 +857,40 @@ single ordering scheme."
   `NUMERIC` key. The developer reviews the results before the merge.
 - The build needs an approval of the developer. Issue #28 names the choice of the key, not
   the build. Question 0 of "Questions about corrections" asks which comes first.
+
+### Build (2026-12-22)
+
+- **Approval.** The developer approved the build in the session of 2026-12-22: "yes ofc you
+  have my confirmation". The developer gave no answer to questions 1 to 6, so the build takes
+  option (b) of question 0: integers only. Corrections stay with their own item.
+- **Branch.** `rfc0056-numeric-key`. Commits: `bf65089` (the statistics read in the capacity
+  workloads), `ec53c37` and `4ce24bf` (the time in `recorded_at`), `0470560` and `2cfd046` (the
+  `NUMERIC` key from the sequence `log_event_id`, cache 1), `c07872b` (the benchmarks),
+  `db51da2` (the documents), and the fixes of the review after them.
+- **Deviations from the plan of the build:**
+  - `log_insert` sets no time. The default of `recorded_at` is evaluated at the insert, after
+    the lock, which is the same.
+  - `event_id_lower_bound` is a search on the integer IDs. With a fractional ID it can return
+    no ID; the item of the corrections notes it.
+  - The stand-in IDs of the tests are integers above the event IDs: 10^12 + n in pgTAP,
+    10^13 + n in the capacity harness.
+  - The microbenchmark steps `event-id` and `event-id-reads` are retired. This RFC keeps their
+    results.
+- **Timeout of `schedule-skip` (2026-12-22).** In `make bench-micro` with the steps
+  `validation`, `closed-check`, `live-waiting` and `schedule-skip`, one call of
+  `qa_micro_schedule_run` passed the statement timeout of 600 s. The same sequence fails the
+  same way at `main` (`e673b75`, the UUID key), in the idempotent lookup of
+  `log_insert_and_queue_due` (`aggregate_root_event_id`). Thus the fault is not of the build.
+  `schedule-skip` alone passed on the branch in 935 s, with calls of 2.2 to 3.9 s. The cause
+  is not proven: a step before it changes the state that the lookup reads. It belongs to the
+  item of the full microbenchmark run.
+- **Next step.** Step 3 on sds-01, then the review of the developer before the merge.
+
+### Questions for the developer (build, 2026-12-22)
+
+| #   | Question                 | Options                                                                                                                                                                                                                                                                                  | Recommendation (Claude Code)                                                                                                 |
+| --- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 7   | The notification channel | (a) Accept that each login can find a channel `consumer_` with a sequence value, and record it in ADR E03. (b) Put a random token in the body of `connection registered`, and take the channel from it; `connections_identify` returns the channel. (c) Send notifications with no body. | (b), as an item of its own. The developer decides at the review before the merge whether it comes before or after the merge. |
 
 ### Proposal (2026-12-12, not agreed)
 

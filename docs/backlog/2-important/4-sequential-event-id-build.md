@@ -14,8 +14,8 @@ million events.
   my confirmation". The developer gave no answer to questions 1 to 6, so the build uses
   integers only (question 0, option b). Corrections stay in `event-correction`.
 - **Started:** 2026-12-22
-- **Next step:** Find why one call of the `schedule-skip` microbenchmark passed 600 s on the
-  build branch `rfc0056-numeric-key`, then run step 3 on sds-01.
+- **Next step:** Run step 3 on sds-01 from the build branch `rfc0056-numeric-key` (RFC 0056,
+  "Build (2026-12-22)").
 - **Done when:**
   - `make check` passes with the `NUMERIC` key: integers from a sequence with a cache of 1,
     made after the lock, and `recorded_at`.
