@@ -461,6 +461,149 @@ change.
 - **Smoke name:** `ol3-smoke-offset-2`, because the adapter refuses a name that exists. The
   report `ol3-smoke-offset` stays.
 
+### OL3: result of the smoke and stages 1 to 3 (2026-12-22)
+
+All runs: sds-01, database on `6,14` in `bench.slice` with no quota and 1 GiB, run commit
+`86844aa`, a clean detached worktree with `.agents` linked, `--max-load 12`. The commands
+are the commands of the revision of 2026-12-22. The reports are in
+`.agents/benchmarks/capacity/`, with the names below. CPU values are the database CPU for
+each event at 1 writer, in µs.
+
+**Smoke.** `ol3-smoke-offset` at `635002e` failed one criterion (see "OL3: run commit").
+`ol3-smoke-offset-2` (receipt `5e10a7fb`, alone) passed: report `complete`, label `reserved`,
+`probe_analyze.offset_ms` 500 and `started_ms` 500.2 to 501.1 in each cell, `autoanalyze_count`
+of `consumer_queues` 0, and `reltuples` above 0 after the window in each cell with a queue.
+
+**Stage 1, reproduce (19:52 to 20:17 UTC).** 12 runs, `ol3-r-01` to `ol3-r-12`. Each run is
+valid by L1 (`complete`, no environment problem, `reserved` at the start and the end, CPU list
+`6,14`, 0 errors, no generator flag).
+
+| Run      | Receipt    | Label          | Neighbors seen    | Busy % of 5 / 13 | H (3 samples) | Rule D        |
+| -------- | ---------- | -------------- | ----------------- | ---------------- | ------------- | ------------- |
+| ol3-r-01 | `47aaf096` | alone          | none              | 0 / 0            | 273, 271, 270 | counts        |
+| ol3-r-02 | `c8422462` | alone          | none              | 0 / 0            | 273, 271, 271 | counts        |
+| ol3-r-03 | `5efcdff3` | with neighbors | `bench` on `5,13` | 10 / 8           | 273, 273, 271 | counts        |
+| ol3-r-04 | `faca0b10` | with neighbors | `bench` on `5,13` | 45 / 41          | 282, 290, 290 | counts        |
+| ol3-r-05 | `8e0ffca9` | with neighbors | `bench` on `5,13` | 31 / 23          | 292, 320, 363 | **disturbed** |
+| ol3-r-06 | `cb1f8ac2` | with neighbors | `bench` on `5,13` | 30 / 29          | 287, 288, 272 | counts        |
+| ol3-r-07 | `459a4604` | with neighbors | `bench` on `5,13` | 36 / 35          | 297, 383, 283 | counts        |
+| ol3-r-08 | `d6f95bb1` | with neighbors | `bench` on `5,13` | 28 / 28          | 282, 305, 420 | **disturbed** |
+| ol3-r-09 | `8819726f` | with neighbors | `bench` on `5,13` | 29 / 29          | 290, 277, 295 | counts        |
+| ol3-r-10 | `65b6b1aa` | with neighbors | `bench` on `5,13` | 25 / 26          | 290, 286, 276 | counts        |
+| ol3-r-11 | `efe140ae` | alone          | none              | 0 / 0            | 271, 271, 270 | counts        |
+| ol3-r-12 | `3063492f` | alone          | none              | 0 / 0            | 272, 272, 269 | counts        |
+
+- F_H = 270.9 (the first 10 valid runs), so the limit of rule D is 303.4. `ol3-r-05` and
+  `ol3-r-08` are disturbed. `ol3-r-11` and `ol3-r-12` replace them (2 replacements of 3).
+- The busy share of CPUs 4, 7, 12 and 15 was 0 % in each run. The I/O pressure (some,
+  avg60) was 1.1 to 17.5 %, highest with the neighbor. `generator_event_loop_p99_ms` was 10.6
+  to 11.3 in each sample.
+
+| Cell (30 samples that count) | F      | Fast | Slow | Between | Median | Min    | Max    |
+| ---------------------------- | ------ | ---- | ---- | ------- | ------ | ------ | ------ |
+| H `publish-no-subscriptions` | 270.5  | 29   | 1    | 0       | 273.1  | 269.3  | 383.0  |
+| `publish-single-group`       | 2431.4 | 27   | 3    | 0       | 2462.9 | 2425.4 | 4571.3 |
+| `publish-fanout`             | 9058.4 | 30   | 0    | 0       | 9133.2 | 6216.2 | 9675.5 |
+| `publish-patterns-10000`     | 2429.2 | 29   | 0    | 1       | 2444.6 | 2426.7 | 2822.6 |
+| P `publish-history-1000`     | 1963.5 | 28   | 0    | 2       | 1995.9 | 1962.8 | 2228.9 |
+
+- **L3: no decision.** P has 28 of 30 fast. No cell has 4 fast and 4 slow samples, and
+  `publish-single-group` has 3 slow samples, so it is also not "not reproduced".
+- The 3 slow samples of `publish-single-group` (3048 and 4571 in `ol3-r-07`, 3651 in
+  `ol3-r-09`) are in runs with the `bench` neighbor on `5,13`. In the same runs H and P are
+  also higher. The four runs alone have a spread below 1 % in each cell.
+- **The other mode.** On this host the frozen seed (`reltuples` 0 for `consumer_queues`) is
+  the usual mode, and the faster mode follows an analyze. Thus F, the third lowest sample, is
+  in the usual mode, and L2 counts a sample of the other mode as fast. One sample shows it:
+  `ol3-r-11`, `publish-fanout`, repetition 3, 6216 against 9106 and 9127 (ratio 1.46, the
+  ratio of the M5 modes of fanout, 5.7 / 3.9). In that window autovacuum analyzed
+  `consumer_queues` at 732 ms (`autoanalyzed_at_ms`) and `log` at 711 ms. `reltuples` of
+  `consumer_queues` went from 0 to 456. The commits in each second were 170, 204, 206, 205,
+  206, against 178, 148, 129, 114, 105 in repetition 1. The sequential scans of
+  `consumer_queues` were 4,637 against 26,656, and the consumer choice (`SELECT
+  registered.consumer_id ... MAX(queued.consumer_assigned_queued_event)`) took 0.043 ms a
+  call against 0.40 ms.
+- **Frequency.** An autoanalyze of `consumer_queues` occurred in 2 of 180 windows of stage 1:
+  the window above, and `ol3-r-05` (disturbed), `publish-single-group`, repetition 3, at
+  4383 ms. In the 30 queue windows of each cell that count: 1 of 90.
+- L4 does not apply: no cell has 4 slow samples. The record says "forced only".
+
+**Stage 2, plans with no probe.** `ol3-explain-1` (receipt `3b893047`) and `ol3-explain-2`
+(`1998f7c3`), both alone, with no autoanalyze in any window. Each queue cell has the same
+shapes in all its samples. In `publish-fanout` (`ol3-explain-2`, repetition 1):
+
+- the consumer choice: `Limit > Sort > Nested Loop Anti Join > Nested Loop > Nested Loop >
+  Seq Scan on consumers registered > Aggregate > Seq Scan on consumer_queues queued`;
+- the confirmation: `Update on consumer_queues q > Seq Scan on consumer_queues q`, and
+  `LockRows > Seq Scan on consumer_queues q`;
+- the closed-connection check: `Sort > Nested Loop > Seq Scan on consumer_queues queued >
+  Seq Scan on connections_closed recorded`.
+
+Each sequential scan reads all rows of the queue of the run, so the cost of each event grows
+while the queue grows in the window. This agrees with the commits in each second of the slow
+fanout samples.
+
+**Stage 3, the H1 pair.** Arm N: `ol3-probe-none-1` to `-4`. Arm A: `ol3-probe-analyze-1` to
+`-4`. Order N, A, A, N, N, A, A, N. All 8 runs alone, all valid by L1.
+
+| Cell                         | Median N | Median A | Ratio | On their side (N / A) | Arm N modes | L5          |
+| ---------------------------- | -------- | -------- | ----- | --------------------- | ----------- | ----------- |
+| H `publish-no-subscriptions` | 271.4    | 272.1    | 1.003 | 7 / 7                 | 12 fast     | No switch   |
+| `publish-single-group`       | 2443.0   | 2100.3   | 1.163 | 12 / 10               | 12 fast     | No decision |
+| `publish-fanout`             | 9116.0   | 6749.4   | 1.351 | 12 / 12               | 12 fast     | **Switch**  |
+| `publish-patterns-10000`     | 2441.0   | 2128.7   | 1.147 | 12 / 12               | 12 fast     | No decision |
+| P `publish-history-1000`     | 1975.3   | 1985.4   | 1.005 | 8 / 8                 | 12 fast     | No switch   |
+
+- Arm N has one mode in each cell. Thus H1 is not rejected.
+- In arm A, each sample of the three cells is below each sample of arm N. The ratio of
+  `publish-single-group` and `publish-patterns-10000` is below 1.25, so L5 gives "no
+  decision". The revision expects this: the pair finds a switch only when the modes differ by
+  1.28 or more, because the window before the analyze is in the usual mode.
+
+**Stage 2, plans of the arms, after the switch.** `ol3-explain-none-1` (arm N) and
+`ol3-explain-analyze-1` (arm A), both alone. In arm A, `probe_analyze.started_ms` was 500 to
+501. In each queue cell, the queue statements of arm A have plan shapes that do not occur in
+arm N, each with `first_ms` from 503 to 581, after the analyze:
+
+| Statement                                     | Arm N (all samples)                                                                     | Arm A, after the analyze                                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Consumer choice (`MAX(...)` of each consumer) | `... Seq Scan on consumers registered > Aggregate > Seq Scan on consumer_queues queued` | `... Seq Scan on consumers registered > Result > Limit > Index Only Scan Backward ...` (the MIN/MAX path) |
+| Confirmation (`UPDATE`, `LockRows`)           | `Seq Scan on consumer_queues q`                                                         | `Index Scan using consumer_queues_pkey on consumer_queues q` (fanout)                                     |
+| Held work of a closed connection              | `Seq Scan on consumer_queues ...`                                                       | `Index Scan using consumer_queues_last_confirmed` or `consumer_queues_unconfirmed ...`                    |
+| Closed-connection check                       | `Sort > Nested Loop > Seq Scan on consumer_queues queued > ...`                         | `Index Scan using consumer_queues_last_confirmed`, `_unconfirmed` or `_unconfirmed_aggregate`             |
+
+**L5, `publish-fanout`: cause confirmed.** A switch, and in the explain pass of arm A the
+consumer choice and the confirmation have plan shapes after the analyze that do not occur in
+arm N. L4 does not apply (fewer than 4 slow samples, "forced only"). The switch: the queue
+statements of the PL/pgSQL functions plan with the statistics of an empty `consumer_queues`
+(`reltuples` 0) and read the whole queue with sequential scans, so the cost of each event
+grows with the queue. An ANALYZE of `consumer_queues` in the window (autovacuum, or the
+probe) gives index plans, and the cost of each event falls by about 26 % (arm A against arm
+N, with 10 % of the window before the analyze) to 32 % (the sample of `ol3-r-11`).
+
+**Stage 3, the pair repeated.** For the two cells with "no decision": `ol3-probe-none-5` to
+`-8` and `ol3-probe-analyze-5` to `-8`, in the same order, all alone and valid. With 24
+samples for each arm:
+
+| Cell                         | Median N | Median A | Ratio | On their side (N / A) | L5, 24 samples                                 |
+| ---------------------------- | -------- | -------- | ----- | --------------------- | ---------------------------------------------- |
+| H `publish-no-subscriptions` | 271.3    | 271.4    | 1.000 | 13 / 12               | No switch                                      |
+| `publish-single-group`       | 2444.9   | 2102.8   | 1.163 | 24 / 23               | No decision again: no switch, "H1 not decided" |
+| `publish-fanout`             | 9120.9   | 6225.9   | 1.465 | 24 / 24               | Switch                                         |
+| `publish-patterns-10000`     | 2442.0   | 2129.7   | 1.147 | 24 / 24               | No decision again: no switch, "H1 not decided" |
+| P `publish-history-1000`     | 1975.4   | 1985.3   | 1.005 | 17 / 18               | No switch                                      |
+
+**Where the work continues.** L3 of stage 1 is "no decision", so stage 1 runs one more time
+(`ol3-r-13` and later, the same options). A second "no decision" continues as "not
+reproduced", and then the pair shows a switch in `publish-fanout`: the cause is real and
+rare, and the record gives the frequency of stage 1. Then commit 4 writes the options for the
+fix and one recommendation, with `Next step: The developer decides where the fix goes`.
+
+**Runtime and use.** The 33 runs of this record (with the smoke at `86844aa`) ran from 20:51
+to 21:58 local time, about 2 minutes each, serial, with no other run on `6,14`. The seeds
+of the volume `eventlog-bench-<hash>-cpu-6_14` were built in the first smoke run (about 80
+s). Observed use of CPU, RAM, storage and I/O: not recorded beyond the receipts.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses

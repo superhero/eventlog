@@ -6,9 +6,10 @@ or about 1.24 ms of database CPU for each event. Both quick runs flag them again
 full run.
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
-- **Started:** 2026-12-22
-- **Next step:** Run the smoke `ol3-smoke-offset-2` and stages 1 to 3 on the pair `6,14`
-  from a clean worktree at the run commit (RFC 0036, "OL3: run commit").
+- **Stopped:** 2026-12-22, the limit of the cycle (SOP 0020).
+- **Next step:** Run stage 1 one more time (`ol3-r-13` and later) on `6,14` at the run commit
+  `86844aa`, judge L3, and then write the options for the fix (RFC 0036, "OL3: result of the
+  smoke and stages 1 to 3"). The cause of the switch of `publish-fanout` is confirmed.
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
 - **Estimate:** 2 days.
