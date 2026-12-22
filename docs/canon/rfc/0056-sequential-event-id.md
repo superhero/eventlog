@@ -1036,6 +1036,25 @@ single ordering scheme."
     cell (10 million events at the 1 GiB limit, and a timeout of 1 s), which A can also have.
     The cause is not known. The second run gives the B profile, and the timeouts stay a
     finding.
+- **Test of the timeouts (2026-12-22).** `--only publish-history-1000,publish-history-10000000`
+  in the order A, B, B, A, with the settings of step 3 (5,13, `bench.slice`, no quota, 1 GiB).
+  Each receipt has the label "with neighbors"; the neighbor was a run on 6,14.
+
+| Run                   | Receipt    | Start (UTC) | Load at start | Load at end | Errors | p99 at 2 writers, 1,000 / 10 million |
+| --------------------- | ---------- | ----------- | ------------- | ----------- | ------ | ------------------------------------ |
+| A `rfc0056-step3-ta1` | `77703774` | 19:57       | 1.65          | 2.80        | 0      | 11.1 / 11.6 ms                       |
+| B `rfc0056-step3-tb1` | `495cc85b` | 20:04       | 2.33          | 2.12        | 0      | 11.5 / 11.6 ms                       |
+| B `rfc0056-step3-tb2` | `e7dc3b3e` | 20:07       | 2.54          | 7.72        | 0      | 11.2 / 10.8 ms                       |
+| A `rfc0056-step3-ta2` | `4e973af4` | 20:09       | 8.16          | 12.29       | 0      | 14.1 / 14.8 ms                       |
+
+- No run had a timeout. The p99 of `publish-history-10000000` at 2 writers was 10.8 to
+    14.8 ms on both sides, against 303 ms in the second full run of B.
+- Thus the key alone does not give the timeouts. The timeouts came with the conditions of
+    the full runs: the run before them in the same database container, and the neighbors on
+    the shared disk. The cause in the full run stays not known.
+- The CPU for each event of `publish-history-10000000` at 1 and 2 writers was 2,223 to 3,109
+    µs (B) against 1,982 to 2,947 µs (A), about 4 to 14 % more for B; at 4 writers the sides
+    overlap. This is one more sample of the cost of the key in a publication with history.
 - **Generic plan of the idempotent lookup.** The branch has the old body of
   `aggregate_root_event_id`. `main` fixed its generic plan (`ecae3c4`, `75593eb`). The cells
   of step 3 append events that are not idempotent, so the lookup does not run in them.
