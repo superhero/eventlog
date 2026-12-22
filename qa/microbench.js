@@ -648,10 +648,16 @@ function summaries(rounds)
 // blocks a copy, and the setting on the command line would win over ALTER SYSTEM. So, as in
 // qa/capacity.js, pg_cron is set to the base with ALTER SYSTEM while the base is built, and
 // then to the postgres database, where it has no jobs. Each move restarts the server.
-async function registrationStep()
+// The server has the checks of the other steps (SOP 0019, RFC 0072): the preflight and the
+// start gate before it starts, the label, the start record after the last restart, and the
+// end record, the OOM rule and the end checks before it stops. The step fills block, so a
+// failed step keeps its environment record. In a full run, the main server stops first.
+async function registrationStep(block)
 {
-  let server, admin;
+  let server, admin, readCounters = null;
   const clients = {};
+  const read = async () => ({ host: hostCounters(limits), database: await readCounters() });
+  const neighbors = () => otherContainers(limits, [server.getId()]);
   const uri = database =>
   {
     const address = new URL(server.getConnectionUri());
@@ -673,12 +679,16 @@ async function registrationStep()
   };
   try
   {
+    const checks = await preflight(limits);
+    Object.assign(block, { preflight: checks, isolation: checks.isolation.label });
+    if (checks.problems.length) throw new Error(`the checks before the start of the registration step failed: ${checks.problems.join('; ')}`);
     server = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'registration_base', username: 'micro_admin', password: 'qa-only' })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
       .withStartupTimeout(120000)
       .withCommand(['postgres', ...maxConnections ? ['-c', `max_connections=${maxConnections}`] : []])
       .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
-    await verifyDatabaseContainer(server.getId(), limits);
+    block.container = await verifyDatabaseContainer(server.getId(), limits);
+    block.settings = hostSettings(limits);
     await connectAdmin();
     await cronDatabase('registration_base');
     for (const [directory, target] of [['build/init', 'init'], ['migrations', 'migrations']])
@@ -704,6 +714,12 @@ async function registrationStep()
       await base.end();
     }
     await cronDatabase('postgres');
+    // The start record after the last restart: a restart makes a new cgroup, and its counters
+    // start again from 0. A server whose configuration differs from the limits stops here.
+    readCounters = counterReader({ id: server.getId(), cgroupParent: CGROUP_PARENT, client: admin });
+    block.start = await read();
+    const startProblems = environmentProblems(limits, block.start, block.start);
+    if (startProblems.length) throw new Error(`the environment of the registration step differs from the limits: ${startProblems.join('; ')}`);
     for (const [design] of registrationDesigns) await admin.query(`CREATE DATABASE registration_${design} TEMPLATE registration_base STRATEGY FILE_COPY;`);
     const seeds = {};
     for (const [design, size] of registrationDesigns)
@@ -779,7 +795,15 @@ async function registrationStep()
         growth_100000_over_10000_p25: at(growth, 0.25), growth_100000_over_10000_p75: at(growth, 0.75),
         plan_execution_100000_over_10000: plans.size_100000.execution_ms / plans.size_10000.execution_ms, plans };
     }
+    await finishEnvironment(limits, block, { read, neighbors });
     return { report, rounds };
+  }
+  catch (error)
+  {
+    // A failed step keeps its start record, an end record while the server exists, and the
+    // error as a problem.
+    if (!block.problems) await finishEnvironment(limits, block, { read: server && readCounters ? read : null, error, neighbors: server ? neighbors : null });
+    throw error;
   }
   finally
   {
@@ -798,28 +822,37 @@ function sourceCommit()
   return { commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
 }
 
-// With only the registration step, the main server is not started: the step has its own.
+// With only the registration step, the main server is not started: the step has its own. The
+// environment of the report is the block of the step (RFC 0072). A failed step writes a failed
+// report with that block, as the main path does.
 if (requested.every(name => name === 'registration'))
 {
+  const block = {};
+  const started = new Date().toISOString();
   try
   {
     const loadStart = loadavg();
-    const started = new Date().toISOString();
-    const measured = await registrationStep();
+    const measured = await registrationStep(block);
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
       ...sourceCommit(), steps: requested,
-      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
+      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS, environment: block,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
+    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
     console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
     console.log(`Report: ${output}`);
-    process.exit(0);
+    // The report stays, so the reader sees the cause of a problem.
+    for (const problem of block.problems) console.error(`ENVIRONMENT PROBLEM: ${problem}`);
+    process.exit(block.problems.length ? 1 : 0);
   }
   catch (error)
   {
     console.error(`MICROBENCHMARK FAIL: ${error.stack || error.message}`);
+    if (!block.problems) await finishEnvironment(limits, block, { error });
+    mkdirSync(dirname(output), { recursive: true });
+    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: started, ...sourceCommit(), steps: requested, database_limits: limits, error: error.message, environment: block }, null, 2) + '\n');
+    console.error(`Partial report: ${output}`);
     process.exit(1);
   }
 }
@@ -3775,7 +3808,7 @@ FROM
 
 // The state that a failed run keeps in its report (SOP 0019, step 5).
 const runStarted = new Date().toISOString();
-let container, client, checks, environmentBlock, environment, commit, checkpointed = null, written = false;
+let container, client, checks, environmentBlock, environment, commit, registrationBlock = null, checkpointed = null, written = false;
 try
 {
   // The checks before the database starts (SOP 0019). A failed check writes a report with its
@@ -5684,20 +5717,31 @@ FROM
   // The threads and the memory of a plv8 connection (RFC 0068). It runs last in this server, so
   // the processes of the other steps are gone.
   const plv8ThreadsReport = selected.has('plv8-threads') ? await plv8Threads({ uri: container.getConnectionUri(), admin: client, memoryGiB: limits.memoryGiB }) : {};
-  // Registration (RFC 0038, audit B3), last, in a server of its own.
+  // The end of the main server, before the registration step.
+  const shownMaxConnections = (await client.query("SHOW max_connections;")).rows[0].max_connections;
+  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
+  // Registration (RFC 0038, audit B3), last, in a server of its own on the same CPUs. The main
+  // server stops first, so the step has the same conditions alone and in a full run (RFC 0072).
+  // Then the failure path does not read or stop the main server again. The block of the step is
+  // environment.registration, and its problems are also in environment.problems.
   let registration = {};
   if (selected.has('registration'))
   {
-    const measured = await registrationStep();
+    await client.end();
+    client = null;
+    await container.stop();
+    container = null;
+    registrationBlock = environmentBlock.registration = {};
+    const measured = await registrationStep(registrationBlock);
     registration = measured.report;
     rounds.registration_contract = measured.rounds.contract;
     rounds.registration_subscription = measured.rounds.subscription;
+    problems.push(...registrationBlock.problems.map(problem => `registration: ${problem}`));
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
-  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), ...commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
-    database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
+    database_limits: limits, max_connections: shownMaxConnections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     environment: environmentBlock,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
@@ -5729,6 +5773,9 @@ catch (error)
   {
     const block = environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label };
     if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
+    // A failed registration step: its problems with the prefix, and the error of the run.
+    for (const problem of (registrationBlock?.problems ?? []).map(text => `registration: ${text}`)) if (!block.problems.includes(problem)) block.problems.push(problem);
+    if (registrationBlock && !block.problems.includes(`the run failed: ${error.message}`)) block.problems.push(`the run failed: ${error.message}`);
     mkdirSync(dirname(output), { recursive: true });
     // The data of the last checkpoint stays in the report.
     writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: runStarted, ...commit, steps: requested, database_limits: limits, error: error.message, ...checkpointed, environment: block }, null, 2) + '\n');
