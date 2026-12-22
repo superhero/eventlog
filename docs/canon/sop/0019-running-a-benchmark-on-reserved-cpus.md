@@ -108,6 +108,40 @@ on sds-01, `4,12` are the two threads of one core.
 8. **Record the run** as SOP 0006, step 7 says: the command, the isolation label, the
    `environment` block, and the runtime and the observed use of each resource (RFC 0064).
 
+## Runs at the same time
+
+On 2026-12-22 the developer wrote in the session: "but you can run some of these in paralllel
+no? I mean what's the point with running them in isolation if we can't rely on simultanious
+tests taking place at the same time?"
+
+Thus up to four benchmark runs can run on sds-01 at the same time, with these rules:
+
+1. **Give each run one reserved pair** of `bench.slice`: `4,12`, `5,13`, `6,14` or `7,15`.
+   Each pair is the two threads of one core. For example:
+
+   ```sh
+   node .agents/qa/swarm.js micro validation <name> --cpuset 5,13 --cgroup-parent bench.slice
+   ```
+
+2. **Do not share a CPU.** The adapter refuses the run when a container with the label
+   `eventlog.qa.run`, or the runner of another QA run, can use a CPU of the run or its SMT
+   sibling, or has no CPU list. A run with no `CPUSET` needs the host alone.
+3. **Run one `bench` (capacity) run only.** Each seed has one PostgreSQL data directory, the
+   volume `eventlog-bench-<hash>`. The adapter refuses a `bench` run while a running container
+   mounts an `eventlog-bench-*` volume.
+4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
+   bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A
+   neighbor can make a run slower without a CPU in common.
+5. **Label the result.** A result measured while another run was on the host has the label
+   "with neighbors". The receipt names each neighbor (`isolation.neighbors`), and records the
+   I/O and memory pressure and the `nvme0n1` line of `/proc/diskstats` at the start and the
+   end. A run with no neighbor has the label "alone".
+6. **Compare in an interleaved order.** For a comparison of A and B, prefer the order A, B, A,
+   B, so that each side has a part of the neighbor load. Do not compare a result "with
+   neighbors" with a result "alone" for a decision.
+7. **Keep the headroom.** The adapter refuses the run when `MemAvailable` is below 8 GiB or
+   `/var/lib/docker` has less than 50 GiB free.
+
 ## The reservation service
 
 `qa/host/` has a service that does steps 2 and 7 for one session, with a lease and a timer

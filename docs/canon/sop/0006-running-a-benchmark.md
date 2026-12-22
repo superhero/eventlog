@@ -192,7 +192,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      (default 1). The report gives the memory facts of the run as changes, and a new OOM kill
      fails it; limit events alone do not (issue #16). With a quota other than 0.5,
      `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
-     alone for a decision, with no other load. It is enough only when its seed holds what
+     for a decision with no other run on a CPU of the run (SOP 0019, "Runs at the same
+     time"). It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history
      in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
    - `due-drain` and `due-drain-pacer` run only when `STEP` names them. On reserved CPUs
