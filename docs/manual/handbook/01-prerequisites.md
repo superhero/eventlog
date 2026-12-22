@@ -92,32 +92,35 @@ To check the parameters, connect to the event database and run each statement:
 
 ## Threads and memory of a connection
 
-Use these values to size the instance and `max_connections`.
+Use these values to size the instance and `max_connections`. V8, the JavaScript engine of
+plv8, starts threads in each server process that runs plv8 code.
 
 - **Threads:** a server process that ran plv8 code has 1 + min(max(CPUs - 1, 1), 16) threads.
   - This is 4 threads on 4 CPUs, 16 threads on 16 CPUs, and 17 threads at most.
   - A server process that ran no plv8 code has 1 thread.
   - The CPUs are the online CPUs of the host, on RDS the vCPUs of the instance class. A CPU
     quota or a CPU list of a container does not change the count.
-  - plv8 3.2.4 has no parameter that changes the count. `plv8.v8_flags` does not change it.
+  - plv8 3.2.4 has no parameter that changes the count. The parameter `plv8.v8_flags` with
+    `--single-threaded` does not change it.
   - The threads stay until the connection ends.
-- **Limit of tasks:** where the platform limits the tasks, for example the PID limit of a
-  container, `TasksMax` of systemd or `ulimit -u`, permit at least `max_connections` times
-  that count, and the other server processes.
+  - The count is not measured on RDS.
 
 > [!WARNING]
-> If a thread cannot start, the server process stops with `Check failed: Start()` and
-> signal 6. Then PostgreSQL ends all connections and restarts the server processes.
+> If a thread cannot start, the server process stops (abort) with `Check failed: Start()`
+> and signal 6. Then PostgreSQL ends all connections and restarts the server processes.
 
-- **Memory:** after one write of one event, the anonymous memory of a server process grows by
-  about 4.2 MB, against a connection that ran no plv8 code.
-  - plv8 alone adds about 2 MB.
-  - The memory of the container grew by about 4.5 MB for each connection on 4 CPUs, and by
-    about 5 MB on 16 CPUs.
-  - The memory grows with each contract that a connection validates, and with use. These
-    values are from 2026-12-22, with PostgreSQL 18.6 and plv8 3.2.4, and are not measured
-    on RDS.
-  - The V8 heap of a connection stops at `plv8.memory_limit` (256 MB by default).
+- **Limit of threads and processes:** a platform can limit the threads and processes of the
+  server, for example the PID limit of a container. Permit at least (`max_connections` +
+  `max_worker_processes`) times that count, and the other server processes.
+- **Memory:** a connection that wrote one event of one contract uses at least about 5 MiB more
+  than a new connection. This value includes the kernel memory of the threads.
+  - The private memory of the server process grows by about 4.1 MiB on 4 CPUs and 4.2 MiB on
+    16 CPUs. plv8 alone adds about 1.9 MiB and 2.0 MiB.
+  - The memory grows with each contract that the connection validates, and with use. A
+    connection in long use is not measured.
+  - The JavaScript memory of a connection stops at `plv8.memory_limit` (256 MB by default).
+  - These values are from 2026-12-22, with PostgreSQL 18.6 and plv8 3.2.4. They are not
+    measured on RDS.
 
 ## Extensions
 

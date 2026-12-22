@@ -121,20 +121,37 @@ one recommendation, and the developer decides.
 
 ## Results (2026-12-22)
 
-| Run                                         | Host and CPUs that V8 sees | Isolation  | Runtime |
-| ------------------------------------------- | -------------------------- | ---------- | ------- |
-| `plv8-threads-4cpu-2026-12-22.json`         | workstation (i5-4670), 4   | `shared`   | 142 s   |
-| `plv8-threads-16cpu-2026-12-22.json`        | sds-01 (i7-11700KF), 16    | `shared`   | 82 s    |
-| `plv8-threads-16cpu-cpuset-2026-12-22.json` | sds-01, 16, `CPUSET=4,12`  | `reserved` | 36 s    |
+| Run                                         | Host and CPUs that V8 sees | Isolation  | Elapsed time of the command | Time in the report |
+| ------------------------------------------- | -------------------------- | ---------- | --------------------------- | ------------------ |
+| `plv8-threads-4cpu-2026-12-22.json`         | workstation (i5-4670), 4   | `shared`   | 142 s                       | 117 s              |
+| `plv8-threads-16cpu-2026-12-22.json`        | sds-01 (i7-11700KF), 16    | `shared`   | 82 s                        | 54 s               |
+| `plv8-threads-16cpu-cpuset-2026-12-22.json` | sds-01, 16, `CPUSET=4,12`  | `reserved` | 36 s                        | 18 s               |
 
+- The elapsed time is the wall clock of the command, with the build of the container and, for
+  sds-01, the transfer of the adapter. The time in the report is from its start to its end.
 - The workstation run is `make bench-micro STEP=plv8-threads MAX_CONNECTIONS=130 MEMORY=2`.
   The sds-01 runs are the adapter stage `micro` at commit `126c618`, with
   `--max-connections 130 --memory 4`, and the control run also with `--cpuset 4,12
   --cgroup-parent bench.slice` in a reserved session (SOP 0019, steps 2 and 7).
+- The load of the workstation was 16.7 at the start, from other sessions. The step gives
+  counts and sizes, not times, so the load does not change its result.
 - Each cell ran 3 times. Each repetition of each run was valid by R1, R2, R4 and R6. R5
   permitted the cells with 100 connections in each run. No run had an environment problem.
+- **`dirty: true`:** the workstation report has it because other sessions had changes in the
+  tree: documents, `qa/capacity-core.js`, `qa/capacity.js`, `qa/integration.js` and feature
+  files. The step uses only `databaseLimits` of `qa/capacity-core.js`, which those changes did
+  not change. The two adapter reports have it because `.qa-runtime/` of the adapter clone was
+  not in `.gitignore`, so each adapter report was dirty. Commit `2b5422f` corrects this.
 
-Tasks of each process after the call (before the call: 1 in each cell):
+Observed use of the resources:
+
+| Run            | CPU limit | CPU time | Quota pauses | Memory peak      | PIDs peak     | Written |
+| -------------- | --------- | -------- | ------------ | ---------------- | ------------- | ------- |
+| Workstation    | 0.5 CPU   | 43.8 s   | 522          | 679 MiB of 2 GiB | 417 of 4096   | 51 MB   |
+| sds-01         | 0.5 CPU   | 27.2 s   | 626          | 791 MiB of 4 GiB | 1,629 of 4096 | 25 MB   |
+| sds-01, `4,12` | none      | 16.1 s   | 0            | 780 MiB of 4 GiB | 1,627 of 4096 | 20 MB   |
+
+Threads of each process after the call (before the call: 1 in each cell):
 
 | Cell                     | 4 CPUs | 16 CPUs | 16 CPUs, `CPUSET=4,12` |
 | ------------------------ | ------ | ------- | ---------------------- |
@@ -144,45 +161,53 @@ Tasks of each process after the call (before the call: 1 in each cell):
 | `flag` at 10             | 4      | 16      | 16                     |
 
 - Each count agrees with the prediction (R3: no finding).
-- The control run had `Cpus_allowed_list` 4,12 and 16 tasks. This proves fact 5: V8 counts the
-  online CPUs of the host, not the CPU list.
-- The `flag` cell had the flag before the first plv8 call, and the same count. This proves
-  fact 6: option B has no effect.
-- The PIDs of the container grew by 3 for each connection on 4 CPUs (300 at 100 connections),
-  and by 15 on 16 CPUs (1,500 at 100).
+- The control run had `Cpus_allowed_list` 4,12 and 16 threads. This proves fact 5: V8 counts
+  the online CPUs of the host, not the CPU list.
+- The `flag` cell had the flag before the first plv8 call, and the same count. Thus the
+  parameter with `--single-threaded` does not change the count (fact 6, option B).
+- The PIDs of the container grew by 3 for each connection on 4 CPUs (300 at 100
+  connections), and by 15 on 16 CPUs (1,500 at 100).
 
-Memory of each process after the call, the median change in kB of the repetitions:
+Memory of each process after the call, the median change of the repetitions, against a new
+connection:
 
 | Cell        | `RssAnon`, 4 CPUs | `Pss_Anon`, 4 CPUs | `RssAnon`, 16 CPUs | `Pss_Anon`, 16 CPUs |
 | ----------- | ----------------- | ------------------ | ------------------ | ------------------- |
 | `baseline`  | 0                 | 0                  | 0                  | 0                   |
-| `floor` 1   | 1,936             | 2,019              | 2,032              | 2,124               |
-| `floor` 100 | 1,936             | 2,035              | 2,032              | 2,131               |
-| `write` 1   | 4,128             | 4,213              | 4,236              | 4,331               |
-| `write` 100 | 4,192             | 4,291              | 4,292              | 4,391               |
-| `flag` 10   | 1,932             | 2,023              | 2,024              | 2,114               |
+| `floor` 1   | 1.9 MiB           | 2.0 MiB            | 2.0 MiB            | 2.1 MiB             |
+| `floor` 100 | 1.9 MiB           | 2.0 MiB            | 2.0 MiB            | 2.1 MiB             |
+| `write` 1   | 4.0 MiB           | 4.1 MiB            | 4.1 MiB            | 4.2 MiB             |
+| `write` 100 | 4.1 MiB           | 4.2 MiB            | 4.2 MiB            | 4.3 MiB             |
+| `flag` 10   | 1.9 MiB           | 2.0 MiB            | 2.0 MiB            | 2.1 MiB             |
 
-- `VmRSS` grew by about 20 MB for `floor` and 30 MB for `write`. Most of it is the shared
-  library and the shared buffers, which `RssFile` and `RssShmem` show, so it is not a cost of
-  a connection.
-- `memory.current` of the container grew by about 458 MB for 100 `write` connections on 4
-  CPUs, and about 503 MB on 16 CPUs: about 4.6 and 5.0 MB for each connection. The
-  difference includes the kernel memory of the threads.
+- About half of the `write` value is not plv8 alone: the write also fills the caches of
+  PostgreSQL and the validator cache.
+- `VmRSS` grew by about 20 MiB for `floor` and 30 MiB for `write`. Most of it is the shared
+  library and the shared buffers (`RssFile` and `RssShmem`), so it is not a cost of a
+  connection.
+- `memory.current` of the container grew by about 447 MiB for 100 `write` connections on 4
+  CPUs, and 492 MiB on 16 CPUs (469,213,184 and 515,489,792 bytes, the medians of 3): about
+  4.5 and 4.9 MiB for each connection. This includes the kernel memory of the threads.
+- One thread costs about 16 KiB of kernel stack and about 8 KiB of `RssAnon`. Thus 12 more
+  threads cost about 0.4 MiB. The memory of a thread is small: the limit of threads is the
+  risk, not the memory.
 - The memory of one connection does not change with the number of connections.
 
 ## Outcome
 
 - The rule for the result applies: the cells agree with the source. No option in ADR A02 can
   limit the threads. Option A applies: the handbook prerequisites give the count, the rule for
-  a limit of tasks, and the memory. No decision of the developer is necessary.
-- Each value is from one run on each host. The memory values hold for one contract.
+  a limit of threads and processes, and the memory. No decision of the developer is
+  necessary.
+- Each value is from one run on each host. The memory values hold for one contract. The count
+  is not measured on RDS (item `rds-probes`).
 
 ## Cost
 
 - Process time: `make lint` 210 s and `make check` 765 s; the three runs 142 s, 82 s and
   36 s; the adapter stage `images` 52 s; a wait of about 40 minutes for the load gate of
   sds-01.
-- AI work: about 200k tokens for the plan. The implementation is not measured.
+- AI work: about 200k tokens for the plan. The implementation: unknown.
 
 ## Not measured
 
