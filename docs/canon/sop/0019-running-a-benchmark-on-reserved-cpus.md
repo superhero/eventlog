@@ -125,22 +125,39 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
 
 2. **Do not share a CPU.** The adapter refuses the run when a container with the label
    `eventlog.qa.run`, or the runner of another QA run, can use a CPU of the run or its SMT
-   sibling, or has no CPU list. A run with no `CPUSET` needs the host alone.
+   sibling, or has no CPU list or a CPU list that is not valid. A run with no `CPUSET` needs
+   the host alone. Directly after the start of its service, the adapter reads the QA services
+   of the host again. When two runs started at the same time and break this rule, each run
+   removes its own service and fails.
 3. **Run one `bench` (capacity) run only.** Each seed has one PostgreSQL data directory, the
    volume `eventlog-bench-<hash>`. The adapter refuses a `bench` run while a running container
-   mounts an `eventlog-bench-*` volume.
+   mounts an `eventlog-bench-*` volume, or while another `bench` run is live. Do not run
+   `make bench-clean` while a `bench` run is live.
 4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
    bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A
    neighbor can make a run slower without a CPU in common.
 5. **Label the result.** A result measured while another run was on the host has the label
-   "with neighbors". The receipt names each neighbor (`isolation.neighbors`), and records the
-   I/O and memory pressure and the `nvme0n1` line of `/proc/diskstats` at the start and the
-   end. A run with no neighbor has the label "alone".
+   "with neighbors" (`isolation.label` of the receipt). The adapter sets the label at the end
+   from the QA containers of three host snapshots (the check, the start and the end) and from
+   the start events of the containers of other runs during the benchmark. The receipt names
+   each neighbor (`isolation.neighbors_seen`), and records the I/O and memory pressure and the
+   `nvme0n1` line of `/proc/diskstats` at the start and the end. A run with no neighbor has
+   the label "alone".
+
+   Limit: a neighbor that starts and ends between two snapshots, and starts no container
+   with the label `eventlog.qa.run` during the benchmark (for example a runner in
+   `npm ci`), is not seen. So "alone" means "no neighbor seen".
 6. **Compare in an interleaved order.** For a comparison of A and B, prefer the order A, B, A,
    B, so that each side has a part of the neighbor load. Do not compare a result "with
    neighbors" with a result "alone" for a decision.
-7. **Keep the headroom.** The adapter refuses the run when `MemAvailable` is below 8 GiB or
-   `/var/lib/docker` has less than 50 GiB free.
+7. **Keep the headroom.** The adapter refuses the run when `MemAvailable` is below 8 GiB plus
+   the memory limit of the database (`MEMORY`, default 1 GiB) plus 2 GiB for the runner, or
+   when `/var/lib/docker` has less than 50 GiB free.
+8. **Gate the start.** With neighbors, the load of the host is mostly their load, so the load
+   gate does not apply. The receipt records the load with `gate.skipped`. Instead, and in
+   each run with `CPUSET`, the adapter reads `/proc/stat` two times, 1 s apart. It refuses the
+   run when the busy share of a CPU of the run or its SMT sibling is above 5 % (the limit of
+   step 4, `GATE_LIMIT`).
 
 ## The reservation service
 
