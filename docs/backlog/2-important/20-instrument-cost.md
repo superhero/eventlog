@@ -18,12 +18,9 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
 - **Started:** 2026-12-22
-- **Next step:** Continue stage 1 of RFC 0072 with the two steps `instrument-idle` and
-  `instrument-busy` in `qa/microbench.js`, with `NEIGHBOR`, `BUDGET` for the two steps, the
-  `Makefile`, `make help`, `tests/make/make.feature` and SOP 0006. They use the rules of
-  `qa/instrument-cost.js`. The span counters, the forced collector, the end check of the
-  neighbors and the registration step are done. Then the gate samples of `7,15` and the smokes
-  on sds-01.
+- **Next step:** Stage 2 of RFC 0072: first give each core throttle count once in the span
+  facts (RFC 0072, "Stage 1 record"), then the pilot with `NEIGHBOR=6,14` on `4,12`, with no
+  other labeled container on sds-01.
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.

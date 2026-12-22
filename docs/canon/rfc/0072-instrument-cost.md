@@ -1,7 +1,7 @@
 # RFC 0072: Cost of the benchmark instruments
 
-2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 in
-progress
+2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done
+(smokes 2026-12-22), the pilot is next
 
 ## Job
 
@@ -274,6 +274,41 @@ This is a method change, after the measured runs.
   not, move them to the client, around the call.
 - The paused shares of `watcher-idle`, `job-interval` and `watcher-loop` have 2 `exec` reads
   now. So absolute shares do not cross this change. Net shares and ratios do.
+
+## Stage 1 record (2026-12-22)
+
+Each run is at commit `c3740f9` from a clean detached worktree with its own `node_modules`,
+on `4,12` with `--cgroup-parent bench.slice --max-load 12`, image
+`eventlog-qa-postgres:in-fc1d26474a3a9171` (`sha256:1be59b7c…`, not built for the runs). Each
+report has no failed status and no problem, `reserved` at the start and the end, the gate
+passed with shares of 0 % on `4` and `12`, and an empty `neighbors_end`. Other runs used
+`5,13` and `7,15` at the same time.
+
+| Report (`.agents/benchmarks/micro/`)       | Command                                                           | Result                                                                                                                                        |
+| ------------------------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `instrument-registration-2026-12-22a`      | `registration`                                                    | `environment` is the block of the step: start, end, memory, span. Control 0.997 (0.95 to 1.05). At the memory limit.                          |
+| `instrument-registration-full-2026-12-22a` | `validation,registration`                                         | The main block and `environment.registration`, each with the gate, `reserved` at both ends, start, end, memory and span. Control 1.006.       |
+| `instrument-idle-smoke-2026-12-22a`        | `instrument-idle --budget 3`                                      | 2 of 13 rows (budget). The one measured row: `host` 48, `sql` 297, `exec` 19,095, `span` -12 µs of database CPU for each read; control 44.    |
+| `instrument-busy-smoke-2026-12-22a`        | `instrument-busy --budget 3`                                      | 7 of 31 rows (budget), n = 248,818. Control not valid: p25 -7,865, p75 +1,468 µs for each read. `exec` p25 to p75 39,411 to 44,144 µs of CPU. |
+| `instrument-gate-fail-2026-12-22a`         | `STEP=registration CPUSET=0`, CPU 0 busy with `yes` (workstation) | Exit code 1, status `failed`, the gate reason (CPU 0 100 % busy) as a problem, no container record.                                           |
+
+- **First check of stage 1:** the span counters are not `null` in the runner. Example
+  (busy smoke): mean frequency 4.26 GHz, other work 377,387 µs in 192 s, neighbor CPU time
+  514.5 s in 192 s (about 2.7 cores of the other runs).
+- **Check of the thermal counts:** in the busy smoke, `cpu4` and `cpu12` each gave 1 core
+  throttle event, and the sum gave 2. The two threads of one core give the same core count,
+  so the sum counts each event two times. The record must give the count of each core once
+  before a run uses the throttle counts.
+- **Check of the two-run smoke:** the planned run on `6,14` was cancelled, because item
+  `bimodal-cells` needed `6,14`. The other run is the live run on `7,15` (container
+  `priceless_moser`, a run of item `memory-calibration`, started 19:09:27 UTC), and the run on
+  `5,13` (container `upbeat_joliot`, started 18:19:48 UTC). The busy smoke ran from 19:13:27
+  to 19:16:46 UTC (receipt `4b936a0d`, report times), and both containers still ran after
+  it. So the run on `4,12` was fully in both runs, and its neighbor record shows their CPU
+  time.
+- **Not judged:** the smokes are not evidence for a collector (stage 1). The busy cell had
+  rows of the work time of `none` from 4.38 to 4.70 s for a fixed n, so its spread is much
+  larger than the control band. The pilot decides this with its rule 4.
 
 ## Not measured
 
