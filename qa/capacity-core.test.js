@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -168,6 +168,116 @@ test('a pace of 100 in each second: each pair 100 positions apart in time order 
   assert.equal(gapsHold(cases[0]), false);
   assert.equal(gapsHold(cases[1]), true);
   assert.equal(gapsHold(cases[4]), false);
+});
+
+// Issue #24: rows of lifecycleEventsQuery for one queued event in one group. The IDs sort in the
+// order of the list, as the event IDs do.
+const lifecycleRows = (list, group = 'g') => list.map(([event, at, consumer = 'c1', queued = 'q1'], index) => ({ id: `id-${String(index).padStart(4, '0')}`, event, at_ms: at, queued_event_id: queued, consumer_group_name: group, consumer_id: consumer }));
+const lifecycleOf = (list, options = {}) =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows(list));
+  return lifecycleReport(attempts, unpaired, { group: 'g', from: 0, to: 10000, ...options });
+};
+
+test('the peak of a stage in a window [t, t + 1 s): 60 at 990 ms and 41 at 1010 ms give 101', () =>
+{
+  assert.deepEqual(windowPeak([...Array.from({ length: 60 }, () => 990), ...Array.from({ length: 41 }, () => 1010)], 1), { count: 101, at_ms: 990 });
+  assert.deepEqual(windowPeak([0, 1000], 1), { count: 1, at_ms: 0 });
+  assert.deepEqual(windowPeak([], 1), { count: 0, at_ms: null });
+});
+
+test('two events 999, 1000 and 1001 ms apart give a peak of 2, 1 and 1 in each stage', () =>
+{
+  for (const [gap, peak] of [[999, 2], [1000, 1], [1001, 1]])
+  {
+    const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event queued', gap, 'c1', 'q2'], ['event confirmed', 0 + 10, 'c1', 'q1'], ['event confirmed', gap + 10, 'c1', 'q2'], ['event finalized', 0 + 20, 'c1', 'q1'], ['event finalized', gap + 20, 'c1', 'q2']]);
+    for (const stage of ['assignment', 'confirmation', 'finalization']) assert.equal(report[stage].peak.count, peak, `${stage} at a gap of ${gap} ms`);
+  }
+});
+
+test('the three intervals of one attempt: 20, 55 and 75 ms', () =>
+{
+  const report = lifecycleOf([['event queued', 0], ['event confirmed', 20], ['event finalized', 75]]);
+  assert.equal(report.latency.assignment_to_confirmation.p50_ms, 20);
+  assert.equal(report.latency.confirmation_to_finalization.p50_ms, 55);
+  assert.equal(report.latency.assignment_to_finalization.p50_ms, 75);
+});
+
+test('a later finalization raises only the finalization peak and the latency of its attempt', () =>
+{
+  const two = finalized => lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event confirmed', 10, 'c1', 'q1'], ['event queued', 1200, 'c1', 'q2'], ['event confirmed', 1210, 'c1', 'q2'], ['event finalized', finalized, 'c1', 'q1'], ['event finalized', 1300, 'c1', 'q2']]);
+  const before = two(100);
+  assert.deepEqual([before.assignment.peak.count, before.confirmation.peak.count, before.finalization.peak.count], [1, 1, 1]);
+  assert.equal(before.latency.confirmation_to_finalization.p50_ms, 90);
+  const after = two(1250);
+  assert.deepEqual([after.assignment.peak.count, after.confirmation.peak.count, after.finalization.peak.count], [1, 1, 2]);
+  assert.deepEqual([after.latency.confirmation_to_finalization.p50_ms, after.latency.confirmation_to_finalization.p99_ms], [90, 1240]);
+});
+
+test('assignments spread over 5 s and five finalizations in 5 ms: each stage has its own peak', () =>
+{
+  const list = [];
+  for (let index = 0; index < 5; index++) list.push(['event queued', index * 1000, 'c1', `q${index}`], ['event confirmed', index * 1000 + 1, 'c1', `q${index}`]);
+  for (let index = 0; index < 5; index++) list.push(['event finalized', 5000 + index, 'c1', `q${index}`]);
+  const report = lifecycleOf(list, { timeline: true });
+  assert.equal(report.assignment.peak.count, 1);
+  assert.equal(report.finalization.peak.count, 5);
+  assert.deepEqual(report.peaks.finalization, { at_ms: 5000, assigned: 0, confirmed: 0, finalized: 5 });
+  assert.deepEqual(report.timeline.find(row => row[0] === 5000), [5000, 0, 0, 5]);
+});
+
+test('a release, a recovery and a dead letter end an attempt, and each later stage pairs with the next assignment only', () =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows([
+    ['event queued', 0, 'c1'], ['event released', 5, 'c1'],
+    ['event assigned', 10, 'c2'], ['event recovered', 15, 'c2'],
+    ['event assigned', 20, 'c3'], ['event confirmed', 25, 'c3'], ['event dead-lettered', 30, 'c3'],
+  ]));
+  assert.deepEqual(attempts.map(attempt => [attempt.delivery_attempt, attempt.consumer_id, attempt.confirmed_ms, attempt.end]), [[1, 'c1', null, 'released'], [2, 'c2', null, 'recovered'], [3, 'c3', 25, 'dead_lettered']]);
+  assert.equal(unpaired.length, 0);
+});
+
+test('a confirmation goes to the attempt of the same consumer only, and a stage with no open attempt is unpaired', () =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows([
+    ['event recovered', 1, 'c0', 'seeded'],
+    ['event queued', 2, 'c1'], ['event confirmed', 3, 'c9'], ['event released', 4, 'c1'],
+    ['event assigned', 5, 'c2'], ['event confirmed', 6, 'c2'], ['event confirmed', 7, 'c2'], ['event finalized', 8, 'c2'], ['event finalized', 9, 'c2'],
+  ]));
+  assert.deepEqual(attempts.map(attempt => [attempt.consumer_id, attempt.confirmed_ms, attempt.finalized_ms]), [['c1', null, null], ['c2', 6, 8]]);
+  assert.deepEqual(unpaired.map(row => [row.event, row.at_ms]), [['event recovered', 1], ['event confirmed', 3], ['event confirmed', 7], ['event finalized', 9]]);
+});
+
+test('two groups with one queued event, and two events in one millisecond in the order of their IDs', () =>
+{
+  const rows = [...lifecycleRows([['event queued', 0, 'c1']], 'a'), ...lifecycleRows([['event queued', 0, 'c2']], 'b')].map((row, index) => ({ ...row, id: `x${index}` }));
+  rows.push({ id: 'x3', event: 'event confirmed', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  rows.push({ id: 'x2', event: 'event released', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  const { attempts, unpaired } = lifecycleAttempts(rows);
+  assert.deepEqual(attempts.map(attempt => [attempt.consumer_group_name, attempt.end, attempt.confirmed_ms]), [['a', null, null], ['b', 'released', null]]);
+  assert.deepEqual(unpaired.map(row => row.id), ['x3']);
+  assert.equal(lifecycleReport(attempts, unpaired, { group: 'a', from: 0, to: 10 }).incomplete.unpaired, 0);
+});
+
+test('the period [from, to): an event at from counts, an event at to does not, and an earlier start spans the start', () =>
+{
+  const report = lifecycleOf([['event queued', -50, 'c1', 'q1'], ['event confirmed', 0, 'c1', 'q1'], ['event queued', 100, 'c1', 'q2'], ['event confirmed', 1000, 'c1', 'q2']], { from: 0, to: 1000 });
+  assert.equal(report.assignment.count, 1);
+  assert.equal(report.confirmation.count, 1);
+  assert.equal(report.latency.assignment_to_confirmation.samples, 1);
+  assert.equal(report.latency.assignment_to_confirmation.spanning_start, 1);
+  // The incomplete counts read each stage of an attempt that started in the period, also after
+  // its end: the attempt at 100 ms is confirmed at 1000 ms and never finalized.
+  assert.deepEqual(report.incomplete, { not_confirmed: 0, not_finalized: 1, released: 0, recovered: 0, dead_lettered: 0, unpaired: 0 });
+});
+
+test('a confirmation with no event finalized counts no finalization and no interval that ends at one', () =>
+{
+  const report = lifecycleOf([['event queued', 0], ['event confirmed', 10]]);
+  assert.equal(report.finalization.count, 0);
+  assert.equal(report.latency.confirmation_to_finalization.samples, 0);
+  assert.equal(report.latency.assignment_to_finalization.samples, 0);
+  assert.equal(report.incomplete.not_finalized, 1);
 });
 
 test('separate in-window commits from drained responses and label sparse percentiles', () =>

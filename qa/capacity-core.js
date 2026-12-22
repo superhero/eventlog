@@ -94,7 +94,7 @@ export function workloads(profile, only = null, optIn = false)
     if (unknown.length) throw new Error(`unknown workloads in the ${profile} profile: ${unknown.join(', ')}`);
     return workloads(profile, null, true).filter(test => only.includes(test.name));
   }
-  const base = { publish: true, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, optIn: false, repetitions: 3 };
+  const base = { publish: true, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, optIn: false, repetitions: 3 };
   const cases = [
     { name: 'append-distinct', publish: false },
     { name: 'append-shared', publish: false, sharedAggregate: true },
@@ -149,7 +149,7 @@ export function workloads(profile, only = null, optIn = false)
     // Two paced groups get every event, published above their pace: 50 and 10 events in each
     // second (RFC 0035). The report gives the largest number of assignments in any window, and
     // the fraction of the pace delivered. Opt-in, and only with the pacer job (JOBS=1).
-    { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], optIn: true },
+    { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], timeline: true, optIn: true },
     // Each restart of a consumer leaves its offline consumer rows (ADR B05), so a group
     // collects them. The selection and the closed-connection check read the group's rows.
     { name: 'publish-churn-1000', groups: 1, consumersPerGroup: 2, churn: 1000 },
@@ -306,6 +306,150 @@ export function paceDelivery(times, [events, seconds], from, to)
   const expected = events * (to - from) / 1000 / seconds;
   return { events, seconds, window_maximum: largest, above_pace: largest > events, assigned_in_window: assigned,
     expected_in_window: expected, delivered_fraction: expected > 0 ? assigned / expected : null };
+}
+
+// The largest number of times in any window [t, t + seconds), and the start of the first such
+// window: the time of its first entry, in milliseconds (issue #24).
+export function windowPeak(times, seconds)
+{
+  const sorted = [...times].sort((a, b) => a - b);
+  let count = 0, at = null;
+  for (let last = 0, first = 0; last < sorted.length; last++)
+  {
+    while (sorted[last] - sorted[first] >= seconds * 1000) first++;
+    if (last - first + 1 > count)
+    {
+      count = last - first + 1;
+      at = sorted[first];
+    }
+  }
+  return { count, at_ms: at };
+}
+
+// The coordination events of the delivery attempts of the named consumer groups (issue #24):
+// one row for each event and group. An assignment is an "event queued" with a consumer, or an
+// "event assigned". The time is the time of the event ID: the database clock after the group
+// lock and before the commit, cut to the millisecond. It is not the commit time, the arrival
+// of a notification or the start of the work. In one group the event ID order is the commit
+// order, so the rows come in that order. $1 is the groups, $2 the earliest time.
+export const lifecycleEventsQuery = `SELECT
+  e.event_id::TEXT AS id,
+  e.event,
+  (pg_catalog.date_part('epoch', pg_catalog.uuid_extract_timestamp (e.event_id)) * 1000)::FLOAT8 AS at_ms,
+  e.event_body ->> 'event_id' AS queued_event_id,
+  g.consumer_group_name,
+  g.consumer_id
+FROM
+  log AS e
+  CROSS JOIN LATERAL (
+    SELECT
+      normalize_lowercased_text (a.name) AS consumer_group_name,
+      a.consumer_id
+    FROM
+      ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
+    WHERE
+      e.event IN ('event queued', 'event assigned')
+      AND a.consumer_id IS NOT NULL
+    UNION ALL
+    SELECT
+      normalize_lowercased_text (e.event_body ->> 'consumer_group_name'),
+      e.event_body ->> 'consumer_id'
+    WHERE
+      e.event NOT IN ('event queued', 'event assigned')) AS g
+WHERE
+  e.aggregate = 'system consumer coordination'
+  AND e.event IN ('event queued', 'event assigned', 'event confirmed', 'event finalized', 'event released', 'event recovered', 'event dead-lettered')
+  AND e.event_id >= event_id_lower_bound ($2::TIMESTAMPTZ)
+  AND g.consumer_group_name = ANY ($1::TEXT[])
+ORDER BY
+  e.event_id;`;
+
+const attemptEnds = { 'event released': 'released', 'event recovered': 'recovered', 'event dead-lettered': 'dead_lettered' };
+
+// The delivery attempts of the rows of lifecycleEventsQuery (issue #24). An assignment starts
+// delivery attempt n of a queued event in its group. A confirmation or a finalization belongs to
+// the open attempt only when the consumer is the same and that stage is not set. A finalization,
+// a release, a recovery or a dead letter ends the attempt. Thus no time pairs across attempts.
+// A row with no open attempt is unpaired: for example a recovery of a row that a seed wrote
+// with no coordination event. A delivery attempt is not the attempt number of the model, which
+// counts recoveries only.
+export function lifecycleAttempts(rows)
+{
+  const attempts = [], unpaired = [], open = new Map(), numbers = new Map();
+  for (const row of [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  {
+    const key = `${row.consumer_group_name}\u0000${row.queued_event_id}`;
+    const attempt = open.get(key);
+    if (row.event === 'event queued' || row.event === 'event assigned')
+    {
+      if (attempt)
+      {
+        attempt.end = 'replaced';
+        attempt.ended_ms = row.at_ms;
+      }
+      numbers.set(key, (numbers.get(key) ?? 0) + 1);
+      const next = { consumer_group_name: row.consumer_group_name, queued_event_id: row.queued_event_id, delivery_attempt: numbers.get(key), consumer_id: row.consumer_id,
+        assigned_ms: row.at_ms, confirmed_ms: null, finalized_ms: null, end: null, ended_ms: null };
+      attempts.push(next);
+      open.set(key, next);
+      continue;
+    }
+    const stage = row.event === 'event confirmed' ? 'confirmed_ms' : row.event === 'event finalized' ? 'finalized_ms' : null;
+    if (!attempt || attempt.consumer_id !== row.consumer_id || (stage && attempt[stage] !== null))
+    {
+      unpaired.push(row);
+      continue;
+    }
+    if (stage) attempt[stage] = row.at_ms;
+    if (stage === 'confirmed_ms') continue;
+    attempt.end = attemptEnds[row.event] ?? 'finalized';
+    attempt.ended_ms = row.at_ms;
+    open.delete(key);
+  }
+  return { attempts, unpaired };
+}
+
+// The report of one consumer group over the period [from, to), in milliseconds (issue #24): the
+// count, the rate and the peak of each stage in one window of `seconds`, the counts of all three
+// stages at the peak of each, the intervals of each attempt, and the attempts that did not
+// complete. A stage event counts when its time is in the period, also when its attempt is not
+// complete. An interval needs both events in one attempt, and belongs to the period of its later
+// event. With `timeline`, one row for each millisecond that has an event: the rolling count of
+// each stage in [t, t + seconds).
+export function lifecycleReport(attempts, unpaired, { group, from, to, seconds = 1, pace = null, timeline = false })
+{
+  const own = attempts.filter(attempt => attempt.consumer_group_name === group);
+  const inPeriod = time => time !== null && time >= from && time < to;
+  const stages = { assignment: 'assigned_ms', confirmation: 'confirmed_ms', finalization: 'finalized_ms' };
+  const times = Object.fromEntries(Object.entries(stages).map(([stage, field]) => [stage, own.map(attempt => attempt[field]).filter(inPeriod)]));
+  const count = (list, at) => list.filter(time => time >= at && time < at + seconds * 1000).length;
+  const report = { consumer_group_name: group, from_ms: from, to_ms: to, window_seconds: seconds, pace };
+  for (const [stage, list] of Object.entries(times))
+  {
+    report[stage] = { count: list.length, per_second: to > from ? list.length / ((to - from) / 1000) : null, peak: windowPeak(list, seconds) };
+  }
+  report.peaks = Object.fromEntries(Object.keys(stages).map(stage =>
+  {
+    const at = report[stage].peak.at_ms;
+    return [stage, at === null ? null : { at_ms: at, assigned: count(times.assignment, at), confirmed: count(times.confirmation, at), finalized: count(times.finalization, at) }];
+  }));
+  if (timeline)
+  {
+    const starts = [...new Set(Object.values(times).flat())].sort((a, b) => a - b);
+    if (starts.length > 5000) report.timeline_rows_omitted = starts.length;
+    else report.timeline = starts.map(at => [at - from, count(times.assignment, at), count(times.confirmation, at), count(times.finalization, at)]);
+  }
+  const interval = (first, later) =>
+  {
+    const pairs = own.filter(attempt => attempt[first] !== null && inPeriod(attempt[later]));
+    return { ...percentiles(pairs.map(attempt => attempt[later] - attempt[first])), spanning_start: pairs.filter(attempt => attempt[first] < from).length };
+  };
+  report.latency = { assignment_to_confirmation: interval('assigned_ms', 'confirmed_ms'), confirmation_to_finalization: interval('confirmed_ms', 'finalized_ms'), assignment_to_finalization: interval('assigned_ms', 'finalized_ms') };
+  const started = own.filter(attempt => inPeriod(attempt.assigned_ms));
+  report.incomplete = { not_confirmed: started.filter(attempt => attempt.confirmed_ms === null).length, not_finalized: started.filter(attempt => attempt.finalized_ms === null).length,
+    released: own.filter(attempt => attempt.end === 'released' && inPeriod(attempt.ended_ms)).length, recovered: own.filter(attempt => attempt.end === 'recovered' && inPeriod(attempt.ended_ms)).length,
+    dead_lettered: own.filter(attempt => attempt.end === 'dead_lettered' && inPeriod(attempt.ended_ms)).length, unpaired: unpaired.filter(row => row.consumer_group_name === group).length };
+  return report;
 }
 
 // The conditions that two capacity reports must share to compare their cells (issue #14): the

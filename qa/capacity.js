@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
 import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings } from './environment.js';
 
@@ -103,6 +103,9 @@ function progress(id, eventId, group)
     {
       await consumer.connection.query("CALL consumers_confirm_with_retry ($1, $2::UUID, NULL);", [group, eventId]);
       if (active.lifecycle) await consumer.connection.query("CALL log_insert_with_retry ('system consumer coordination', $1::TEXT, 'event finalized', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT, 'event_id', $3::TEXT), NULL);", [group, id, eventId]);
+      // The client time at which the calls of the consumer returned. With no lifecycle no
+      // "event finalized" exists, so it is not a finalization. The lifecycle report reads the
+      // log, never this marker (issue #24).
       active.finalized.set(eventId, performance.now());
       active.waiters.get(eventId)?.();
     }
@@ -252,6 +255,16 @@ async function pacedTimes(test)
   const groups = test.paces.map((_, group) => `capacity-group-${group}`);
   const rows = (await client.query("SELECT\n  a.consumer_group_name,\n  pg_catalog.uuid_extract_timestamp (e.event_id) AS assigned_at\nFROM\n  log AS e\n  CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (consumer_group_name, consumer_id)\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event IN ('event queued', 'event assigned')\n  AND a.consumer_id IS NOT NULL\n  AND a.consumer_group_name = ANY ($1::TEXT[]);", [groups])).rows;
   return groups.map(group => rows.filter(row => row.consumer_group_name === group).map(row => row.assigned_at.getTime()));
+}
+// The lifecycle report of each consumer group of the workload, from the coordination events in
+// the log since `lower` (issue #24). The period of the report is the measurement window.
+async function lifecycleReports(test, lower, from, to)
+{
+  const groups = Array.from({ length: test.groups }, (_, group) => `capacity-group-${group}`);
+  const rows = (await client.query({ query_timeout: 30000, text: lifecycleEventsQuery, values: [groups, lower] })).rows;
+  const { attempts, unpaired } = lifecycleAttempts(rows);
+  const reports = groups.map((group, index) => lifecycleReport(attempts, unpaired, { group, from, to, seconds: test.paces?.[index]?.[1] ?? 1, pace: test.paces?.[index] ?? null, timeline: test.timeline }));
+  return { reports, finalized: attempts.filter(attempt => attempt.finalized_ms !== null).length };
 }
 async function drainNotifications()
 {
@@ -771,6 +784,11 @@ async function measure(test, count, repetition, variant)
     if (paced && pacerRunning === false) flags.push('pacer_not_running');
     if (paced?.some(group => group.above_pace)) flags.push('pace_window_exceeded');
     if (paced?.some(group => group.delivered_fraction < 0.9)) flags.push('pace_delivered_below_90_percent');
+    // The stages of each group from the log (issue #24). Only an "event finalized" counts as a
+    // finalization, so a workload with no lifecycle has none.
+    const lifecycle = test.paces || test.lifecycle ? await lifecycleReports(test, projectionStart, windowStart, windowEnd) : null;
+    if (lifecycle && !test.lifecycle) assert.ok(lifecycle.reports.every(group => group.finalization.count === 0 && group.latency.confirmation_to_finalization.samples === 0 && group.latency.assignment_to_finalization.samples === 0), 'no finalization without a lifecycle');
+    if (lifecycle && test.lifecycle) assert.equal(lifecycle.finalized, queues.finalized, 'each finalized queue row has one paired "event finalized"');
     // At the CPU quota, the latency shows the throttling of the container, not the database.
     // Without a quota, there is no such flag.
     const databaseCpu = cpuUse(resourcesBefore, resourcesAfter, report.environment.allocation);
@@ -788,6 +806,7 @@ async function measure(test, count, repetition, variant)
       ...projection,
       database_resources: databaseCpu ? { ...resourcesAfter, ...databaseCpu } : null, statements, flags,
       ...paced ? { paced, pace_window_ms: windowEnd - windowStart } : {},
+      ...lifecycle ? { lifecycle: lifecycle.reports } : {},
       diagnostics: { window_start: new Date(windowStart).toISOString(), window_end: new Date(windowEnd).toISOString(),
         stats_flushed_by_writers: flushed.every(result => result.status === 'fulfilled'),
         tables: statsDelta(statsBefore.tables, statsAfter.tables, windowStart, windowEnd), indexes: statsDelta(statsBefore.indexes, statsAfter.indexes, windowStart, windowEnd),
@@ -808,6 +827,7 @@ async function measure(test, count, repetition, variant)
     const cpuText = measurement.database_cpu_usec_per_event === null ? 'n/a' : `${Math.round(measurement.database_cpu_usec_per_event)}us`;
     console.log(`${test.name}: variant=${variant} writers=${count} rep=${repetition} ${rate} cpu/event=${cpuText} errors=${context.handled_errors + context.sql_errors + context.consumer_errors} flags=${flags.join(',') || 'none'}`);
     printPlans(measurement.plans);
+    for (const group of lifecycle?.reports ?? []) console.log(`  ${group.consumer_group_name} lifecycle: assigned=${group.assignment.count} (peak ${group.assignment.peak.count}) confirmed=${group.confirmation.count} (peak ${group.confirmation.peak.count}) finalized=${group.finalization.count} (peak ${group.finalization.peak.count}) in ${group.window_seconds} s`);
     for (const group of paced ?? []) console.log(`  ${group.consumer_group_name} (${group.events} per ${group.seconds} s): window max=${group.window_maximum} assigned=${group.assigned_in_window} expected=${group.expected_in_window.toFixed(1)} delivered=${(group.delivered_fraction * 100).toFixed(1)}%`);
     if (options.profile === 'smoke') assert.equal(context.handled_errors + context.sql_errors + context.consumer_errors, 0, 'smoke workload must have no write errors');
     check();

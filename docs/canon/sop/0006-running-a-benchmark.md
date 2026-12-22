@@ -259,6 +259,18 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      to about a minute for each window. For each paced group it reports the largest number
      of assignments in any window of the pace, and the fraction of the pace delivered, and
      flags a window above the pace (RFC 0035).
+   - A workload with a pace or a lifecycle also has `lifecycle`: one report for each consumer
+     group, from the coordination events in the log (RFC 0069, issue #24). It gives the
+     count, the rate and the peak of the assignments, the confirmations (the ACK of the
+     issue) and the finalizations, in windows `[t, t + seconds)` of the pace, or of 1 s with
+     no pace. The period is the measurement window, the same for the three stages. The time
+     of a stage is the time of its event ID: the database clock after the group lock, cut to
+     the millisecond. It is not the commit time, the arrival of a notification or the start
+     of the work. Each assignment starts a delivery attempt. A release, a recovery or a dead
+     letter ends it, so no interval pairs two attempts. A delivery attempt is not the attempt
+     number of the model, which counts only recoveries. Only an `event finalized` counts as a
+     finalization. An interval belongs to the period of its later event. `publish-paced` also
+     stores a timeline of the three rolling counts.
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in

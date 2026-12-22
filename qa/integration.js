@@ -12,6 +12,7 @@ import { validateQueueNotifications } from './queue-notifications.js';
 import { validateConsumerUnregister } from './consumer-unregister.js';
 import { validateConnections } from './connections.js';
 import { validateConnectionsClosed } from './connections-closed.js';
+import { validateLifecycleAttempts } from './lifecycle-attempts.js';
 import { pauseWatcher } from './watcher.js';
 import { validateJobsAfterSetup } from './jobs-after-setup.js';
 import { validateGroupLockOrder } from './group-lock-order.js';
@@ -40,6 +41,7 @@ const probes = [
   ['consumer-unregister', (client, network, uri) => validateConsumerUnregister(client, uri)],
   ['connections', (client, network, uri) => validateConnections(client, uri)],
   ['connections-closed', (client, network, uri) => validateConnectionsClosed(client, uri)],
+  ['lifecycle-attempts', (client, network, uri) => validateLifecycleAttempts(client, uri)],
   ['group-lock-order', (client, network, uri) => validateGroupLockOrder(client, uri)],
   ['dead-letter-lock', (client, network, uri) => validateDeadLetterLock(client, uri)],
   ['dead-letter-snapshot', (client, network, uri) => validateDeadLetterSnapshot(client, uri)],
