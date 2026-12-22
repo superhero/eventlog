@@ -440,6 +440,27 @@ S="node .agents/qa/swarm.js bench"
 | Time     | 20 minutes for each run                  | 2.5 hours                                  | unknown      |
 | I/O      | none                                     | one WAL flush for each commit: unknown     | unknown      |
 
+### OL3: run commit (2026-12-22)
+
+The coordinator decided this note on 2026-12-22, before the first measured run. The commit
+of the runs and the name of the smoke change. The rules of the revision of 2026-12-22 do not
+change.
+
+- **Reason 1.** The adapter adds `--cache cpu-<pair>` to each `bench` run with `--cpuset`, so
+  that runs on different pairs have their own data volume (`eventlog-bench-<hash>-cpu-6_14`).
+  R (`37a9996`) does not read `--cache`, and its smoke run failed before its first sample
+  (receipt `b191796e`, no report). Commit `635002e` adds the option.
+- **Reason 2.** The smoke `ol3-smoke-offset` at `635002e` (receipt `77899cec`) failed one
+  criterion: in `publish-history-1000`, `probe_analyze.started_ms` was 499.85, below 500.
+  The other criteria passed. Cause: a Node.js timer can fire up to 1 ms before its time on
+  the clock of `performance.now()` (on m3, 2 of 300 timers of 20 ms, the earliest at 19.22
+  ms). Commit `86844aa` waits until the offset has passed on that clock. It is a defect fix
+  (SOP 0005, "Defects"). The smoke criterion does not change.
+- **Run commit:** `86844aa`. It contains `37a9996`, `635002e` and the fix. The text of
+  `seedTemplate` is the same as in R. "R" in the revision of 2026-12-22 is this commit.
+- **Smoke name:** `ol3-smoke-offset-2`, because the adapter refuses a name that exists. The
+  report `ol3-smoke-offset` stays.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses
