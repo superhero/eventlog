@@ -9,9 +9,8 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Stopped:** 2026-12-22, the open-loop runner in `qa/capacity.js` does not fit in the rest of
-  the cycle (SOP 0020). Steps 1 to 3 and the first part of step 4 are done; continue with the
-  runner of step 4. It uses `holdReport`, `sweep` and `openLoop` of `qa/capacity-open.js`.
+- **Started:** 2026-12-22. Steps 1 to 3 and the first part of step 4 are done; continue with
+  the runner of step 4. It uses `holdReport`, `sweep` and `openLoop` of `qa/capacity-open.js`.
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,
