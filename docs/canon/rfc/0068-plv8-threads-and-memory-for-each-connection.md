@@ -188,9 +188,10 @@ connection:
 - `memory.current` of the container grew by about 447 MiB for 100 `write` connections on 4
   CPUs, and 492 MiB on 16 CPUs (469,213,184 and 515,489,792 bytes, the medians of 3): about
   4.5 and 4.9 MiB for each connection. This includes the kernel memory of the threads.
-- One thread costs about 16 KiB of kernel stack and about 8 KiB of `RssAnon`. Thus 12 more
-  threads cost about 0.4 MiB. The memory of a thread is small: the limit of threads is the
-  risk, not the memory.
+- One thread costs about 16 KiB of kernel stack and about 8 KiB of `RssAnon`, thus about
+  0.3 MiB for 12 more threads. The measured difference between 4 and 16 CPUs is about
+  0.4 MiB for each connection, with the page tables. The memory of a thread is small: the
+  limit of threads is the risk, not the memory.
 - The memory of one connection does not change with the number of connections.
 
 ## Outcome
@@ -201,12 +202,14 @@ connection:
   necessary.
 - Each value is from one run on each host. The memory values hold for one contract. The count
   is not measured on RDS (item `rds-probes`).
+- The changes of `48fb963` to the step have no run. The three reports are from `126c618`.
 
 ## Cost
 
 - Process time: `make lint` 210 s and `make check` 765 s; the three runs 142 s, 82 s and
   36 s; the adapter stage `images` 52 s; a wait of about 40 minutes for the load gate of
   sds-01.
+- Review round 2: `make lint` 188 s and `make check` 706 s.
 - AI work: about 200k tokens for the plan. The implementation: unknown.
 
 ## Not measured
