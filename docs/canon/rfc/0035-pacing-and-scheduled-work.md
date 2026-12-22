@@ -212,7 +212,9 @@ Decisions taken during the build, where the plan left a detail open.
   `qa/pacer-back-off.js` runs it for 36 s, and counts each try from a DEBUG message of the
   pacer. The pause is the function `consumer_queues_pace_pause` (RFC 0066). Since 2026-12-22
   the probe `qa/pacer-failing-schedule.js` does the same for a schedule against its held
-  schedule lock, up to try 7 (RFC 0066).
+  schedule lock, up to try 7 (RFC 0066). Since issue #23 the message also gives the start of
+  each try, and both probes check that no try starts before the end of the pause before it
+  (RFC 0066, "Dispatch time of a try").
 - **Replay test.** pgTAP `pacing-replay.sql` builds a history with a paced group, live and
   stepped assignments, due work, expiries and a schedule with three missed runs. It removes
   the history's events and rows, and inserts the stored events again in event_id order. The
@@ -1416,7 +1418,7 @@ does not change the design.
 - A confirmation (`lineage/0060:12`) calls `consumer_queues_assign_waiting` with no clock.
   With no clock, the routine reads only work with no due time (`lineage/0057`). Only the step
   (`lineage/0118:42`) gives a clock, so only the step assigns due work.
-- The pacer sleeps 100 ms after each round (`lineage/0142:107`). It runs 55 s in each minute,
+- The pacer sleeps 100 ms after each round (`lineage/0142:110`). It runs 55 s in each minute,
   and its job is `* * * * *` (`lineage/0143:7`).
 - Part B of 2026-12-12 (commit `f33f31a`, the read before RFC 0062): 10000x1 1219.4 s (8.2
   events each second), 10000x10 132.4 s, 10000x100 21.7 s. RFC 0062 measured only the
@@ -1621,7 +1623,7 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
 
 | Cell      | Repeats | Drain (median) | Spread | Events/s | 2026-12-12 (B1) | Prediction  |
 | --------- | ------- | -------------- | ------ | -------- | --------------- | ----------- |
-| 1000x1    | 3       | 111.4 s        | 2.7 %  | 9.0      | not run         | none        |
+| 1000x1    | 3       | 111.4 s        | 2.7 %  | 9.0      | 120.6 s         | none        |
 | 10000x10  | 3       | 130.4 s        | 0.1 %  | 76.7     | 132.4 s         | near 130 s  |
 | 10000x100 | 3       | 22.4 s         | 1.2 %  | 447      | 21.7 s          | 19 to 22 s  |
 | 10000x1   | 1       | 1167.4 s       | none   | 8.6      | 1219.4 s        | near 1200 s |
@@ -1631,12 +1633,28 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
   22.4 s, 0.4 s above the predicted range, and 0.7 s (3 %) above the run of 2026-12-12.
 - **The read of RFC 0062** does not change the drain with few consumers. The 4 % less time of
   10000x1 is one repeat with no spread, so it gives no verdict.
+- **1000x1 against 2026-12-12:** that run had 112.1 to 120.6 s (spread 7.1 %, 8.3 to 8.9
+  events/s). Each repeat now had 2 pacer runs; two repeats of 2026-12-12 had 3. The 9 s
+  difference fits one pause between two runs, so it gives no verdict.
+- **10000x100 against 2026-12-12:** the 0.7 s (3 %) is outside the spread of both runs (1.2 %
+  and 1.1 %). Two runs at two commits are not an isolated comparison (SOP 0006), so the cause
+  is not known.
+- **Clean tree:** both reports have `dirty: true`. The cause is the untracked `.qa-runtime/` in
+  the clone of the adapter, which 2b5422f fixed after `fd716f0`. The run used a clone of HEAD.
+- **Load of the host:** in the run, the repeats 2 and 3 of 1000x1 started at a load of 7.91
+  and 8.34, and repeat 1 of 10000x10 at 6.95. The others started at 0.24 to 1.47. In the
+  smoke, the load rose from 0.31 to 7.87 in repeat 2, and was 9.22 at the end. The cause is
+  probably another stage of this session on sds-01 (the micro runs of the items of the
+  idempotent hit ratio and the full micro run); it is not proven. The times did not change:
+  10000x10 took 130.29 s at a load of 6.95, and 130.46 s and 130.40 s at a low load; 1000x1
+  took 111.5 s at 0.3, and 111.4 s and 111.3 s at the high loads.
 - **Smoke:** `due-drain-pacer-smoke-2`, 1000x1, 3 repeats, median 111.5 s, valid, exit 0.
 - **Process time:** `images` about 2 minutes; the smoke 384 s; the run 2274 s (38 minutes).
   The first start of the run was refused by the load gate (load 9.3 after the smoke). It
   started after the load fell below 1. No gate was changed.
-- **Observed use:** CPU `4-6`, no quota, no throttled time. RAM: the database reached its
-  limit of 1 GiB (`at_memory_limit`), with no OOM kill. Storage and I/O: not recorded apart.
+- **Observed use:** CPU `4-6`, no quota, no throttled time. RAM: the database used 0.08 to
+  0.45 GiB, and reached its limit of 1 GiB (`at_memory_limit`, 152 memory limit events, 54
+  file refaults), with no OOM kill. I/O: 6.05 GB written, 8.7 s of I/O pressure.
 - **AI work:** unknown.
 
 ### Open for the developer
