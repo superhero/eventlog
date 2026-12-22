@@ -26,6 +26,8 @@ test('the control is valid only when its p25 and its p75 are in the band of ±50
   assert.equal(controlValid([0, 0, 0, 501, 501]), false);
   assert.equal(controlValid([]), false);
   assert.equal(controlValid([-500, -500, 0, 501, 501]), false);
+  // The p25 is exactly -500: still in the band.
+  assert.equal(controlValid([-500, -500, 0, 0, 0]), true);
   // A row with no difference makes the control not valid.
   assert.equal(controlValid([0, 0, null, 0, 0]), false);
 });
@@ -42,6 +44,11 @@ test('a state is below, above or inconclusive at the limit of 1,000 µs for each
   // Without a valid control, each state is inconclusive.
   assert.equal(outcome([0, 0, 0, 0, 0], false), 'inconclusive');
   assert.equal(outcome([], true), 'inconclusive');
+  // The rule reads the p75 for below and the p25 for above, not the median, the largest or the
+  // smallest value.
+  assert.equal(outcome([0, 0, 0, 1000, 1000], true), 'inconclusive');
+  assert.equal(outcome([0, 0, 999, 999, 5000], true), 'below');
+  assert.equal(outcome([0, 1001, 2000, 2000, 2000], true), 'above');
   // A row with no difference makes the state inconclusive.
   assert.equal(outcome([0, 0, null, 0, 0], true), 'inconclusive');
 });
