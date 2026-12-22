@@ -729,6 +729,8 @@ async function measure(test, count, repetition, variant)
     const offset = analyzeOffset(options);
     const analyzed = offset === null ? null : delay(offset).then(async () =>
     {
+      // A timer can fire up to 1 ms before its time on the clock of performance.now().
+      while (performance.now() - start < offset) await delay(1);
       const at = performance.now();
       await client.query("ANALYZE consumer_queues;");
       return { offset_ms: offset, started_ms: at - start, analyze_ms: performance.now() - at };
