@@ -2,8 +2,9 @@
 
 2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
 approved 2026-12-22 · Developer and Claude Code · Outcome: the developer chose the NUMERIC key
-(issue #28) and approved the build, which is on a branch before step 3; the correction design and
-the notification channel have open questions
+(issue #28) and approved the build, which is on a branch. Step 3 ran on 2026-12-22, and the
+developer reviews it before the merge. The correction design and the notification channel have
+open questions
 
 ## Proposal
 
@@ -931,9 +932,10 @@ single ordering scheme."
   Dockerfile or `qa/capacity.js`, and its patch is the same on both sides.
 - **Deviations from the method.**
   - The CPUs are 5,13, not 4,12.
-  - The runs have neighbors: runs of other items ran on the other CPU pairs at the same time
-    (SOP 0019 on `main`, "Runs at the same time", commits `1195ce2` and `d0e56e4`; the
-    branch does not have that section). The A/B result comes only from the interleaved pairs.
+  - The runs have neighbors: runs of other items ran on the other CPU pairs at the same time.
+    SOP 0019 on `main` has the rules, in "Runs at the same time" (commits `1195ce2` and
+    `d0e56e4`). The branch does not have that section. The A/B result comes only from the
+    interleaved pairs.
   - Each run worktree had a copy of `.agents/qa` of `main`, not a link. The adapter reads
     the workloads from the `qa/` next to it.
   - The adapter changed between A1 and B1. A1 ended at 17:17:30 UTC, and the new copy came
@@ -954,8 +956,9 @@ single ordering scheme."
 | B full `rfc0056-step3-b-full-2` | `13afd9cb` | 18:19       | 1.24          | 10.08       | 4,12, 6,14, 7,15 | complete |
 
 - The load at the start was 12 for B and 2 to 5 for A. The load at the end was the
-    reverse. The host counters of the receipts show the same neighbor load for A2 and B2, and
-    more disk load for A1 than for B1:
+  reverse. The host counters of the receipts show the same neighbor load for A2 and B2, and
+  more disk load for A1 than for B1. The I/O pressure and the nvme read are of the host. Each
+  run read 34 to 52 GB itself.
 
 | Run | CPUs 0-3,8-11 busy | 4,12 busy | 6,14 busy | 7,15 busy | I/O pressure | nvme read | Core 5 throttle |
 | --- | ------------------ | --------- | --------- | --------- | ------------ | --------- | --------------- |
@@ -965,12 +968,12 @@ single ordering scheme."
 | B2  | 27.7 %             | 0.1 %     | 0.0 %     | 37.0 %    | 4.4 %        | 35 GB     | 10.7 s          |
 
 - The neighbor on 4,12 was the microbenchmark step `dead-letter-sort --sizes 10` (run
-    `b36f5829`). The second full run of B also had a bench run on 6,14 (`77899cec`, 19:19:38
-    to 19:20:27).
+  `b36f5829`). The second full run of B also had a bench run on 6,14 (`77899cec`, 19:19:38
+  to 19:20:27).
 - **Validity.**
   - No run of the pairs has an environment problem. The failed full run has its failure as a
-    problem. Each run is at the memory limit (181,184 to 347,530 limit events, 34 to 52 GB
-    read); SOP 0019, step 6, records this as a fact.
+    problem. Each run of the pairs is at the memory limit, with 181,184 to 347,530 limit events
+    and 34 to 52 GB read. SOP 0019, step 6, records this as a fact.
   - The plans are the same on both sides in their indexes. The unassigned list of B has one
     more node.
   - The statistics read counts 95,890 assignments in the last 7 days on A and 96,039 on B
@@ -985,8 +988,9 @@ single ordering scheme."
   not valid.
 - **Verdicts.** Of 120 metrics, 14 have no value: the CPU for each event of the reads, and the
   p95 and the p99 of the statistics read at 4 writers. Of the other 106: 75 equally fit, 14
-  not valid, 17 B dearer and 0 B cheaper. One of the 17 is the statistics read, for
-  information only.
+  not valid, 17 B dearer and 0 B cheaper. The 17 are 12 of the unassigned list, 2 of the
+  dead-letter list, 1 of the statistics read (for information only), and 2 of
+  `publish-history-1000000` (the CPU at 1 and 2 writers).
   - **Not valid (14).** `generator_limited` makes 9 not valid: the dead-letter list at 4
     writers (all four runs), and the unfinished unassigned list at 2 and 4 writers (A1 and A2
     only). With the flag only on A, the rate of A is a lower limit, and B/A is at most 0.59 to
@@ -996,13 +1000,13 @@ single ordering scheme."
     B dearer in each valid metric. The rate is 0.68 to 0.78 of A, and the p95 is 1.23 to
     1.42 times A. The read now takes the time of each row from the log. The plan of B has a
     new node, "Index Scan using log_pkey" with 50 loops. The buffers are 228 (B) against 5
-    (A) in the first form, and the plan takes 0.093 ms (B) against 0.019 ms (A). These values
-    do not depend on the load.
+    (A) in the first form, and the plan takes 0.093 ms (B) against 0.019 ms (A). The buffers
+    and the node do not depend on the load.
   - **Dead-letter list** (`dead-letters-read-history-1000000-unfinished-10000`): the rate is
     0.88 to 0.94 of A at 1 and 2 writers. B is dearer.
   - **Statistics read**, 1 writer, for information: the rate is 0.86 to 0.87 of A. The log
-    of B has 24,406 pages against 23,282 (4.8 % more), and the p50 is 355 to 378 ms (B)
-    against 308 to 339 ms (A).
+    of B has 24,406 pages against 23,282 (4.8 % more). The p50 is 355 to 378 ms (B), and 439
+    ms in one repetition, against 308 to 339 ms (A).
   - **Publication with history** (`publish-history-1000000`): about 2 to 5 % more CPU for
     each event at 1, 2 and 4 writers. This is at the limit of the resolution. At 1 writer the
     third B run agrees (2227). At 2 writers it does not (2943, below both medians of A). At 4
@@ -1010,35 +1014,49 @@ single ordering scheme."
   - **Appends and the other publications**: equally fit. The resolution is 4 to 8 % for the
     CPU and 9 to 15 % for the rate. Each of the 12 CPU ratios of the appends is above 1 (1 to
     3 % in pair 2).
-  - The statistics read at 4 writers had 60 statement timeouts in each run, on both sides:
-    the reader has a statement timeout of 1,000 ms (`qa/capacity.js`), and the read takes
+  - The statistics read at 4 writers had 60 statement timeouts in each run, on both sides.
+    The reader has a statement timeout of 1,000 ms (`qa/capacity.js`), and the read takes
     0.31 to 0.44 s at 1 writer on 2 CPUs.
 - **Timeouts of the first full run of B.** Two events, each with SQLSTATE 57014:
-  - 17:59:20, `publish-history-1000` at 2 writers: two appends of the writers ended. The run
-    went on.
+  - 17:59:20, `publish-history-1000` at 2 writers: two appends of the writers ended with a
+    statement timeout. The run continued. The window took 5.86 s, the drain 1,100 ms
+    against 24 ms in other cells, and the I/O pressure grew by 1.47 s against 0.52 to 0.68 s.
+    The CPU pressure was the same.
   - About 18:05:22 to 18:05:32, `publish-history-10000000` at 2 writers (measurement 47, not
-    in the report): one confirmation of a consumer ended. The rule "every confirmation
-    succeeds" stopped the run.
+    in the report): one confirmation of a consumer ended with a statement timeout. The rule
+    "every confirmation succeeds" stopped the run. The cell is inferred from the order of the
+    cells in the second run, the clone time of 19 to 24 s and the stop time. The output of
+    the run is gone.
+  - The same run had a third stall with no error: 17:58:37, `publish-patterns-10000` at 1
+    writer, a window of 5.98 s and a drain of 1,102 ms.
 - **Evidence for the timeouts.**
   - The writer, reader and consumer connections have a statement timeout of 1,000 ms and a
-    lock timeout of 750 ms. One lock wait above 750 ms gives 55P03, not 57014. Thus the
-    errors are not one long wait for the group lock.
+    lock timeout of 750 ms. One lock wait above 750 ms gives 55P03, not 57014. Thus no lock
+    wait was above 750 ms. A shorter wait at the end of a statement is not excluded.
   - The p99 of `publish-history-1000` at 2 writers was 11.3 ms. Its lock numbers are normal:
     15,117 calls in 14,057 ms, against 15,823 to 16,920 calls in about 13,100 ms in the
-    second run.
+    second run. `pg_stat_statements` counts only the statements that completed, so these
+    numbers cannot show the statements that ended with the timeout.
   - `publish-history-10000000` at 2 writers is near the timeout also in the second run: 126.6
     events/s and a p99 of 303 ms, with the memory at 1,023 of 1,024 MiB.
   - The neighbors were `2032218a` (`aggregates`, 1 GiB, until 17:59:48) at 17:59:20, and
     `c091d962` (`aggregates`, 4 GiB, from 18:00:10) at 18:05. The load at the end was 10.45.
   - No complete report of `main` has an error in these cells, but each ran at 0.5 CPU. Three
-    earlier runs with the UUID key stopped on the same rule.
+    earlier runs with the UUID key stopped on the same rule, at 0.5 CPU and in other cells:
+    `rfc0027-step1-new-seeds`, `rfc0027-step4-after-fix` and `rfc0033-p5-confirm`.
   - Three possible causes: the key, the neighbors (one shared disk), and the conditions of the
     cell (10 million events at the 1 GiB limit, and a timeout of 1 s), which A can also have.
     The cause is not known. The second run gives the B profile, and the timeouts stay a
     finding.
 - **Test of the timeouts (2026-12-22).** `--only publish-history-1000,publish-history-10000000`
   in the order A, B, B, A, with the settings of step 3 (5,13, `bench.slice`, no quota, 1 GiB).
-  Each receipt has the label "with neighbors"; the neighbor was a run on 6,14.
+  - The test had no method in the RFC before its run. It follows the recommendation of the
+    review: these two cells, A, B, B, A, one pair. It had no rule for its result.
+  - Each receipt has the label "with neighbors". The neighbors were 5 quick bench runs, one
+    after the other, on 6,14 (`5efcdff3`, `cb1f8ac2`, `d6f95bb1`, `8819726f`, `65b6b1aa`).
+    The CPUs 6,14 were 20 to 28 % busy.
+  - The adapter was a new copy of `main` (19:57:36 UTC), not the adapter of step 3. The run
+    `ta1` built its seed of 10 million events in the run (221 s). The other three did not.
 
 | Run                   | Receipt    | Start (UTC) | Load at start | Load at end | Errors | p99 at 2 writers, 1,000 / 10 million |
 | --------------------- | ---------- | ----------- | ------------- | ----------- | ------ | ------------------------------------ |
@@ -1048,18 +1066,28 @@ single ordering scheme."
 | A `rfc0056-step3-ta2` | `4e973af4` | 20:09       | 8.16          | 12.29       | 0      | 14.1 / 14.8 ms                       |
 
 - No run had a timeout. The p99 of `publish-history-10000000` at 2 writers was 10.8 to
-    14.8 ms on both sides, against 303 ms in the second full run of B.
-- Thus the key alone does not give the timeouts. The timeouts came with the conditions of
-    the full runs: the run before them in the same database container, and the neighbors on
-    the shared disk. The cause in the full run stays not known.
-- The CPU for each event of `publish-history-10000000` at 1 and 2 writers was 2,223 to 3,109
-    µs (B) against 1,982 to 2,947 µs (A), about 4 to 14 % more for B; at 4 writers the sides
-    overlap. This is one more sample of the cost of the key in a publication with history.
+  14.8 ms on both sides, against 303 ms in the second full run of B. The sample is 2 windows
+  of 5 s of that cell for each side, and 6 windows of the cell with 1,000 events.
+- Thus the key alone does not cause the timeouts, in 2 windows of each side. The test did
+  not have two conditions of the full runs: the cells before in the same container, and an
+  `aggregates` run on 7,15. Each of the three slow cells had such a neighbor. The memory
+  counters at the 10-million cell are the same in the second full run and in the test. The
+  key together with these conditions is not excluded. The cause stays not known.
+- The paired ratios of the CPU for each event of `publish-history-10000000` are 1.05 to 1.12
+  at 1 and 2 writers, with one repetition in each run. The noise of A is 6 to 7 %, so the
+  rule of the method gives no verdict. Pair 1 is not clean, because `ta1` built its seed. Pair
+  2 gives 5 % at 1 and 2 writers, in one window each.
 - **Generic plan of the idempotent lookup.** The branch has the old body of
   `aggregate_root_event_id`. `main` fixed its generic plan (`ecae3c4`, `75593eb`). The cells
   of step 3 append events that are not idempotent, so the lookup does not run in them.
 - **Limits.** No upper limit applies to B. The developer reviews these results before the
   merge.
+
+### Questions for the developer (build, 2026-12-22)
+
+| #   | Question                 | Options                                                                                                                                                                                                                                                                                  | Recommendation (Claude Code)                                                                                                 |
+| --- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 7   | The notification channel | (a) Accept that each login can find a channel `consumer_` with a sequence value, and record it in ADR E03. (b) Put a random token in the body of `connection registered`, and take the channel from it; `connections_identify` returns the channel. (c) Send notifications with no body. | (b), as an item of its own. The developer decides at the review before the merge whether it comes before or after the merge. |
 
 ### Proposal (2026-12-12, not agreed)
 

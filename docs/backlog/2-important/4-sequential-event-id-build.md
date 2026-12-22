@@ -35,13 +35,13 @@ of step 3 (2026-12-22)").
   - AI work: 2M to 4M tokens. The build changes about 90 lineage files and about 80 other
     files. One feature used 760k tokens (RFC 0057).
 
-| Resource | Configured limit | Expected peak  | Observed use                                             |
-| -------- | ---------------- | -------------- | -------------------------------------------------------- |
-| CPU      | `5,13`, no quota | 2 logical CPUs | 2 logical CPUs                                           |
-| RAM      | 1 GiB            | 1 GiB          | 1 GiB, at the limit in each run                          |
-| Storage  | none             | unknown        | unknown                                                  |
-| Time     | 7200 s each run  | unknown        | 665 to 832 s for a pair run, 3700 s for the full profile |
-| I/O      | none             | unknown        | unknown                                                  |
+| Resource | Configured limit | Expected peak  | Observed use                                                                                      |
+| -------- | ---------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| CPU      | `5,13`, no quota | 2 logical CPUs | 2 logical CPUs                                                                                    |
+| RAM      | 1 GiB            | 1 GiB          | 1 GiB, at the limit in each run                                                                   |
+| Storage  | none             | unknown        | unknown                                                                                           |
+| Time     | 7200 s each run  | unknown        | 650 to 807 s for a pair run, 3,708 s for the full profile, 142 to 399 s for a test run (receipts) |
+| I/O      | none             | unknown        | unknown                                                                                           |
 
 Step 3 ran on the CPUs 5,13, beside runs of other items (RFC 0056, "Deviations from the
 method").
