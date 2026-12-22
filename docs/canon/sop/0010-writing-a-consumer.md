@@ -39,7 +39,7 @@ every payload form it can be sent.
    ```
 
 3. **Listen** on the consumer's channel before you register, because registration can assign
-   work at once. Quote the channel, because UUIDs contain hyphens:
+   work at once. Quote the channel, so that its name keeps its case:
 
    ```sql
    LISTEN "consumer_6f1c…";

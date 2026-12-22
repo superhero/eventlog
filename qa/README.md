@@ -211,7 +211,7 @@ non-owner connections publish to one group across different aggregates and verif
 lock waiting plus commit/rollback visibility. Publications to unrelated groups must not
 wait. Tests run in the same disposable resource-limited PostgreSQL instance.
 
-A separate non-owner LISTEN connection verifies `consumer_<UUID>` routing and full
+A separate non-owner LISTEN connection verifies `consumer_<consumer ID>` routing and full
 seven-position event tuples from the publisher, with the consumer's groups last. Probes
 cover multiple assigned groups and an unassigned matching group, one notification for a
 consumer in two groups, JSON-null bodies, exact

@@ -789,7 +789,8 @@ classes. The files are those of the code of 2026-12-21.
   `string` already.
 - **Schemas.** The system contracts have a UUID pattern for `event_id` (`sql/9-init.sql`).
 - **Bounds.** The UUID bounds `ffffffff-...` and `00000000-...` have no `NUMERIC` equal
-  (`lineage/0057-consumer-queues-assign-waiting.sql`).
+  (`lineage/0057-consumer-queues-assign-waiting.sql`). The build uses `'Infinity'` and `0`,
+  which the CHECK of the key keeps out of the log.
 - **Channel.** The notification channel is `consumer_` and the consumer ID
   (`lineage/0062-consumer-queues-notify.sql`). The consumer ID is an event ID. A sequence
   value is easy to find, and `LISTEN` needs no privilege. Option B has the same risk.
