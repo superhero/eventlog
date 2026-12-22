@@ -116,8 +116,10 @@ The developer accepted the four recommendations of the plan.
    first number of a time (`bigint_search`). Each design must return the rows of `uuid`.
    The sizes of the tables and indexes of each key, and of the log of option C, at 1 and 10
    million events.
-3. **Overall** (`make bench PROFILE=capacity`). Option B against now, on the build branch,
-   before the merge. The same `ONLY` for both sides, in turn:
+3. **Overall** (`make bench PROFILE=capacity`). Superseded on 2026-12-22 by "Method of step 3
+   (2026-12-22)" in "Build (2026-12-22)": the key is `NUMERIC`, not option B, and the host is
+   reserved CPUs with no quota. The text below is the record. Option B against now, on the
+   build branch, before the merge. The same `ONLY` for both sides, in turn:
    `append-distinct,append-shared,publish-no-subscriptions,publish-distinct-groups,publish-history-1000000,lifecycle-history-1000000`,
    then the full profile of B.
 
@@ -148,7 +150,8 @@ These limits are provisional (SOP 0006). They do not change after a run.
   - Step 2: a read takes more than 2 times the same read of `uuid` (the current read time
     and 100 %).
   - Step 3: the database CPU for each event of B is more than 1.5 times that of now, in a
-    cell of the `ONLY` list.
+    cell of the `ONLY` list. Superseded on 2026-12-22: step 3 of the `NUMERIC` key has no upper
+    limit, and runs on reserved CPUs, not at 0.5 CPU ("Method of step 3 (2026-12-22)").
   - Sizes: no limit. The RFC records them.
 - **Runs.** Two runs of each step. A third run only when a control is outside its range.
   Each run is recorded, also a run that is not valid. The first valid run is the result,
@@ -881,10 +884,41 @@ single ordering scheme."
   `qa_micro_schedule_run` passed the statement timeout of 600 s. The same sequence fails the
   same way at `main` (`e673b75`, the UUID key), in the idempotent lookup of
   `log_insert_and_queue_due` (`aggregate_root_event_id`). Thus the fault is not of the build.
-  `schedule-skip` alone passed on the branch in 935 s, with calls of 2.2 to 3.9 s. The cause
-  is not proven: a step before it changes the state that the lookup reads. It belongs to the
-  item of the full microbenchmark run.
+  `schedule-skip` alone passed on the branch in 935 s, with calls of 2.2 to 3.9 s. The cause:
+  `aggregate_root_event_id` (`sql/3-functions.sql`) gets a generic plan after 5 calls. The
+  steps `closed-check` and `live-waiting` publish with root `1`, so one root of a partition has
+  tens of thousands of events. For it, the generic plan is a merge join that reads `log` from
+  its start: about 45 ms for each call, against 0.15 ms with a custom plan. It is a defect of
+  `main`, not of the build, and the item `idempotent-probe-planning` fixes it on `main`. The
+  cells of step 3 append events that are not idempotent, so it does not change them.
 - **Next step.** Step 3 on sds-01, then the review of the developer before the merge.
+
+#### Method of step 3 (2026-12-22, before any run)
+
+- **Sides.** A is `bf65089`: the UUID key, with the workload of the statistics read. B is the
+  head of the branch `rfc0056-numeric-key`.
+- **Cells** (`--only`): the six of "Benchmark plan" (`append-distinct`, `append-shared`,
+  `publish-no-subscriptions`, `publish-distinct-groups`, `publish-history-1000000`,
+  `lifecycle-history-1000000`), the two unassigned reads
+  (`unassigned-read-history-1000000`, `unassigned-read-history-1000000-unfinished-10000`),
+  the dead-letter read (`dead-letters-read-history-1000000-unfinished-10000`), and the
+  statistics read (`statistics-assignment-read-history-1000000`).
+- **Order.** A, B, A, B, in one reservation. Then the full capacity profile of B, one time.
+- **Host.** sds-01, through the adapter, `--cpuset 4,12 --cgroup-parent bench.slice`, no
+  quota, 1 GiB, with the reservation of SOP 0019. Two clean worktrees, at `bf65089` and at the
+  head, with `.agents` linked and the mode `go+rX`. The stage `images` runs before each side.
+  The templates of both sides are built in the session. `make bench-clean` never runs: the
+  data of sds-01 is not disposable.
+- **Validity.** The flags of SOP 0006, step 6, decide each metric. A report with an
+  environment problem is not evidence. Both sides have the same row counts and the same
+  plan summary of each read. The statistics read counts the same number of assignments on
+  both sides.
+- **Comparison.** For each cell: the rate, the database CPU for each event, the p95 and the
+  p99, with the ratio of B over A. The noise of a cell is the larger difference between the
+  two runs of one side. B is cheaper or dearer only when the ratio is outside the noise in
+  both pairs. If not, the sides are equally fit.
+- **Limits.** No upper limit for B. The developer reviews the results before the merge.
+- **Not measured.** The path of the due drain.
 
 ### Questions for the developer (build, 2026-12-22)
 

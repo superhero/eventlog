@@ -37,7 +37,7 @@ million events.
 
 | Resource | Configured limit | Expected peak  | Observed use |
 | -------- | ---------------- | -------------- | ------------ |
-| CPU      | `4-6`, no quota  | 3 logical CPUs | unknown      |
+| CPU      | `4,12`, no quota | 2 logical CPUs | unknown      |
 | RAM      | 1 GiB            | 1 GiB          | unknown      |
 | Storage  | none             | unknown        | unknown      |
 | Time     | 7200 s each run  | unknown        | unknown      |
