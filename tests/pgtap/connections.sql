@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (12);
+  plan (13);
 SELECT
   lives_ok ($$CALL log_insert('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa connections","event":"created","schema":{"type":"integer"}}'::JSONB)$$, 'an append from a new connection succeeds');
 SELECT
@@ -20,6 +20,21 @@ SELECT
         AND e.event_body ->> 'aggregate' = 'qa connections'
     ),
       'the connection registered event sorts before the first event that references it, so a replay in ID order keeps the reference'
+  );
+SELECT
+  ok
+  (
+    (
+      SELECT
+        e.recorded_at >= c.recorded_at
+      FROM
+        log e
+        INNER JOIN log c ON c.event_id = e.connection_id
+      WHERE
+        e.aggregate = 'system contract'
+        AND e.event_body ->> 'aggregate' = 'qa connections'
+    ),
+      'the first event of a connection has a time at or after the time of its connection registered event'
   );
 SELECT
   lives_ok ($$CALL log_insert('qa connections', '1', 'created', '1.0', '1'::JSONB)$$, 'a second append from the same connection succeeds');

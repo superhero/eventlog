@@ -3,9 +3,9 @@
 -- granted_to: reader_consumer_queue
 -- Work that waits for a consumer, highest latency first. The latency is the time since
 -- the publication, from the time of the event in the log. The event ID order is the order
--- of the publications, so the oldest event comes first and the index gives the order. Each filter is optional. Only the given filters are in the
--- query, and sorting, also incremental sorting, is off during the call, so an index gives
--- the order (RFC 0033). Work that is not due yet is listed with its due time and deadline.
+-- of the publications, so the oldest event comes first and the index gives the order. Each
+-- filter is optional. Only the given filters are in the query, and sorting, also
+-- incremental sorting, is off during the call, so an index gives the order (RFC 0033). Work that is not due yet is listed with its due time and deadline.
 -- Expired work waits no more, so it is not listed (RFC 0035).
 CREATE FUNCTION consumer_queue_read_unassigned (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, row_limit INTEGER DEFAULT 100)
   RETURNS TABLE

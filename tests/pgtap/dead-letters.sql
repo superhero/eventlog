@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (35);
+  plan (36);
 -- A test has one connection, so the consumers are stand-in connections (ADR B05). A test
 -- closes one by moving it to a process ID that is not running. d0 has the lowest ID, so it
 -- is picked first while it is free.
@@ -97,6 +97,8 @@ SELECT
   is_empty ($$SELECT * FROM consumer_queue_read_ongoing (NULL, 'qa-dead-a') WHERE event_id = pg_temp.qa_event (1)$$, 'a dead letter is not in the ongoing list');
 SELECT
   results_eq ($$SELECT d.event_id, d.consumer_group_name, d.consumer_id FROM consumer_queue_read_dead_letters () d WHERE d.aggregate = 'qa-dead'$$, $$VALUES (pg_temp.qa_event (1), 'qa-dead-a', '00000000-0000-0000-0000-0000000000d0'::UUID)$$, 'the dead-letter list shows it');
+SELECT
+  results_eq ($$SELECT d.recorded FROM consumer_queue_read_dead_letters ('qa-dead') d$$, $$SELECT l.recorded_at FROM log l WHERE l.event_id = pg_temp.qa_event (1)$$, 'the dead-letter list shows the recorded time of the event');
 SELECT
   results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters (' QA-Dead ') d$$, $$VALUES (pg_temp.qa_event (1))$$, 'the dead-letter list filters by a normalized aggregate');
 SELECT

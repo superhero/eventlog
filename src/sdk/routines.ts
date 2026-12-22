@@ -31,6 +31,8 @@ export interface LoggedEvent
   eventBody: JsonValue;
   pgSessionUser: string;
   connectionId: string | null;
+  // The time of the append (RFC 0056).
+  recordedAt: Date;
 }
 
 export interface QueueFilter
@@ -239,11 +241,11 @@ export function logInsertAndQueueDueBatchWithRetry(db: Queryable, batch: Omit<Ba
 // event_read: reader_log. It returns null when no event has the ID.
 export async function eventRead(db: Queryable, eventId: string): Promise<LoggedEvent | null>
 {
-  const [row] = await rows(db, 'SELECT event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id FROM event_read (event_id => $1)', [eventId]);
+  const [row] = await rows(db, 'SELECT event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id, recorded_at FROM event_read (event_id => $1)', [eventId]);
   if (!row) return null;
   return {
     eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, version: row.version,
-    eventBody: row.event_body, pgSessionUser: row.pg_session_user, connectionId: row.connection_id,
+    eventBody: row.event_body, pgSessionUser: row.pg_session_user, connectionId: row.connection_id, recordedAt: row.recorded_at,
   };
 }
 

@@ -166,7 +166,7 @@ Feature: Pacing and due work
       Given group "qa-due-merge" has 3 free consumers and room for 3 assignments
       And row A due 2 minutes ago, row W without a due time, row B due in 10 minutes and row C due in 5 minutes
       When the step runs with a clock 30 minutes later
-      Then A, W and C are assigned, because W counts with the time of its event ID
+      Then A, W and C are assigned, because W counts with the time of its event
       And B waits
 
     @pgtap:due-work
@@ -229,7 +229,7 @@ Feature: Pacing and due work
       Then the work does not expire
       When the step runs with a clock 2 minutes later
       Then one "event expired" names the event and group "qa-due"
-      And consumer_expired_queued_event is the time of its event ID
+      And consumer_expired_queued_event is the recorded time of the event expired
       And the work leaves the unassigned list
 
     @pgtap:due-work

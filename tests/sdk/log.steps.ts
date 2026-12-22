@@ -61,6 +61,7 @@ Then('the event has aggregate {string}, root {string}, event {string} and versio
 {
   const read = world.result<sdk.LoggedEvent | null>();
   assert.deepEqual([read?.eventId, read?.aggregate, read?.root, read?.event, read?.version], [world.id, world.name(aggregate), root, event, version]);
+  assert.ok(read?.recordedAt instanceof Date, 'the event has the time of its append');
 });
 
 Then('the event has the body {string}', (world: SdkWorld, body: string) =>

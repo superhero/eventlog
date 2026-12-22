@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (6);
+  plan (7);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-read","event":"created","schema":{"type":"object"}}'::JSONB);
 CREATE TEMPORARY TABLE qa_read_event AS
 SELECT
@@ -17,6 +17,8 @@ FROM
   qa_read_event;
 SELECT
   results_eq ($$SELECT aggregate, root, event, version, event_body FROM event_read('a1b2c3d4-0000-7000-8000-000000000000')$$, $$VALUES ('qa-read', '1', 'created', '1.0', '{"n":1}'::JSONB)$$, 'a reader gets the event, with its root, by its ID');
+SELECT
+  results_eq ($$SELECT r.recorded_at FROM event_read('a1b2c3d4-0000-7000-8000-000000000000') AS r$$, $$SELECT l.recorded_at FROM log AS l WHERE l.event_id = 'a1b2c3d4-0000-7000-8000-000000000000'$$, 'a reader gets the recorded time of the event');
 SELECT
   is_empty ($$SELECT 1 FROM event_read('a1b2c3d4-0000-7000-8000-000000000001')$$, 'an unknown ID returns no rows');
 SELECT

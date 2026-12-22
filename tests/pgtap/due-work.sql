@@ -198,7 +198,7 @@ CALL consumer_queues_step ('qa-due-many', pg_catalog.clock_timestamp());
 SELECT
   results_eq ($$SELECT d.label, q.consumer_id IS NOT NULL FROM qa_due AS d JOIN consumer_queues AS q USING (event_id) WHERE q.consumer_group_name = 'qa-due-many' AND d.label LIKE 'many _' ORDER BY q.event_id$$, $$VALUES ('many 1', TRUE), ('many 2', FALSE), ('many 3', TRUE), ('many 4', TRUE), ('many 5', FALSE), ('many 6', TRUE)$$, 'with many due rows, one step assigns the due rows in the order of their due times, before newer waiting rows');
 -- The merge of due work and work without a due time (RFC 0062). A waiting row counts with
--- the time of its event ID. With room for 3, the step takes A (due 2 minutes ago), then W
+-- the time of its event. With room for 3, the step takes A (due 2 minutes ago), then W
 -- (published now), then C (due in 5 minutes), and B (due in 10 minutes) waits.
 CALL log_insert ('system consumer coordination', 'qa-due-merge', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-due-merge","aggregate":"qa-due","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-due-merge', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-due-merge","events":1,"seconds":60}'::JSONB);
@@ -214,7 +214,7 @@ CALL consumers_register ('qa-due-merge', '00000000-0000-0000-0000-0000000000c4')
 CALL log_insert ('system consumer coordination', 'qa-due-merge', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-due-merge","events":3,"seconds":60}'::JSONB);
 CALL consumer_queues_step ('qa-due-merge', pg_catalog.clock_timestamp() + INTERVAL '30 minutes');
 SELECT
-  results_eq ($$SELECT d.label, q.consumer_id IS NOT NULL FROM qa_due AS d JOIN consumer_queues AS q USING (event_id) WHERE q.consumer_group_name = 'qa-due-merge' AND d.label LIKE 'merge _' ORDER BY d.label$$, $$VALUES ('merge A', TRUE), ('merge B', FALSE), ('merge C', TRUE), ('merge W', TRUE)$$, 'the step takes the work that became assignable first: due work at its due time, waiting work at the time of its event ID');
+  results_eq ($$SELECT d.label, q.consumer_id IS NOT NULL FROM qa_due AS d JOIN consumer_queues AS q USING (event_id) WHERE q.consumer_group_name = 'qa-due-merge' AND d.label LIKE 'merge _' ORDER BY d.label$$, $$VALUES ('merge A', TRUE), ('merge B', FALSE), ('merge C', TRUE), ('merge W', TRUE)$$, 'the step takes the work that became assignable first: due work at its due time, waiting work at the time of its event');
 -- Two rows with the same due time: the lower event ID goes first.
 CALL log_insert ('system consumer coordination', 'qa-due-tie', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-due-tie","aggregate":"qa-due","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-due-tie', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-due-tie","events":1,"seconds":60}'::JSONB);
@@ -274,7 +274,7 @@ SELECT
     'the refill test runs the assignment with a due batch of 2');
 -- c1 holds the first work, so the window of 1 is full, and the other rows wait. c1 then
 -- confirms it, so all 5 consumers are free. The labels follow the event order. Row 3 waits
--- without a due time, and counts with the time of its event ID. Rows 1 and 2 were due before
+-- without a due time, and counts with the time of its event. Rows 1 and 2 were due before
 -- it, rows 4 to 7 become due after it and before the clock of the step, and row 8 is not due.
 -- The step makes 5 choices: rows 1 and 2 from the first batch, row 3 from the waiting part
 -- after the batch is used up, and rows 4 and 5 from the second batch (RFC 0062). So the merge

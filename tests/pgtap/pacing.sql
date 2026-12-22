@@ -71,10 +71,10 @@ SELECT
   results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$VALUES ('{}'::TIMESTAMPTZ[])$$, 'work that waits changes no window');
 CALL log_insert ('system consumer coordination', (pg_temp.qa_event (2))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (2), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a1",null]'::JSONB));
 SELECT
-  results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued')]$$, 'event queued with a consumer adds the time of its event ID to the window');
+  results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued')]$$, 'event queued with a consumer adds the time of its event to the window');
 CALL log_insert ('system consumer coordination', (pg_temp.qa_event (1))::TEXT, 'event assigned', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (1), 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a2","00000000-0000-0000-0000-0000000000a2"]'::JSONB));
 SELECT
-  results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued'), pg_temp.qa_time (1, 'event assigned')]$$, 'event assigned adds the time of its event ID to the window');
+  results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued'), pg_temp.qa_time (1, 'event assigned')]$$, 'event assigned adds the time of its event to the window');
 SELECT
   is_empty ($$SELECT 1 FROM consumer_group_paces WHERE consumer_group_name = 'qa-plain'$$, 'a group that is not paced gets no row');
 CALL log_insert ('system consumer coordination', (pg_temp.qa_event (3))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (3), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a3"]'::JSONB));

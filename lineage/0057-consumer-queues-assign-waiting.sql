@@ -31,6 +31,7 @@ CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_ev
   AS $$
 DECLARE
   waiting_at TIMESTAMPTZ;
+  waiting_at_of UUID;
   group_name TEXT;
   worklist TEXT[] := group_names;
   position INTEGER := 0;
@@ -160,7 +161,7 @@ BEGIN
         END, pg_catalog.clock_timestamp());
       ELSE
         -- The step takes the work that became assignable first: work without a due time at
-        -- the time of its event ID, and due work whose time has passed at its due time. Each
+        -- the time of its event, and due work whose time has passed at its due time. Each
         -- part reads its own partial index. Work past its deadline is not assigned: the step
         -- expires it, also work released since. The first part reads the waiting index as the
         -- live path does.
@@ -187,13 +188,15 @@ BEGIN
         -- The work that became assignable first goes first: due work at its due time, and
         -- work without a due time at the time of its event. On the same time, the lower
         -- event ID goes first.
-        IF due IS NOT NULL AND waiting IS NOT NULL THEN
+        -- The time of the work that waits is read once for each work, from its log row.
+        IF due IS NOT NULL AND waiting IS NOT NULL AND waiting IS DISTINCT FROM waiting_at_of THEN
           SELECT
             l.recorded_at INTO waiting_at
           FROM
             log AS l
           WHERE
             l.event_id = waiting;
+          waiting_at_of := waiting;
         END IF;
         IF due IS NOT NULL AND (waiting IS NULL OR due_at < waiting_at OR (due_at = waiting_at AND due < waiting)) THEN
           waiting := due;
