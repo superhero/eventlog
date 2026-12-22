@@ -12,7 +12,7 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
-import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings, volumeProblems } from './environment.js';
+import { coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, volumeProblems } from './environment.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -964,6 +964,8 @@ try
   }
   report.environment.generator_cpu_quota = ownQuota === null ? null : Math.min(1, ownQuota);
   report.environment.generator_allocation = { cpu_quota: ownQuota, logical_cpus: availableParallelism() };
+  // The CPU list of the generator and its CPU time (item 17, RFC 0061, R3), not strict.
+  report.environment.generator = generatorRecord(expand(options.limits.cpuset) ?? []);
   // The checks before the database starts (SOP 0019). The report keeps their result.
   report.environment.preflight = await preflight(options.limits);
   report.environment.isolation = report.environment.preflight.isolation.label;
@@ -1074,6 +1076,7 @@ try
   // The report stays, so the reader sees the cause of a problem. A run with a problem is not
   // complete, so make bench-compare refuses it.
   await finishEnvironment(options.limits, report.environment, { read: environment, neighbors: () => otherContainers(options.limits, [container.getId()]) });
+  finishGenerator(report.environment, options.limits);
   if (report.environment.problems.length) throw new Error(`the environment differs from the limits: ${report.environment.problems.join('; ')}`);
   report.status = 'complete';
 }
@@ -1086,6 +1089,7 @@ catch (error)
   // A failed run keeps the start record, an end record and the error as a problem (SOP 0019,
   // step 5). A run that has its end record already keeps its problems.
   if (!report.environment.problems) await finishEnvironment(options.limits, report.environment, { read: container && environment, error, neighbors: container ? () => otherContainers(options.limits, [container.getId()]) : null });
+  finishGenerator(report.environment, options.limits);
 }
 finally
 {

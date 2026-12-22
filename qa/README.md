@@ -281,6 +281,11 @@ report each workload/concurrency median and range using nearest-rank quantiles,
 without claiming host maximum or SLA capacity. CPU counter intervals bracket the
 measurement and bounded drain, and include their interval length. Generator use near its CPU budget
 is flagged as potentially limiting.
+`environment.generator` gives the CPU list of the generator in effect, its label, the CPUs
+of the database or their siblings that it can use, its cgroup, and its CPU time at the start
+and the end. `environment.neighbors` gives the CPU share of the other work in the slice of
+the run, less the generator when it is in that slice, and the package throttle events for
+each minute (RFC 0061, R5). `make bench-latency` records the same two blocks.
 
 The driver is closed-loop, with one outstanding call per writer. It does not measure
 open-loop arrival buffering. Each registered consumer confirms every notification on its own
