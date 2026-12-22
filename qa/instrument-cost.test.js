@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTROL_BAND_US, LIMIT_US, changedRow, controlValid, disturbed, namedCollector, outcome, pairedDifferences, pilotThreshold, range, spread } from './instrument-cost.js';
+import { CONTROL_BAND_US, LIMIT_US, OUTCOMES, changedRow, controlValid, disturbed, namedCollector, neighborShare, outcome, pairedDifferences, pilotThreshold, range, spread } from './instrument-cost.js';
 
 // The rules of RFC 0072, "Limit and outcomes", with synthetic input on each side of each limit
 // (SOP 0021, step 7).
 
 test('the paired difference is the state less none in the same row, for each read done', () =>
 {
-  const rows = [{ none: { usec: 100 }, host: { usec: 2100, reads: 20 } }, { none: { usec: 200 }, host: { usec: 400, reads: 10 } }, { none: { usec: 0 }, host: { usec: 50, reads: 0 } }];
-  assert.deepEqual(pairedDifferences(rows, 'host', window => window.usec), [100, 20]);
-  assert.deepEqual(spread([3, 1, 2, 4]), { median: 2, p25: 1, p75: 3, rows: 4 });
+  const rows = [{ none: { usec: 100 }, host: { usec: 2100, reads: 20 }, control: { usec: 300 } }, { none: { usec: 200 }, host: { usec: 400, reads: 10 }, control: { usec: 0 } }, { none: { usec: 0 }, host: { usec: 50, reads: 0 }, control: { usec: 40 } }];
+  // A row with no read stays, with the difference null.
+  assert.deepEqual(pairedDifferences(rows, 'host', window => window.usec), [100, 20, null]);
+  // control has no reads: its divisor is K.
+  assert.deepEqual(pairedDifferences(rows, 'control', window => window.usec, 20), [10, -10, 2]);
+  assert.deepEqual(pairedDifferences(rows, 'control', window => window.usec), [null, null, null]);
+  assert.deepEqual(spread([3, 1, 2, 4]), { median: 2, p25: 1, p75: 3, rows: 4, missing: 0 });
+  assert.deepEqual(spread([3, null, 1]), { median: 1, p25: 1, p75: 1, rows: 3, missing: 1 });
+  assert.deepEqual(spread([null]), { median: null, p25: null, p75: null, rows: 1, missing: 1 });
 });
 
 test('the control is valid only when its p25 and its p75 are in the band of ±500 µs', () =>
@@ -19,6 +25,9 @@ test('the control is valid only when its p25 and its p75 are in the band of ±50
   assert.equal(controlValid([-501, -501, 0, 0, 0]), false);
   assert.equal(controlValid([0, 0, 0, 501, 501]), false);
   assert.equal(controlValid([]), false);
+  assert.equal(controlValid([-500, -500, 0, 501, 501]), false);
+  // A row with no difference makes the control not valid.
+  assert.equal(controlValid([0, 0, null, 0, 0]), false);
 });
 
 test('a state is below, above or inconclusive at the limit of 1,000 µs for each read', () =>
@@ -33,19 +42,29 @@ test('a state is below, above or inconclusive at the limit of 1,000 µs for each
   // Without a valid control, each state is inconclusive.
   assert.equal(outcome([0, 0, 0, 0, 0], false), 'inconclusive');
   assert.equal(outcome([], true), 'inconclusive');
+  // A row with no difference makes the state inconclusive.
+  assert.equal(outcome([0, 0, null, 0, 0], true), 'inconclusive');
 });
 
 test('a row is changed when a range across its windows is at or above its threshold', () =>
 {
-  const windows = values => values.map(([neighbor, frequency]) => ({ neighbor_usec: neighbor, mean_frequency_khz: frequency }));
-  const thresholds = { neighbor_usec: 1000, mean_frequency_khz: 100000 };
+  // Windows of 20 s: 1,000,000 µs of neighbor CPU time is a share of 0.05 of one core.
+  const windows = values => values.map(([neighbor, frequency, ms = 20000]) => ({ neighbor_usec: neighbor, mean_frequency_khz: frequency, ms }));
+  const thresholds = { neighbor_share: 0.05, mean_frequency_khz: 100000 };
   assert.equal(range([3, null, 1]), 2);
   assert.equal(range([3]), null);
-  assert.equal(changedRow(windows([[0, 4700000], [999, 4799999]]), thresholds), false);
-  assert.equal(changedRow(windows([[0, 4700000], [1000, 4700000]]), thresholds), true);
+  assert.equal(range([null, null]), null);
+  assert.equal(neighborShare({ neighbor_usec: 1000000, ms: 20000 }), 0.05);
+  assert.equal(neighborShare({ neighbor_usec: null, ms: 20000 }), null);
+  assert.equal(neighborShare({ neighbor_usec: 1, ms: 0 }), null);
+  assert.equal(changedRow(windows([[0, 4700000], [999999, 4799999]]), thresholds), false);
+  assert.equal(changedRow(windows([[0, 4700000], [1000000, 4700000]]), thresholds), true);
   assert.equal(changedRow(windows([[0, 4700000], [0, 4800000]]), thresholds), true);
+  // The same CPU time in a window two times as long is half the share.
+  assert.equal(changedRow(windows([[0, 4700000, 40000], [1000000, 4700000, 40000]]), thresholds), false);
   // A threshold that the pilot did not set is not used.
-  assert.equal(changedRow(windows([[0, 4700000], [5000, 4700000]]), { neighbor_usec: null, mean_frequency_khz: 100000 }), false);
+  assert.equal(changedRow(windows([[0, 4700000], [5000000, 4700000]]), { neighbor_share: null, mean_frequency_khz: 100000 }), false);
+  assert.equal(changedRow(windows([[0, 4700000], [0, 9000000]]), { neighbor_share: 0.05, mean_frequency_khz: null }), false);
 });
 
 test('a cell is disturbed when its control is not valid and a quarter or more of its rows changed', () =>
@@ -54,15 +73,20 @@ test('a cell is disturbed when its control is not valid and a quarter or more of
   assert.equal(disturbed(false, [true, false, false, false, false]), false);
   assert.equal(disturbed(true, [true, true, true, true]), false);
   assert.equal(disturbed(false, []), false);
+  assert.equal(disturbed(false, [false, false, false, false]), false);
 });
 
 test('the named collector is the first in the order of SOP 0019 that is below in each cell and unit', () =>
 {
   assert.equal(namedCollector({ host: ['below', 'below', 'below'], sql: ['below', 'below', 'below'], exec: ['below', 'below', 'below'] }), 'host');
   assert.equal(namedCollector({ host: ['below', 'inconclusive', 'below'], sql: ['below', 'below', 'below'], exec: ['below', 'below', 'below'] }), 'sql');
-  assert.equal(namedCollector({ host: ['above'], sql: ['inconclusive'], exec: ['below'] }), 'exec');
-  assert.equal(namedCollector({ host: ['above'], sql: ['above'], exec: ['inconclusive'] }), null);
+  assert.equal(namedCollector({ host: ['above', 'below', 'below'], sql: ['inconclusive', 'below', 'below'], exec: ['below', 'below', 'below'] }), 'exec');
+  assert.equal(namedCollector({ host: ['above', 'above', 'above'], sql: ['above', 'above', 'above'], exec: ['inconclusive', 'below', 'below'] }), null);
   assert.equal(namedCollector({ host: [] }), null);
+  // A collector without its 3 outcomes is not named.
+  assert.equal(OUTCOMES, 3);
+  assert.equal(namedCollector({ host: ['below', 'below'], sql: ['below', 'below', 'below'] }), 'sql');
+  assert.equal(namedCollector({ host: ['below', 'below', 'below', 'below'] }), null);
 });
 
 test('a pilot threshold is two times the largest quiet or steady range, at least the floor, and below each on-control range', () =>
@@ -74,4 +98,8 @@ test('a pilot threshold is two times the largest quiet or steady range, at least
   assert.equal(pilotThreshold([10, 20], [60, 70], 50), 50);
   assert.equal(pilotThreshold([10, 20], [50, 70], 50), null);
   assert.equal(pilotThreshold([], [50]), null);
+  assert.equal(pilotThreshold([10], []), null);
+  // The floor is above two times the largest range, and equal to the smallest on-control range.
+  assert.equal(pilotThreshold([0.01], [0.05, 0.2], 0.05), null);
+  assert.equal(pilotThreshold([0.01, null], [0.06, null], 0.05), 0.05);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
+import { GATE_LIMIT, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -386,7 +386,7 @@ test('a forced collector reads only with its own means, or throws', async () =>
 // The CPU files of a host in a temporary directory: the feedback counters, the base frequency,
 // the highest performance level and the thermal counts of each CPU, by number.
 const cpuTree = cpus => cgroupTree(Object.fromEntries(Object.keys(cpus).map(cpu => [`cpu${cpu}`, {}]).concat(Object.entries(cpus).flatMap(([cpu, values]) => [
-  [`cpu${cpu}/acpi_cppc`, values.ref === undefined ? {} : { feedback_ctrs: `ref:${values.ref} del:${values.del}\n`, highest_perf: '49\n' }],
+  [`cpu${cpu}/acpi_cppc`, values.ref === undefined ? {} : { feedback_ctrs: `ref:${values.ref} del:${values.del}\n`, highest_perf: '49\n', reference_perf: `${values.reference ?? 36}\n`, nominal_perf: '36\n' }],
   [`cpu${cpu}/cpufreq`, { base_frequency: '3600000\n' }],
   [`cpu${cpu}/topology`, { thread_siblings_list: `${values.siblings}\n` }],
   [`cpu${cpu}/thermal_throttle`, { core_throttle_count: `${values.core}\n`, core_throttle_total_time_ms: `${values.core * 10}\n`, package_throttle_count: `${values.package}\n`, package_throttle_total_time_ms: '0\n' }],
@@ -399,7 +399,8 @@ test('the span counters give the mean frequency, the throttle counts, the other 
 {
   // ref and del are above 2^53, so they must not lose digits.
   const before = cpuTree({ 7: { ref: '9007199254740993', del: '9007199254740993', core: 1, package: 4, siblings: '7,15' }, 15: { ref: '1000', del: '1000', core: 0, package: 4, siblings: '7,15' } });
-  const after = cpuTree({ 7: { ref: '9007199254741993', del: '9007199254742293', core: 3, package: 5, siblings: '7,15' }, 15: { ref: '2000', del: '2500', core: 0, package: 5, siblings: '7,15' } });
+  // The ref changes of the two CPUs differ, so the mean frequency of the pair is weighted by ref.
+  const after = cpuTree({ 7: { ref: '9007199254741993', del: '9007199254742293', core: 3, package: 5, siblings: '7,15' }, 15: { ref: '4000', del: '5500', core: 0, package: 5, siblings: '7,15' } });
   const slices = [cgroupTree({ 'bench.slice': { 'cpu.stat': 'usage_usec 1000000\nuser_usec 1\n' } }), cgroupTree({ 'bench.slice': { 'cpu.stat': 'usage_usec 1900000\nuser_usec 1\n' } })];
   try
   {
@@ -408,25 +409,31 @@ test('the span counters give the mean frequency, the throttle counts, the other 
     assert.equal(first.cpus[7].ref, '9007199254740993');
     assert.equal(first.slice_usage_usec, 1000000);
     const changes = spanChanges(first, last);
-    assert.deepEqual([changes.cpus[7].ref, changes.cpus[7].del, changes.cpus[15].del], [1000, 1300, 1500]);
+    assert.deepEqual([changes.cpus[7].ref, changes.cpus[7].del, changes.cpus[15].ref, changes.cpus[15].del], [1000, 1300, 3000, 4500]);
     // The database used 300,000 µs: the run cores were busy 500,000 µs, and the slice used
     // 900,000 µs.
     const facts = spanDelta(first, last, 300000);
     assert.equal(facts.cpus[7].mean_frequency_khz, 3600000 * 1.3);
     assert.equal(facts.cpus[15].mean_frequency_khz, 3600000 * 1.5);
-    assert.equal(facts.mean_frequency_khz, 3600000 * 2800 / 2000);
+    assert.equal(facts.mean_frequency_khz, 3600000 * 5800 / 4000);
     assert.deepEqual([facts.core_throttle_count, facts.core_throttle_ms, facts.package_throttle_count], [2, 20, 1]);
     assert.deepEqual([facts.busy_usec, facts.database_usec, facts.other_work_usec, facts.neighbor_usec], [500000, 300000, 200000, 600000]);
     // Without the database time, the differences are not known.
     assert.deepEqual([spanDelta(first, last).other_work_usec, spanDelta(first, last).neighbor_usec, spanDelta(first, last).busy_usec], [null, null, 500000]);
     // Two parts, such as two lives of the container, add up.
     const twice = spanFacts([changes, changes], 600000);
-    assert.deepEqual([twice.parts, twice.busy_usec, twice.other_work_usec, twice.mean_frequency_khz], [2, 1000000, 400000, 3600000 * 2800 / 2000]);
+    assert.deepEqual([twice.parts, twice.busy_usec, twice.other_work_usec, twice.mean_frequency_khz], [2, 1000000, 400000, 3600000 * 5800 / 4000]);
     // A counter that went down, such as after a reboot, is not known.
     assert.equal(spanDelta(last, first, 300000).mean_frequency_khz, null);
     assert.equal(spanDelta(last, first, 300000).other_work_usec, null);
     assert.equal(spanFacts([changes, null]), null);
     assert.equal(spanDelta(null, last), null);
+    // When reference_perf is not nominal_perf, base_frequency does not give the frequency of ref.
+    const other = { ...last, cpus: { ...last.cpus, 15: { ...last.cpus[15], reference_perf: 30 } } };
+    assert.equal(spanDelta(first, other).cpus[15].mean_frequency_khz, null);
+    assert.equal(spanDelta(first, other).cpus[7].mean_frequency_khz, 3600000 * 1.3);
+    assert.equal(spanDelta(first, other).mean_frequency_khz, null);
+    assert.deepEqual([last.cpus[7].reference_perf, last.cpus[7].nominal_perf], [36, 36]);
   }
   finally
   {
@@ -440,7 +447,7 @@ test('without the CPU files or the slice, a span counter is null', () =>
   try
   {
     const record = spanCounters([7], { cgroupParent: 'bench.slice', root: empty, cpuFiles: empty, stat: () => null });
-    assert.deepEqual(record.cpus[7], { ref: null, del: null, base_frequency_khz: null, core_throttle_count: null, core_throttle_ms: null, package_throttle_count: null, package_throttle_ms: null, busy_ticks: null });
+    assert.deepEqual(record.cpus[7], { ref: null, del: null, base_frequency_khz: null, reference_perf: null, nominal_perf: null, core_throttle_count: null, core_throttle_ms: null, package_throttle_count: null, package_throttle_ms: null, busy_ticks: null });
     assert.equal(record.slice_usage_usec, null);
     const facts = spanDelta(record, record, 0);
     assert.deepEqual([facts.mean_frequency_khz, facts.busy_usec, facts.other_work_usec, facts.neighbor_usec], [null, null, null, null]);
@@ -495,4 +502,12 @@ test('at the end, another labeled container on a CPU of the run is a problem, bu
   assert.deepEqual(neighborProblems(inspects, [7, 15], 'bench.slice', ['aaa111']), ['another container of the slice can use a CPU of the run: /other can use the CPUs 15', 'another container of the slice can use a CPU of the run: /slice can use the CPUs 7,15']);
   assert.deepEqual(neighborProblems(inspects.slice(0, 1), [7, 15], 'bench.slice', ['aaa']), []);
   assert.equal(neighborProblems(inspects.slice(0, 1), [7, 15], 'bench.slice', []).length, 1);
+});
+
+test('a record of the host can leave out the span counters', () =>
+{
+  assert.equal(hostCounters().span, null);
+  assert.equal(hostCounters({ cpuset: '0', cgroupParent: null }, { span: false }).span, null);
+  // Without them, the record still has the CPU of the run, with values or null.
+  assert.ok(Object.keys(hostCounters({ cpuset: '0', cgroupParent: null }).span.cpus).includes('0'));
 });

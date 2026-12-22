@@ -834,12 +834,12 @@ if (requested.every(name => name === 'registration'))
     const loadStart = loadavg();
     const measured = await registrationStep(block);
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
-      ...sourceCommit(), steps: requested,
+      ...sourceCommit(), steps: requested, host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
       database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS, environment: block,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
+    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'host', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
     console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
     console.log(`Report: ${output}`);
     // The report stays, so the reader sees the cause of a problem.
@@ -5723,7 +5723,8 @@ FROM
   // Registration (RFC 0038, audit B3), last, in a server of its own on the same CPUs. The main
   // server stops first, so the step has the same conditions alone and in a full run (RFC 0072).
   // Then the failure path does not read or stop the main server again. The block of the step is
-  // environment.registration, and its problems are also in environment.problems.
+  // environment.registration, and its problems are also in environment.problems. An error of
+  // the step is a problem of the run, and the report keeps the results of the other steps.
   let registration = {};
   if (selected.has('registration'))
   {
@@ -5732,10 +5733,19 @@ FROM
     await container.stop();
     container = null;
     registrationBlock = environmentBlock.registration = {};
-    const measured = await registrationStep(registrationBlock);
-    registration = measured.report;
-    rounds.registration_contract = measured.rounds.contract;
-    rounds.registration_subscription = measured.rounds.subscription;
+    try
+    {
+      const measured = await registrationStep(registrationBlock);
+      registration = measured.report;
+      rounds.registration_contract = measured.rounds.contract;
+      rounds.registration_subscription = measured.rounds.subscription;
+    }
+    catch (error)
+    {
+      console.error(`REGISTRATION FAIL: ${error.stack || error.message}`);
+      registration = { registration_error: error.message };
+      registrationBlock.problems ??= [`the run failed: ${error.message}`];
+    }
     problems.push(...registrationBlock.problems.map(problem => `registration: ${problem}`));
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
@@ -5775,7 +5785,7 @@ catch (error)
     if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
     // A failed registration step: its problems with the prefix, and the error of the run.
     for (const problem of (registrationBlock?.problems ?? []).map(text => `registration: ${text}`)) if (!block.problems.includes(problem)) block.problems.push(problem);
-    if (registrationBlock && !block.problems.includes(`the run failed: ${error.message}`)) block.problems.push(`the run failed: ${error.message}`);
+    if (!block.problems.includes(`the run failed: ${error.message}`)) block.problems.push(`the run failed: ${error.message}`);
     mkdirSync(dirname(output), { recursive: true });
     // The data of the last checkpoint stays in the report.
     writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: runStarted, ...commit, steps: requested, database_limits: limits, error: error.message, ...checkpointed, environment: block }, null, 2) + '\n');

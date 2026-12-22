@@ -148,8 +148,9 @@ export function hostSettings(limits = null, cpuFiles = cpuRoot())
 }
 
 // The span counters of the run CPUs at one time (RFC 0072): for each CPU, the cumulative
-// feedback counters ref and del, the base frequency, the thermal throttle counts and times, and
-// the busy ticks of /proc/stat; and the CPU time of the slice of the run. The feedback counters
+// feedback counters ref and del, the base frequency, reference_perf and nominal_perf, the thermal
+// throttle counts and times, and the busy ticks of /proc/stat; and the CPU time of the slice of
+// the run. The feedback counters
 // are 64 bits, so they stay text. A read of feedback_ctrs can interrupt a busy CPU, so give only
 // the CPUs of the run and their siblings. A value that is not known is null.
 export function spanCounters(cpus, { cgroupParent = null, root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
@@ -163,6 +164,7 @@ export function spanCounters(cpus, { cgroupParent = null, root = cgroupRoot(), c
     {
       const feedback = /ref:(\d+)\s+del:(\d+)/u.exec(file(cpu, 'acpi_cppc/feedback_ctrs') ?? '');
       return [cpu, { ref: feedback?.[1] ?? null, del: feedback?.[2] ?? null, base_frequency_khz: whole(file(cpu, 'cpufreq/base_frequency')),
+        reference_perf: whole(file(cpu, 'acpi_cppc/reference_perf')), nominal_perf: whole(file(cpu, 'acpi_cppc/nominal_perf')),
         core_throttle_count: whole(file(cpu, 'thermal_throttle/core_throttle_count')), core_throttle_ms: whole(file(cpu, 'thermal_throttle/core_throttle_total_time_ms')),
         package_throttle_count: whole(file(cpu, 'thermal_throttle/package_throttle_count')), package_throttle_ms: whole(file(cpu, 'thermal_throttle/package_throttle_total_time_ms')),
         busy_ticks: ticks[`cpu${cpu}`]?.busy ?? null }];
@@ -184,6 +186,7 @@ export function spanChanges(before, after)
     {
       const first = before.cpus?.[cpu] ?? {};
       return [cpu, { ref: large(first.ref, last.ref), del: large(first.del, last.del), base_frequency_khz: last.base_frequency_khz,
+        reference_perf: last.reference_perf ?? null, nominal_perf: last.nominal_perf ?? null,
         ...Object.fromEntries(['core_throttle_count', 'core_throttle_ms', 'package_throttle_count', 'package_throttle_ms', 'busy_ticks'].map(key => [key, delta(first[key], last[key])])) }];
     })),
     slice_usage_usec: delta(before.slice_usage_usec, after.slice_usage_usec),
@@ -191,7 +194,9 @@ export function spanChanges(before, after)
 }
 
 // The facts of a span from the changes of one or more parts, such as each life of the container
-// (RFC 0072). The mean frequency of the busy time is base_frequency * del / ref. The other work
+// (RFC 0072). The mean frequency of the busy time is base_frequency * del / ref. ref counts at
+// reference_perf and base_frequency is the frequency of nominal_perf, so the frequency is null
+// when the two levels are known and differ. The other work
 // on the run cores is their busy time less the CPU time of the database. The CPU time of the
 // neighbors is the CPU time of the slice less that of the database. The package counts are the
 // same for each CPU of a package, so the largest one is given. A value that is not known is null.
@@ -201,7 +206,11 @@ export function spanFacts(changes, databaseUsec = null, ticksPerSecond = 100)
   const sum = values => values.some(value => value === null || value === undefined) ? null : values.reduce((total, value) => total + value, 0);
   const cpus = Object.keys(changes.at(-1).cpus);
   const field = (cpu, key) => sum(changes.map(change => change.cpus[cpu]?.[key] ?? null));
-  const base = cpu => changes.at(-1).cpus[cpu].base_frequency_khz ?? null;
+  const base = cpu =>
+  {
+    const { base_frequency_khz: frequency = null, reference_perf: reference = null, nominal_perf: nominal = null } = changes.at(-1).cpus[cpu];
+    return typeof reference === 'number' && typeof nominal === 'number' && reference !== nominal ? null : frequency;
+  };
   const facts = Object.fromEntries(cpus.map(cpu =>
   {
     const ref = field(cpu, 'ref'), del = field(cpu, 'del'), busy = field(cpu, 'busy_ticks');
@@ -229,8 +238,10 @@ export function spanFacts(changes, databaseUsec = null, ticksPerSecond = 100)
 export const spanDelta = (before, after, databaseUsec = null) => spanFacts([spanChanges(before, after)], databaseUsec);
 
 // The counters of the host at one time. In a container, most files of /proc and /sys show the
-// values of the host. With a CPU list, the span counters of its CPUs and their siblings too.
-export function hostCounters(limits = null)
+// values of the host. With a CPU list, the span counters of its CPUs and their siblings too,
+// unless span is false: a read of feedback_ctrs can interrupt a run CPU, so a repeated record in
+// a measured span can leave them out (RFC 0072).
+export function hostCounters(limits = null, { span = true } = {})
 {
   const zone = list('/sys/class/thermal').find(name => read(`/sys/class/thermal/${name}/type`) === 'x86_pkg_temp');
   const temperature = zone ? read(`/sys/class/thermal/${zone}/temp`) : null;
@@ -254,7 +265,7 @@ export function hostCounters(limits = null)
       const text = read(`/proc/pressure/${kind}`);
       return [kind, { some_us: pressureTotal(text), full_us: pressureTotal(text, 'full') }];
     })),
-    span: limits?.cpuset ? spanCounters(withSiblings(limits.cpuset, cpuRoot()), { cgroupParent: limits.cgroupParent ?? null }) : null,
+    span: span && limits?.cpuset ? spanCounters(withSiblings(limits.cpuset, cpuRoot()), { cgroupParent: limits.cgroupParent ?? null }) : null,
   };
 }
 
