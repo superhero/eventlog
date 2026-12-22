@@ -1,6 +1,7 @@
 # RFC 0071: Memory calibration
 
-2026-12-22 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is I/O-sensitive)
+2026-12-22 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is I/O-sensitive).
+S is memory-sensitive by R5, with neighbors, cause not shown
 
 ## Job
 
@@ -237,6 +238,9 @@ replaces V2 and V3. The other rules do not change.
   run, and the image ID of each database container (`database_containers` of the receipt) is
   `image.id`. Record `image.built`.
 - "The commit of these rules" in "Set" and "Commands" is the commit of this revision.
+- **Note of 2026-12-22, after the runs.** Commit `96d5730` of another session changed the text
+  of the sources of r in "Ratios of each judged measure": the second run of `batch` in RFC 0070
+  was a run alone, not a rerun by the rule. The value of r did not change.
 
 ## Results
 
@@ -251,15 +255,18 @@ and no OOM kill. The image ID of each database container is `image.id`.
 - The real order was: set S, set L, the pilot of C, set C, set L again, set S again. "Set" gives
   the order pilot of C, set C, set S, set L. The adapter refused the pilot of C at 18:09 and at
   18:52, because a `bench` run of another session was live on `5,13` (SOP 0019, "Runs at the
-  same time", rule 3). The coordinator allowed the micro sets meanwhile. No rule uses the
+  same time", rule 3). The coordinator allowed the micro sets in that time. No rule uses the
   order between the sets, and each set is judged alone.
 - The adapter `images` stage did not run: it does not start while other QA runs are on the
   host. The image existed with the same inputs hash.
 - A smoke run, not measured: `mem-smoke-2026-12-22` (`micro validation`).
 - With neighbors, the adapter skipped the load gate (`load_gate.skipped`). The busy gate of
   `7,15` passed in each run. The C runs had no neighbor, and the load gate passed.
-- Two starts were refused by the load gate before a benchmark started (load 10.4 and 12.0 at
-  19:07). They are waits, not runs.
+- The load gate with neighbors is not the rule of "Runs at the same time" in this RFC: SOP 0019,
+  "Runs at the same time", rule 8 (`d0e56e4`, 17:51, before the first run at 18:09) replaced it
+  with the busy share of the CPUs of the run.
+- The load gate refused two starts before a benchmark started (load 10.4 and 12.0 at 19:07).
+  They are waits, not runs.
 
 ### Cell C (decides the reference)
 
@@ -269,18 +276,29 @@ and no OOM kill. The image ID of each database container is `image.id`.
 | 2       | 3912.4 | 3984.8 | 3949.4 | 3925.2 | 1.019 | 1.006 | 1.003 | 0.991 | 0.009 | R2 equally fit |
 | 4       | 5229.4 | 5227.6 | 5208.4 | 5207.8 | 1.000 | 1.000 | 0.996 | 0.996 | 0.004 | R2 equally fit |
 
-- The values are the median of `committed_events_per_second` over 3 repetitions. The spread
-  at each count is the range of the two runs of each size: 1 GiB 2760.8 to 2779.8, 3912.4 to
-  3925.2, 5207.8 to 5229.4; 4 GiB 2765.6 to 2789.2, 3949.4 to 3984.8, 5208.4 to 5227.6.
+- The values are the median of `committed_events_per_second` over 3 repetitions. The spread is
+  the minimum to the maximum of the 3 repetitions of each run:
+
+| Writers | A1               | B1               | B2               | A2               |
+| ------- | ---------------- | ---------------- | ---------------- | ---------------- |
+| 1       | 2674.8 to 2788.8 | 2646.8 to 2810.6 | 2687.0 to 2766.6 | 2681.0 to 2795.2 |
+| 2       | 3896.8 to 3935.6 | 3945.6 to 3986.8 | 3940.4 to 3962.8 | 3910.8 to 3949.2 |
+| 4       | 5226.6 to 5245.6 | 5214.6 to 5230.4 | 5206.4 to 5237.6 | 5191.6 to 5236.0 |
+
 - V5: no error, no flag, `cache.templates_built` empty in each run of the set. Command 6:
   only `memory_bytes` differs (1073741824 and 4294967296), with no hard flag.
-- `database_resources` at the last measurement: A1 6,621 limit events, 449,382 file
-  refaults, 1,841 MB read, peak 1,024 MiB; B1 0, 48,557, 199 MB, 1,029 MiB; B2 0, 6, 0 MB,
-  839 MiB; A2 0, 0, 0 MB, 839 MiB.
+- `database_resources` at the last measurement (limit events, file refaults, read, peak):
+  A1 6,621, 449,382, 1,841 MB, 1,024 MiB. B1 0, 48,557, 199 MB, 1,029 MiB. B2 0, 6, 0 MB,
+  839 MiB. A2 0, 0, 0 MB, 839 MiB.
+- A2 at 1 GiB had no limit event. B2 and A2 read 0 bytes from the disk, and their page cache
+  (`file`) was 776 to 784 MiB, against 965 to 983 MiB in A1 and B1. A probable cause: the data
+  files were in the page cache of the host from the runs before, and such a page stays charged
+  to the cgroup that read it first. Thus A2 stayed below the limit. No measurement shows this
+  cause directly.
 - The I/O stall is 4.51 % (A1), 2.77 % (B1), 2.59 % (B2) and 4.18 % (A2). Each run writes
   7.12 GB.
 - **Class: I/O-sensitive.** Each measure is equally fit, and the I/O stall is 2 % or more at A
-  and at B. The four runs had no neighbor seen ("alone").
+  and at B. The adapter saw no neighbor in the four runs ("alone").
 
 ### Cell S
 
@@ -294,15 +312,27 @@ Set 1 (`mem-s-*`): `item` R2 (E1 0.975, E2 1.012, N_A 0.954, N_B 0.990), `confir
 | `confirm` `none_median_us` | 779.2  | 782.6  | 806.2  | 738.0  | 1.004 | 1.092 | 0.947 | 1.030 | 0.053 | R3 not resolved |
 | `tax` `without_median_us`  | 2444.7 | 2390.4 | 2646.2 | 2267.0 | 0.978 | 1.167 | 0.927 | 1.107 | 0.107 | R3 not resolved |
 
+The spread is p25 to p75 of the 40 round values in `raw` of each report (µs):
+
+| Measure   | A1r          | B1r          | B2r          | A2r          |
+| --------- | ------------ | ------------ | ------------ | ------------ |
+| `item`    | 2264 to 2417 | 2267 to 2418 | 2342 to 2663 | 2176 to 2253 |
+| `confirm` | 765 to 803   | 761 to 810   | 783 to 899   | 732 to 756   |
+| `tax`     | 2354 to 2540 | 2328 to 2514 | 2509 to 2719 | 2231 to 2361 |
+
 - R5 for `confirm`: |N_B - 1| is 0.012 and 0.030, and |N_A - 1| is 0.059 and 0.053, in sets 1
   and 2. The measure does not repeat at 1 GiB.
-- R5 for `tax`: |N_A - 1| is 0.024 in set 1, so the measure is "not valid in 2 sets".
+- `tax` was R2 in set 1 and R3 (not resolved) in set 2, the judged set. R5 does not apply,
+  because set 1 resolved it. The class of S does not depend on `tax`.
 - Each control is 0.986 to 1.009 (V4). No design ratio at B is outside its p25 to p75 at A in
   both pairs.
-- **Class: memory-sensitive,** with neighbors, by the second part of class 1 (`confirm` does
-  not repeat at 1 GiB). The facts: at 1 GiB, 2,216 to 2,857 limit events and 0.15 to 0.23 GB
-  read; at 4 GiB, none. In both sets A2 was faster than A1 (N_A 0.94 to 0.95), and in the
-  second set B2 was slower than B1.
+- **Class: memory-sensitive by R5, with neighbors, cause not shown.** The class follows from
+  the second part of class 1 (`confirm` does not repeat at 1 GiB).
+- Limit of this result: R5 compares the outer runs (A1, A2) with the inner runs (B1, B2). Thus
+  it does not separate the memory size from a drift over the set. In both sets A2 was faster
+  than A1 (N_A 0.94 to 0.95). In the second set B2 was slower than B1.
+- The facts: at 1 GiB, S reads only 0.15 to 0.23 GB, with 2,216 to 2,857 limit events and an
+  I/O stall below 1 %. At 4 GiB it has no limit event and no read.
 
 ### Cell L
 
@@ -312,7 +342,7 @@ are 0.983 to 1.012. Thus each measure of L is "not valid in 2 sets".
 
 - **Class: inconclusive.**
 - Recorded, not judged (set 2): `build_seconds` 136.2 (A1r), 92.4 (B1r), 94.2 (B2r), 136.4
-  (A2r); set 1: 123.4 (A1), 89.5 (B1). The 5 reads are 0.20 to 0.70 ms with E 0.99 to 1.01. The
+  (A2r). Set 1: 123.4 (A1), 89.5 (B1). The 5 reads are 0.20 to 0.70 ms with E 0.99 to 1.01. The
   design ratio `e_over_none` at 4 GiB (single 1.99 and 1.93, batch 2.12 and 2.12) is below its
   p25 at 1 GiB in both pairs of set 2.
 
@@ -350,33 +380,36 @@ The frequency is of `7,15` at the two snapshots. "Package throttles" is the chan
 `package_throttle_count`. The host I/O stall is the change of `/proc/pressure/io` (some) over
 the span of the snapshots. "Disk less database" is the change of the `nvme0n1` line less the
 bytes of the database. The runner CPU stall is the change of `cpu.pressure` (some) of the
-runner. "no CPU list" is a container of another run (`frosty_boyd`) with no CPU list.
+runner. "by start event" is a neighbor seen only by its start event, which records no CPU
+list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`,
+`focused_aryabhata`, `jolly_lichterman` and `upbeat_joliot`, and `4,12` for
+`nostalgic_jackson`. "start event only" is such a neighbor that no snapshot shows.
 
-| Run                      | Neighbors seen                                 | Busy 4,12 | Busy 5,13 | Busy 6,14 | Busy 0-3,8-11 | Frequency 7,15 (MHz) | Package throttles | Host I/O stall | Disk less database             | MemAvailable (GiB) | Runner CPU stall |
-| ------------------------ | ---------------------------------------------- | --------- | --------- | --------- | ------------- | -------------------- | ----------------- | -------------- | ------------------------------ | ------------------ | ---------------- |
-| `mem-c-a1-2026-12-22`    | alone                                          | 0.1 %     | 0.0 %     | 0.0 %     | 31.0 %        | 800/800 to 800/800   | 0                 | 1.5 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.9       | 0.2 s            |
-| `mem-c-a2-2026-12-22`    | alone                                          | 0.1 %     | 0.0 %     | 0.0 %     | 31.0 %        | 800/800 to 800/800   | 2                 | 1.0 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.8       | 0.2 s            |
-| `mem-c-b1-2026-12-22`    | alone                                          | 0.1 %     | 0.0 %     | 0.0 %     | 30.9 %        | 800/800 to 800/800   | 0                 | 0.7 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.8       | 0.2 s            |
-| `mem-c-b2-2026-12-22`    | alone                                          | 0.0 %     | 0.0 %     | 0.0 %     | 30.6 %        | 800/800 to 800/800   | 0                 | 0.9 %          | read 0.0 GB, written 0.2 GB    | 54.8 to 54.8       | 0.2 s            |
-| `mem-c-pilot-2026-12-22` | alone                                          | 0.1 %     | 0.0 %     | 0.0 %     | 28.0 %        | 800/800 to 800/800   | 0                 | 2.8 %          | read 0.0 GB, written 0.4 GB    | 54.9 to 54.8       | 0.1 s            |
-| `mem-l-a1-2026-12-22`    | with neighbors (5,13; no CPU list)             | 0.1 %     | 44.1 %    | 0.1 %     | 26.5 %        | 800/800 to 800/800   | 2477              | 8.6 %          | read 11.6 GB, written 16.2 GB  | 54.1 to 54.2       | 0.0 s            |
-| `mem-l-a1r-2026-12-22`   | with neighbors (5,13; no CPU list)             | 0.1 %     | 37.7 %    | 0.1 %     | 25.5 %        | 800/800 to 800/800   | 1703              | 11.4 %         | read 34.0 GB, written 29.2 GB  | 54.8 to 54.1       | 0.0 s            |
-| `mem-l-a2r-2026-12-22`   | with neighbors (5,13)                          | 0.2 %     | 37.0 %    | 0.2 %     | 24.9 %        | 800/800 to 800/800   | 2116              | 15.6 %         | read 81.1 GB, written 76.9 GB  | 54.2 to 54.1       | 0.0 s            |
-| `mem-l-b1-2026-12-22`    | with neighbors (5,13)                          | 0.2 %     | 28.7 %    | 0.1 %     | 23.8 %        | 800/800 to 800/800   | 916               | 10.5 %         | read 29.8 GB, written 52.3 GB  | 54.2 to 54.9       | 0.0 s            |
-| `mem-l-b1r-2026-12-22`   | with neighbors (5,13)                          | 0.2 %     | 33.4 %    | 0.2 %     | 24.7 %        | 800/800 to 800/800   | 2731              | 13.1 %         | read 47.7 GB, written 68.2 GB  | 54.1 to 54.2       | 0.0 s            |
-| `mem-l-b2r-2026-12-22`   | with neighbors (5,13)                          | 0.1 %     | 36.8 %    | 0.2 %     | 25.7 %        | 800/800 to 800/4606  | 2263              | 12.1 %         | read 50.7 GB, written 62.9 GB  | 53.5 to 54.3       | 0.0 s            |
-| `mem-s-a1-2026-12-22`    | with neighbors (4,12; 5,13; no CPU list)       | 26.7 %    | 36.6 %    | 0.1 %     | 27.5 %        | 800/800 to 800/800   | 1331              | 23.8 %         | read 181.9 GB, written 35.4 GB | 53.6 to 53.6       | 0.0 s            |
-| `mem-s-a1r-2026-12-22`   | with neighbors (5,13)                          | 0.1 %     | 49.4 %    | 0.0 %     | 27.8 %        | 800/800 to 800/800   | 588               | 3.5 %          | read 15.3 GB, written 26.5 GB  | 54.1 to 54.1       | 0.0 s            |
-| `mem-s-a2-2026-12-22`    | with neighbors (5,13; no CPU list)             | 0.1 %     | 49.9 %    | 0.0 %     | 28.1 %        | 800/800 to 800/800   | 1956              | 3.7 %          | read 32.0 GB, written 36.4 GB  | 54.2 to 54.2       | 0.0 s            |
-| `mem-s-a2r-2026-12-22`   | with neighbors (4,12; 5,13; 6,14; no CPU list) | 14.5 %    | 7.8 %     | 2.8 %     | 25.2 %        | 800/800 to 800/800   | 111               | 1.1 %          | read 0.2 GB, written 5.6 GB    | 53.2 to 54.7       | 0.0 s            |
-| `mem-s-b1-2026-12-22`    | with neighbors (4,12; 5,13)                    | 8.0 %     | 49.8 %    | 0.1 %     | 27.8 %        | 800/800 to 800/800   | 1426              | 11.0 %         | read 94.9 GB, written 46.5 GB  | 53.5 to 54.3       | 0.0 s            |
-| `mem-s-b1r-2026-12-22`   | with neighbors (5,13)                          | 0.1 %     | 51.3 %    | 0.0 %     | 29.5 %        | 800/800 to 800/800   | 1025              | 3.1 %          | read 31.0 GB, written 34.7 GB  | 54.1 to 54.1       | 0.0 s            |
-| `mem-s-b2-2026-12-22`    | with neighbors (5,13; no CPU list)             | 0.1 %     | 46.8 %    | 0.0 %     | 27.9 %        | 800/800 to 800/800   | 1614              | 4.3 %          | read 37.8 GB, written 38.6 GB  | 54.3 to 54.3       | 0.0 s            |
-| `mem-s-b2r-2026-12-22`   | with neighbors (4,12; 5,13; no CPU list)       | 25.7 %    | 52.2 %    | 15.3 %    | 31.3 %        | 800/4606 to 800/800  | 640               | 2.8 %          | read 34.5 GB, written 42.2 GB  | 54.1 to 53.3       | 0.0 s            |
+| Run                      | Neighbors seen                                                     | Busy 4,12 | Busy 5,13 | Busy 6,14 | Busy 0-3,8-11 | Frequency 7,15 (MHz) | Package throttles | Host I/O stall | Disk less database             | MemAvailable (GiB) | Runner CPU stall |
+| ------------------------ | ------------------------------------------------------------------ | --------- | --------- | --------- | ------------- | -------------------- | ----------------- | -------------- | ------------------------------ | ------------------ | ---------------- |
+| `mem-c-a1-2026-12-22`    | alone                                                              | 0.1 %     | 0.0 %     | 0.0 %     | 31.0 %        | 800/800 to 800/800   | 0                 | 1.5 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.9       | 0.2 s            |
+| `mem-c-a2-2026-12-22`    | alone                                                              | 0.1 %     | 0.0 %     | 0.0 %     | 31.0 %        | 800/800 to 800/800   | 2                 | 1.0 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.8       | 0.2 s            |
+| `mem-c-b1-2026-12-22`    | alone                                                              | 0.1 %     | 0.0 %     | 0.0 %     | 30.9 %        | 800/800 to 800/800   | 0                 | 0.7 %          | read 0.0 GB, written 0.3 GB    | 54.8 to 54.8       | 0.2 s            |
+| `mem-c-b2-2026-12-22`    | alone                                                              | 0.0 %     | 0.0 %     | 0.0 %     | 30.6 %        | 800/800 to 800/800   | 0                 | 0.9 %          | read 0.0 GB, written 0.2 GB    | 54.8 to 54.8       | 0.2 s            |
+| `mem-c-pilot-2026-12-22` | alone                                                              | 0.1 %     | 0.0 %     | 0.0 %     | 28.0 %        | 800/800 to 800/800   | 0                 | 2.8 %          | read 0.0 GB, written 0.4 GB    | 54.9 to 54.8       | 0.1 s            |
+| `mem-l-a1-2026-12-22`    | with neighbors (5,13; 5,13 by start event)                         | 0.1 %     | 44.1 %    | 0.1 %     | 26.5 %        | 800/800 to 800/800   | 2477              | 8.6 %          | read 11.6 GB, written 16.2 GB  | 54.1 to 54.2       | 0.0 s            |
+| `mem-l-a1r-2026-12-22`   | with neighbors (5,13; 5,13 by start event)                         | 0.1 %     | 37.7 %    | 0.1 %     | 25.5 %        | 800/800 to 800/800   | 1703              | 11.4 %         | read 34.0 GB, written 29.2 GB  | 54.8 to 54.1       | 0.0 s            |
+| `mem-l-a2r-2026-12-22`   | with neighbors (5,13)                                              | 0.2 %     | 37.0 %    | 0.2 %     | 24.9 %        | 800/800 to 800/800   | 2116              | 15.6 %         | read 81.1 GB, written 76.9 GB  | 54.2 to 54.1       | 0.0 s            |
+| `mem-l-b1-2026-12-22`    | with neighbors (5,13)                                              | 0.2 %     | 28.7 %    | 0.1 %     | 23.8 %        | 800/800 to 800/800   | 916               | 10.5 %         | read 29.8 GB, written 52.3 GB  | 54.2 to 54.9       | 0.0 s            |
+| `mem-l-b1r-2026-12-22`   | with neighbors (5,13)                                              | 0.2 %     | 33.4 %    | 0.2 %     | 24.7 %        | 800/800 to 800/800   | 2731              | 13.1 %         | read 47.7 GB, written 68.2 GB  | 54.1 to 54.2       | 0.0 s            |
+| `mem-l-b2r-2026-12-22`   | with neighbors (5,13)                                              | 0.1 %     | 36.8 %    | 0.2 %     | 25.7 %        | 800/800 to 800/4606  | 2263              | 12.1 %         | read 50.7 GB, written 62.9 GB  | 53.5 to 54.3       | 0.0 s            |
+| `mem-s-a1-2026-12-22`    | with neighbors (4,12; 5,13; 5,13 by start event)                   | 26.7 %    | 36.6 %    | 0.1 %     | 27.5 %        | 800/800 to 800/800   | 1331              | 23.8 %         | read 181.9 GB, written 35.4 GB | 53.6 to 53.6       | 0.0 s            |
+| `mem-s-a1r-2026-12-22`   | with neighbors (5,13)                                              | 0.1 %     | 49.4 %    | 0.0 %     | 27.8 %        | 800/800 to 800/800   | 588               | 3.5 %          | read 15.3 GB, written 26.5 GB  | 54.1 to 54.1       | 0.0 s            |
+| `mem-s-a2-2026-12-22`    | with neighbors (5,13; 5,13 by start event)                         | 0.1 %     | 49.9 %    | 0.0 %     | 28.1 %        | 800/800 to 800/800   | 1956              | 3.7 %          | read 32.0 GB, written 36.4 GB  | 54.2 to 54.2       | 0.0 s            |
+| `mem-s-a2r-2026-12-22`   | with neighbors (4,12; 5,13; 6,14; start event only)                | 14.5 %    | 7.8 %     | 2.8 %     | 25.2 %        | 800/800 to 800/800   | 111               | 1.1 %          | read 0.2 GB, written 5.6 GB    | 53.2 to 54.7       | 0.0 s            |
+| `mem-s-b1-2026-12-22`    | with neighbors (4,12; 5,13)                                        | 8.0 %     | 49.8 %    | 0.1 %     | 27.8 %        | 800/800 to 800/800   | 1426              | 11.0 %         | read 94.9 GB, written 46.5 GB  | 53.5 to 54.3       | 0.0 s            |
+| `mem-s-b1r-2026-12-22`   | with neighbors (5,13)                                              | 0.1 %     | 51.3 %    | 0.0 %     | 29.5 %        | 800/800 to 800/800   | 1025              | 3.1 %          | read 31.0 GB, written 34.7 GB  | 54.1 to 54.1       | 0.0 s            |
+| `mem-s-b2-2026-12-22`    | with neighbors (5,13; 5,13 by start event)                         | 0.1 %     | 46.8 %    | 0.0 %     | 27.9 %        | 800/800 to 800/800   | 1614              | 4.3 %          | read 37.8 GB, written 38.6 GB  | 54.3 to 54.3       | 0.0 s            |
+| `mem-s-b2r-2026-12-22`   | with neighbors (4,12; 4,12 by start event; 5,13; start event only) | 25.7 %    | 52.2 %    | 15.3 %    | 31.3 %        | 800/4606 to 800/800  | 640               | 2.8 %          | read 34.5 GB, written 42.2 GB  | 54.1 to 53.3       | 0.0 s            |
 
 - The C runs had no neighbor seen. Each S and L run had a `bench` run on `5,13`, and some had
   a micro run on `4,12`.
-- The package throttle count rose by 916 to 2,731 in each run with neighbors, and by 0 to 2 in
+- The package throttle count rose by 111 to 2,731 in each run with neighbors, and by 0 to 2 in
   each run alone.
 
 ### Decision
@@ -386,9 +419,12 @@ runner. "no CPU list" is a container of another run (`frosty_boyd`) with no CPU 
 - Limit: no cell of 10,000,000 rows was measured in a capacity run. At 1 GiB, the C read with
   1,000,000 rows reached the limit only in A1, and A2 at 1 GiB had no limit event.
 - `MEMORY` of `make bench-micro` stays 1. No design ratio of S is outside its range at A. The
-  rule does not apply to L, because its sets are not valid. A step that builds more data than
-  the memory size, as `aggregates` with 10,000,000 events (5.3 GB), is the class to measure
-  again; its batch control at 4 GiB is the first fault to find.
+  rule does not apply to L, because its sets are not valid.
+- The L values, not judged: `e_over_none` of the single append is 2.40 to 3.00 at 1 GiB and
+  1.93 to 2.04 at 4 GiB, in both sets. `build_seconds` gives E 0.679 and 0.691 in set 2. A step
+  that builds more data than the memory size, as `aggregates` with 10,000,000 events (5.3 GB),
+  is the class to measure again. The first fault to find is its batch control at 4 GiB. Item
+  `memory-calibration-follow-up` holds this work.
 
 ### Runtime and observed use
 
@@ -396,13 +432,13 @@ runner. "no CPU list" is a container of another run (`frosty_boyd`) with no CPU 
   minutes: set S, set L, the pilot of C, set C, set L again) and cycle 2 (40 minutes: set S
   again). The estimate was about 2.0 hours.
 - Runs: 19 adapter runs (14 micro runs, 4 capacity runs, the pilot of C), and one smoke run.
-  Each run of S took 566 to 575 s, of L 380 to 474 s, and of C 58 to 60 s.
+  Each run of S took 552 to 602 s, of L 380 to 474 s, and of C 58 to 60 s.
 - AI work: about 350k tokens (estimate of the session).
 
-| Resource | Configured limit                | Observed use                                                   |
-| -------- | ------------------------------- | -------------------------------------------------------------- |
-| CPU      | `7,15`, no quota; runner 2 CPUs | 2 logical CPUs; the runner CPU stall 0.0 to 0.2 s for each run |
-| RAM      | 1 GiB and 4 GiB; runner 2 GiB   | `memory_peak` 4,096 MiB (L at 4 GiB), 2,010 MiB (S at 4 GiB)   |
-| Storage  | none                            | not read; MemAvailable stayed 53.5 to 54.9 GiB                 |
-| Time     | 30 minutes each run             | 575 s at most                                                  |
-| I/O      | none                            | L at 1 GiB: 30.5 GB read and 32.4 GB written at most           |
+| Resource | Configured limit                | Observed use                                                                    |
+| -------- | ------------------------------- | ------------------------------------------------------------------------------- |
+| CPU      | `7,15`, no quota; runner 2 CPUs | 2 logical CPUs; the runner CPU stall 0.0 to 0.2 s for each run                  |
+| RAM      | 1 GiB and 4 GiB; runner 2 GiB   | `memory_peak` 4,096 MiB (L at 4 GiB), 2,010 MiB (S at 4 GiB)                    |
+| Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts); MemAvailable 53.5 to 54.9 GiB |
+| Time     | 30 minutes each run             | 575 s at most                                                                   |
+| I/O      | none                            | L at 1 GiB: 30.5 GB read and 32.4 GB written at most                            |
