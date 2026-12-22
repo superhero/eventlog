@@ -2,7 +2,7 @@
 -- numeric order of the JSON keys, and the time ranges of a log whose times are not in ID order.
 BEGIN;
 SELECT
-  plan (14);
+  plan (15);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-id-form","event":"created","schema":{"type":"object"}}'::JSONB);
 -- The key accepts only the one text form. Each insert gives its connection, so the trigger
 -- of the connection does not give the event a new ID.
@@ -36,6 +36,7 @@ SELECT
 -- The JSON keys of an assignment pass are sorted as numbers. Two groups wait for one event each,
 -- and the two IDs are on both sides of the next power of ten above the IDs of the setup, so
 -- their text order is the reverse of their order (P - 1 and P + 1).
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-id-form-recent","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-id-order","event":"a","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-id-order","event":"b","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-id-order-a', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-id-order-a","aggregate":"qa-id-order","event":"a","version":"1.0"}'::JSONB);
@@ -115,8 +116,28 @@ SELECT
   results_eq ($$SELECT e.event_body ->> 'event_id' FROM log AS e WHERE e.event = 'event assigned' AND e.event_body #>> '{consumer_group_names,0}' LIKE 'qa-id-order-%' ORDER BY e.event_id$$, $$SELECT o.event_id::TEXT FROM qa_id_form_order AS o ORDER BY o.event_id$$, 'the pass assigns the waiting events in the order of their IDs, not of their text');
 -- Events whose times are not in ID order. The statistics read the time, so an event with an
 -- old time and a high ID is not in a recent day or week.
+-- The late event is between two recent events, so the search of the lower bound ends below it,
+-- and only the filter on the time keeps it out.
+INSERT INTO log (event_id, aggregate, root, event, version, event_body, recorded_at)
+  VALUES (pg_catalog.nextval('log_event_id'), 'qa-id-form-recent', 'before', 'created', '1.0', '{}', pg_catalog.now());
 INSERT INTO log (event_id, aggregate, root, event, version, event_body, recorded_at)
   VALUES (pg_catalog.nextval('log_event_id'), 'qa-id-form', 'late', 'created', '1.0', '{}', pg_catalog.now() - INTERVAL '30 days');
+INSERT INTO log (event_id, aggregate, root, event, version, event_body, recorded_at)
+  VALUES (pg_catalog.nextval('log_event_id'), 'qa-id-form-recent', 'after', 'created', '1.0', '{}', pg_catalog.now());
+SELECT
+  ok
+  (
+    (
+      SELECT
+        event_id_lower_bound (pg_catalog.now() - INTERVAL '7 days') <= l.event_id
+      FROM
+        log AS l
+      WHERE
+        l.aggregate = 'qa-id-form'
+        AND l.root = 'late'
+    ),
+      'the lower bound of the recent days is at or below the late event, so the filter on the time decides'
+  );
 SELECT
   is_empty ($$SELECT * FROM statistics_read_events (7) AS s WHERE s.aggregate = 'qa-id-form'$$, 'an event with a high ID and an old time is not in the recent days');
 SELECT
