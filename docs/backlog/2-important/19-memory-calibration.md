@@ -11,8 +11,9 @@ event is not a proof of disk reads. The reports now give the memory facts as cha
   - capacity-and-latency-on-reserved-cpus
 - **Started:** 2026-12-22
 - **Next step:** Do the runs of RFC 0071, "Commands", on `7,15` from a clean worktree at the
-  commit of its rules: the image, the pilot of C, then set C, set S and set L. Record the
-  results in RFC 0071, "Results". Continue at the first set that has no record there.
+  commit of its revision of 2026-12-22: the image, the pilot of C, then set C, set S and set
+  L. Record the results in RFC 0071, "Results". Continue at the first set that has no record
+  there.
 - **Done when:** the RFC gives, for each cell, the rate and its spread at 1 GiB and at one
   larger size with the same CPUs, settings and seed, the memory facts of each run, and the
   memory size of the capacity reference.

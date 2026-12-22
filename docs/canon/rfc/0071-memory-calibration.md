@@ -219,6 +219,24 @@ line is the definition of the run. The adapter line is the same run.
 - No cell of 10,000,000 rows in a capacity run (the decision of 2026-12-22).
 - No direct counter of the L3 cache or the memory bandwidth.
 
+## Revision of 2026-12-22, before the first run
+
+The coordinator decided this revision on 2026-12-22, before the first measured run. It
+replaces V2 and V3. The other rules do not change.
+
+- **Reason.** The adapter for runs at the same time refuses a run at the commit of the first
+  rules (`ad9f9a2`), because that commit does not read `QA_POSTGRES_IMAGE`. Commit `1bf35b7`
+  adds the read. The adapter also gives each set of image inputs its own tag
+  (`eventlog-qa-postgres:in-<hash>`). Thus `image.commit` of the receipt is the commit that
+  built the image first, not the commit of the run, and V3 cannot use it.
+- **V2, revised:** the commit of the run is the commit of this revision, which contains
+  `1bf35b7`, with a clean tree. A micro report has `commit` and `dirty`. A capacity report has
+  none, so use `commit` of the receipt.
+- **V3, revised:** `image.image_inputs` of the receipt is the hash of the image inputs of the
+  run, and the image ID of each database container (`database_containers` of the receipt) is
+  `image.id`. Record `image.built`.
+- "The commit of these rules" in "Set" and "Commands" is the commit of this revision.
+
 ## Results
 
 No measured run yet.
