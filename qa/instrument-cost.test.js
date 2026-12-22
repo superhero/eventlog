@@ -110,3 +110,31 @@ test('a pilot threshold is two times the largest quiet or steady range, at least
   assert.equal(pilotThreshold([0.01], [0.05, 0.2], 0.05), null);
   assert.equal(pilotThreshold([0.01, null], [0.06, null], 0.05), 0.05);
 });
+
+test('the rows of a cell: the rows alone, or whole balanced sets of each neighbor mode', async () =>
+{
+  const { CELLS, rowModes } = await import('./instrument-steps.js');
+  assert.deepEqual(rowModes('idle', null), Array.from({ length: CELLS.idle.rows }, () => null));
+  assert.equal(rowModes('busy', null).length, 30);
+  // 1 set of 6 rows of each mode in the idle cell, 2 in the busy cell.
+  assert.deepEqual(rowModes('idle', '6,14'), [...Array(6).fill('quiet'), ...Array(6).fill('steady'), ...Array(6).fill('on-control')]);
+  assert.equal(rowModes('busy', '6,14').length, 36);
+  assert.equal(rowModes('busy', '6,14').filter(mode => mode === 'on-control').length, 12);
+});
+
+test('the summary of a cell gives each state its differences and outcome, with K for the control', async () =>
+{
+  const { cellSummary } = await import('./instrument-steps.js');
+  const window = (usage, reads = 0, neighbor = 0) => ({ usage_usec: usage, reads, neighbor_usec: neighbor, ms: 20000, mean_frequency_khz: 4700000 });
+  // The control is 20 µs above none in each row, 1 µs for each of K = 20 reads. host costs
+  // 100 µs for each read; sql has a row with no read.
+  const rows = [0, 1, 2, 3].map(index => ({ none: window(1000), control: window(1020), host: window(3000, 20), sql: window(1000 + 20 * 2000, index ? 20 : 0), exec: window(1000, 20), span: window(1000, 20) }));
+  const summary = cellSummary(rows, { cpu: 'usage_usec' }, 20, { neighbor_share: 0.05, mean_frequency_khz: null });
+  assert.deepEqual([summary.cpu.control.median, summary.cpu.control.valid], [1, true]);
+  assert.deepEqual([summary.cpu.states.host.median, summary.cpu.states.host.outcome], [100, 'below']);
+  assert.deepEqual([summary.cpu.states.sql.missing, summary.cpu.states.sql.outcome], [1, 'inconclusive']);
+  assert.equal(summary.cpu.changed_rows, 0);
+  // A neighbor that uses 0.05 of one core in one window of each row changes each row.
+  const busy = rows.map(row => ({ ...row, host: { ...row.host, neighbor_usec: 1000000 } }));
+  assert.equal(cellSummary(busy, { cpu: 'usage_usec' }, 20, { neighbor_share: 0.05, mean_frequency_khz: null }).cpu.changed_rows, 4);
+});

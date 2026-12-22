@@ -13,13 +13,14 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
+import { instrumentStep } from './instrument-steps.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory', '--neighbor'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -29,6 +30,9 @@ const ROUNDS = 40;
 // CGROUP_PARENT=...), or null (RFC 0061).
 const CPUSET = cpuList(option('--cpuset'));
 const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
+// The CPU list of the synthetic neighbor of the instrument steps (make bench-micro NEIGHBOR=...),
+// or null (RFC 0072, the pilot).
+const NEIGHBOR = cpuList(option('--neighbor'));
 // The CPU quota of the database container (make bench-micro CPU=...): the project limit, or no
 // quota with a CPU list.
 const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
@@ -55,9 +59,9 @@ const SIZES = sizes(option('--sizes'));
 // The cells of the due-drain and due-read steps (make bench-micro CELLS=...), or null for their
 // default cells.
 const CELLS = dueCells(option('--cells'));
-// The time budget of the due-drain and due-read steps in minutes (make bench-micro BUDGET=...),
-// or null for no budget. When the budget is used up, the steps stop their cells and write their
-// report.
+// The time budget of the due-drain, due-read and instrument steps in minutes (make bench-micro
+// BUDGET=...), or null for no budget. When the budget is used up, the due steps stop their cells
+// and write their report, and an instrument step stops after the row in progress.
 const budgetMinutes = value =>
 {
   if (value === null) return null;
@@ -102,10 +106,12 @@ const STEPS = {
   'due-read-vacuum': 'due-read with autovacuum on for consumer_queues, to show if it removes the cost of the assigned index entries (RFC 0062, diagnostic). Only when STEP names it',
   'event-id': 'the sequential event ID: uuidv7 () against nextval () with a cache of 1 and of 32, in 1 and in 8 sessions, and one append into copies of the log, the projection aggregates and the queues with a UUID key, a BIGINT key with the time of the clock or of the transaction, a BIGINT key with a UUID too, and a NUMERIC key with integers or with fractional positions (RFC 0056)',
   'plv8-threads': 'the threads and the memory of a plv8 connection: the tasks and the memory of each server process before and after one call, with no plv8, with plv8 alone, after one write, and with plv8.v8_flags, at 1, 10 and 100 connections (RFC 0068). Only when STEP names it. It needs MAX_CONNECTIONS=130 or more',
+  'instrument-idle': 'the cost of each read of the counters in an idle database: none, a control, and 20 reads of the host, sql or exec collector or of the span counters in a window of 20 s (RFC 0072). Only when STEP names it. It needs CPUSET',
+  'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 20 reads of each collector or of the span counters in a window of 4 s (RFC 0072). Only when STEP names it. It needs CPUSET',
   'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, with a NUMERIC key with integers or with fractional positions, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -115,6 +121,7 @@ if (unknown.length || !requested.length)
   process.exit(1);
 }
 const selected = new Set(requested);
+if (NEIGHBOR && !selected.has('instrument-idle') && !selected.has('instrument-busy')) throw new Error('--neighbor: only the steps instrument-idle and instrument-busy have a neighbor');
 // The log sizes of the dead-letter-sort step, in millions of events (SIZES=...): integers from
 // 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
 const deadLetterSizes = value =>
@@ -3849,7 +3856,7 @@ try
   // RFC 0049. Only this benchmark gives the owner the statistics role again, so that design a
   // sees the stand-in connections.
   if (selected.has('closed-check')) await client.query("GRANT pg_read_all_stats TO owner_log;");
-  if (selected.has('validation')) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-micro\",\"event\":\"created\",\"schema\":{\"type\":\"object\",\"required\":[\"order_id\"],\"properties\":{\"order_id\":{\"type\":\"integer\"},\"customer\":{\"type\":\"string\"},\"padding\":{\"type\":\"string\"}}}}'::JSONB);");
+  if (selected.has('validation') || selected.has('instrument-busy')) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-micro\",\"event\":\"created\",\"schema\":{\"type\":\"object\",\"required\":[\"order_id\"],\"properties\":{\"order_id\":{\"type\":\"integer\"},\"customer\":{\"type\":\"string\"},\"padding\":{\"type\":\"string\"}}}}'::JSONB);");
   // Eight stand-in consumers on the server processes stay open. Each group has the first 1, 4
   // or 8. The two designs are copies of the check: b is the lineage function, and a reads the
   // activity directly. The assignment calls the design that
@@ -5717,6 +5724,9 @@ FROM
   // The threads and the memory of a plv8 connection (RFC 0068). It runs last in this server, so
   // the processes of the other steps are gone.
   const plv8ThreadsReport = selected.has('plv8-threads') ? await plv8Threads({ uri: container.getConnectionUri(), admin: client, memoryGiB: limits.memoryGiB }) : {};
+  // The cost of each instrument (RFC 0072), in the main server, before its end.
+  const instrumentReport = {};
+  for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
   // The end of the main server, before the registration step.
   const shownMaxConnections = (await client.query("SHOW max_connections;")).rows[0].max_connections;
   const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
@@ -5760,7 +5770,7 @@ FROM
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...plv8ThreadsReport, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...plv8ThreadsReport, ...instrumentReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;

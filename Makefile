@@ -177,7 +177,7 @@ bench-compare: node_modules/.package-lock.json
 		$(if $(MODE),--mode $(MODE)) $(if $(VARY),--vary $(VARY))
 
 bench-micro: qa-build
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY)) $(if $(NEIGHBOR),--neighbor $(NEIGHBOR))
 
 bench-latency: qa-build
 	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) \
@@ -517,7 +517,7 @@ PERFORMANCE
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB] [NEIGHBOR=list]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -664,7 +664,11 @@ PERFORMANCE
       BUDGET sets the time of the due-drain and due-read steps in minutes,
       from their start. When it is used up, the steps stop their cells, run
       the drift check, and write the report. After each repeat, the report
-      so far is in OUTPUT, with status "partial".
+      so far is in OUTPUT, with status "partial". In instrument-idle and
+      instrument-busy, BUDGET stops the step after the row in progress.
+      NEIGHBOR gives the CPUs of a synthetic neighbor of instrument-idle and
+      instrument-busy: a second database with load, for the pilot of
+      RFC 0072, for example NEIGHBOR=6,14 with CPUSET=7,15.
       When: to compare designs of one step. Run one step alone, when no other
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and

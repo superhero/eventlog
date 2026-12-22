@@ -66,6 +66,7 @@ Feature: The plan of each make target
       | bench-micro       | CPU=2                                   | --cpu 2                                      |
       | bench-micro       | CELLS=1000x1,10000x10                   | --cells 1000x1,10000x10                      |
       | bench-micro       | BUDGET=60                               | --budget 60                                  |
+      | bench-micro       | NEIGHBOR=6,14                           | --neighbor 6,14                              |
       | bench-micro       | CPUSET=4-6                              | --cpuset 4-6                                 |
       | bench-micro       | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench-micro       | MEMORY=4                                | --memory 4                                   |
