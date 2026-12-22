@@ -177,6 +177,13 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    each run with `CPUSET`, the adapter reads `/proc/stat` two times, 1 s apart. It refuses the
    run when the busy share of a CPU of the run or its SMT sibling is above 5 % (the limit of
    step 4, `GATE_LIMIT`).
+9. **Give the generator its own pair.** A `bench` or `latency` run gives its benchmark
+   process (the generator) its own pair with `--runner-cpuset`, for example
+   `--cpuset 4,12 --runner-cpuset 5,13`. Rules 2 and 8 apply to the two lists. The report
+   records the generator in `environment.generator`: its CPU list in effect, its label, and
+   each CPU of the database or a sibling that it can use (RFC 0061, "Session of 2026-12-22:
+   rules of item 17", R3). Item 21 adds `--runner-cpuset` to the adapter. Until then, the
+   generator runs in the runner service, outside `bench.slice`.
 
 ## The reservation service
 
