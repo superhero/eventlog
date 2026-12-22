@@ -1,7 +1,8 @@
 # RFC 0035: Pacing and scheduled work
 
-2026-11-23 · Developer and Claude Code · Outcome: accepted, design revised 2026-11-28, built
-2026-11-29 (ADR E04), measured
+2026-11-23 to 2026-12-22 · Developer and Claude Code · Outcome: accepted, design revised
+2026-11-28, built 2026-11-29 (ADR E04), measured, event-driven pacing planned 2026-12-22
+(issue #30)
 
 Item 9 of the open items. Designs properties P (pacing) and Q (scheduled work) of RFC 0022.
 
@@ -1166,7 +1167,8 @@ D²/(2k). "Before" is the median of 2026-12-12.
 
 **Open, for the developer:**
 
-- Accept or reject the runs of 2026-12-12 and of 2026-12-13.
+- Accept or reject the runs of 2026-12-12 and of 2026-12-13. "Event-driven pacing (issue
+  #30, 2026-12-22)" gives a recommendation.
 - Cell 100000x10 has no valid result. Its 6 repeats of this set are from 216.7 to 221.9 s.
 - The noise control: the name of the group causes its bias. See "Result of the diagnostic
   of the noise control". Method change 14 is rejected (developer, 2026-12-13).
@@ -1392,3 +1394,214 @@ decides. Runs 4 and 5 are not needed (stop rule).
   load of 5 to 10" above does not agree with these records.
 - Note on the result of 2026-11-29: run 3 shows the quota period, not the host load, as the
   main source of the control spread.
+
+## Event-driven pacing (issue #30, 2026-12-22)
+
+### Job
+
+[Issue #30](https://github.com/superhero/eventlog/issues/30) asks: can the transition that
+frees capacity also start the next assignment of due work, so that a free consumer does not
+wait for the next pacer round? The rolling assignment limit must stay absolute, also after a
+downtime. The preference of the developer: the smallest design that removes the waiting that
+is not necessary, and keeps the hard limit. The key decision: continuation in PostgreSQL, or
+a dedicated listener.
+
+This section gives the facts, the options, the evidence plan and the baseline of main. It
+does not change the design.
+
+### Facts
+
+#### Why the drain stops between two assignments
+
+- A confirmation (`lineage/0060:12`) calls `consumer_queues_assign_waiting` with no clock.
+  With no clock, the routine reads only work with no due time (`lineage/0057`). Only the step
+  (`lineage/0118:42`) gives a clock, so only the step assigns due work.
+- The pacer sleeps 100 ms after each round (`lineage/0142:107`). It runs 55 s in each minute,
+  and its job is `* * * * *` (`lineage/0143:7`).
+- Part B of 2026-12-12 (commit `f33f31a`, the read before RFC 0062): 10000x1 1219.4 s (8.2
+  events each second), 10000x10 132.4 s, 10000x100 21.7 s. RFC 0062 measured only the
+  isolated read: 10000x1 from 38.99 s to 25.33 s.
+
+#### The callers of the assignment now
+
+| Caller                                                | File               | Clock |
+| ----------------------------------------------------- | ------------------ | ----- |
+| A publication                                         | `lineage/0035:30`  | no    |
+| A publication of the index builder                    | `lineage/0099:29`  | no    |
+| A registration                                        | `lineage/0058:12`  | no    |
+| A confirmation                                        | `lineage/0060:12`  | no    |
+| An unregistration                                     | `lineage/0047:65`  | no    |
+| A closure by the connection watcher                   | `lineage/0180:106` | no    |
+| A coordination event with a consumer group, by append | `lineage/0008:148` | no    |
+| The same, by the checked append                       | `lineage/0153:69`  | no    |
+| The step of the pacer                                 | `lineage/0118:42`  | yes   |
+
+- A finalization frees no capacity now (issue #25).
+- The window check is in the same routine, under the group lock, for each caller. A clock
+  that is older than the real time counts more stored times, so it assigns less, never more.
+
+#### The waiting conditions of the issue, and what handles each one now
+
+| Waiting condition                         | Next useful wake-up                                        | Now                                     |
+| ----------------------------------------- | ---------------------------------------------------------- | --------------------------------------- |
+| Future work, or a recurring schedule      | The earliest due time, or a change that moves it earlier   | The next pacer round                    |
+| A full rolling window                     | The first slot release, by the boundary rule of the window | The next pacer round                    |
+| No free consumer, or no backpressure slot | A change of the capacity, with the deadlines still active  | A transition with no clock: no due work |
+| An expiry or a failed operation           | The earliest deadline or retry time                        | The next pacer round, and the back-off  |
+
+#### LISTEN and NOTIFY (PostgreSQL 18)
+
+- LISTEN: "first execute (and commit!) that command, then in a new transaction inspect the
+  database state as needed by the application logic, then rely on notifications to find out
+  about subsequent changes to the database state."
+- NOTIFY: no delivery "until and unless the transaction is committed". A listener in a
+  transaction gets it only "just after the transaction is completed". The same channel and
+  payload in one transaction give one event, and "notifications from different transactions
+  will never get folded". A full queue (8 GB) makes "transactions calling NOTIFY ... fail at
+  commit". A session that listens and stays in a transaction stops the cleanup of the queue.
+- libpq: "You can use select() to wait for data to arrive from the server".
+- The documentation gives no wait for a notification inside the server. Thus, in the
+  database, time-only work is a poll or a computed sleep, and a wait on a signal needs a
+  client process.
+
+#### Known costs of a job each second
+
+- `job-interval` (RFC 0058, "Benchmark results"): a fixed job of 1 s costs 0.838 % of one core
+  (0.523 to 0.972 %), against the limit of 1 % of RFC 0057, run e. 2 of 8 windows were above
+  1 %. Each start of a pg_cron job costs about 8 ms of CPU.
+- PS8 of this RFC: each job run that appends adds one "connection registered" (ADR B05).
+- ADR E03: PostgreSQL serializes the commits of all transactions that notify.
+- Not verified: the depth of the run queue of pg_cron (RFC 0058, "Job timing").
+
+### Documents that record the rule now
+
+"Only the step assigns due work" is in this RFC ("Consequences"), RFC 0062 (decision 4), ADR
+E04 ("One system job"), the comment of `lineage/0057`, the scenario "Only the step assigns
+due work" and `tests/pgtap/due-work.sql`. A design that assigns due work at a transition
+changes each of them. A listener that is adopted also changes ADR A12. A new worker changes
+the worker count of SOP 0008.
+
+### Options
+
+#### Part 1, a change of the capacity
+
+- **C0:** main.
+- **C1, inline:** the transition assigns due work whose time has passed. It reads a clock
+  under the group lock, after one indexed probe of `consumer_queues_due`. The expiry stays
+  with the timer.
+- **C2, signalled:** the transition sends one NOTIFY with no payload. C2 has an effect only
+  with a listener, because nothing in the database can wait for it.
+
+#### Part 2, time
+
+- **T0:** main (100 ms, 55 s).
+- **T1:** the same job. No sleep after a round with progress. Else a sleep to the next
+  wake-up, from a companion query, with a cap.
+- **T2:** a pg_cron job with one pass, at an interval of seconds.
+- **L:** a client that is used only in QA, with LISTEN and a timeout from the database time.
+
+**Part 3, ownership:** one limited turn through a narrow routine, with no clock parameter and
+no owner login. A pg_cron sweep covers a runner that stopped.
+
+**Recommendation (Claude Code), before the evidence: C1 with T1.** pg_cron stays the only
+runner, so ADR A12 does not change. L is built only as a reference for the measurement. A
+listener that is used only in QA is evidence; only its adoption needs the decision on ADR A12.
+The developer decides after the runs.
+
+### Rule for the prototypes
+
+Each variant is a design for the benchmark only, which the harness installs, as
+`qa/due-read-old.sql` (SOP 0006, "Scenarios"). Main is the reference design in the same run.
+The checks of a design run in the database of the step. They move to pgTAP, the probes and
+the feature file with the build of the design that the developer selects.
+
+### Evidence plan (set 2026-12-22, before any run)
+
+**Correctness** (the categories of issue #23)
+
+- Deterministic, with a clock parameter: the due boundary, the window boundary, no
+  assignment after a deadline, the order of RFC 0062, and one probe only for a confirmation
+  in a group with no due work.
+- Integration, synchronized on a state (SOP 0021): a confirmation against the timer for the
+  last slot, a rollback of the confirmation, a disconnect, two wake-ups for one change, a
+  runner that stopped, and a replay to the same queue.
+- Temporal, strict, on the recorded assignment times: with a pace of n in s seconds,
+  assignment i + n comes at least s seconds after assignment i. One assignment too many
+  fails. Use the window calculation of `qa/capacity-core.js`, which issues #24 and #26 name.
+  Do not write a second one.
+- No row stays without an assignment, and no row gets two assignments for one attempt.
+
+**Drain cells** (`due-drain-pacer`, with designs): 10000x1, 10000x10, 10000x100, and one
+paced cell, because "Not measured" lists a paced group. Each row of the seed is due at the
+start, so these cells measure part 1 only. A listener and a job give the same result there.
+
+**Time-only cells,** which carry the key decision:
+
+- A silent system with single future events. Lateness is the assignment time less the due
+  time.
+- A paced group with a full window. Lateness after the release of the slot, never negative.
+- An earlier due time that commits while the runner waits.
+- The idle CPU share, with the rule of RFC 0057, run e.
+
+**Timings:** the start signal to the first assignment, the first to the last assignment, and
+the last assignment to the last finalization. The rank uses the first to the last
+assignment.
+
+**Validity:**
+
+- Reserved CPUs (SOP 0019).
+- A control design (main installed again), with a ratio of 0.98 to 1.02.
+- A spread of 10 % at most, with 3 or more repeats.
+- The row Complete.
+- The row "a pacer run starts in each whole minute" changes to a rule that fits each runner.
+  This change applies only to this comparison.
+
+**Comparison rule:**
+
+- Rank the designs. Two designs differ only outside their spread. Else they are equally fit,
+  and the smaller design wins.
+- Only limits that exist apply. A call that holds the group lock for more than 750 ms removes
+  the option (the `lock_timeout` of the writers). An idle share above 1 % of one core removes
+  a runner (RFC 0057, run e). No new absolute target.
+- A listener is a measured gain only when its median lateness in the time-only cells is lower
+  than that of the best design in the database, outside both spreads. Then the developer
+  decides on ADR A12.
+
+**Predictions, recorded and not judged:** main stays limited by the round (see "Baseline of
+main"). C1: 10000x1 near 25 s from the first to the last assignment (part A of RFC 0062),
+10000x10 near 15 s, 10000x100 near 19 s.
+
+**Trade-offs, recorded:** the latency of a publication and of a confirmation in a group with no
+due work, the count of notifications, the longest hold of a lock, the turns between two busy
+groups, and the lateness of scheduled work.
+
+**Not measured:** RDS, a quota of 0.5 CPU, and the gates of issues #25 and #26 until they
+exist.
+
+### Baseline of main (set 2026-12-22, before the run)
+
+Part B of main with the read of RFC 0062. It closes the gap that the issue names. It is not
+the reference of the prototypes.
+
+- Run the step with no change, with the command of B1 of 2026-12-12. Only the commit is
+  different. Through the adapter:
+  1. Smoke, not a result: `node .agents/qa/swarm.js micro due-drain-pacer
+     due-drain-pacer-smoke-2 --cells 1000x1 --cpuset 4-6 --cgroup-parent bench.slice
+     --max-load 8 --budget 15 --timeout 25 --deadline 35`. Gate: exit 0, each self-check
+     passed, `environment.problems` is `[]`, and the cell is valid.
+  2. Run: `node .agents/qa/swarm.js micro due-drain-pacer due-drain-pacer-2026-12-22-b1
+     --cells 1000x1,10000x10,10000x100,10000x1 --cpuset 4-6 --cgroup-parent bench.slice
+     --max-load 8 --budget 50 --timeout 70 --deadline 80`.
+- The host sequence of RFC 0061 ("Host commands") and SOP 0019, steps 2 and 7: no container
+  with the label `eventlog.qa.run`, the reservation, the run, and the restore.
+- The validity rows of part B stay as they are. 10000x1 has one repeat, so it has no spread.
+- **Prediction:** 10000x1 near 1200 s and 10000x10 near 130 s, because the round sets the
+  time and RFC 0062 changed only the read. 10000x100 near 19 to 22 s.
+
+### Open for the developer
+
+- The design, after the evidence.
+- Accept or reject the runs of 2026-12-12 and 2026-12-13. **Recommendation (Claude Code):**
+  accept part B, and keep part A as history, because RFC 0062 replaced its read.
+- The pacer values of RFC 0058 (round sleep, run length, schedule form) wait for this
+  section.

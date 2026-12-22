@@ -894,6 +894,9 @@ test for each option: which schedule values are useful while the run length is f
   with a runtime run length. One less key moves to `build`, so there is one less case to
   reconcile.
 
+The round sleep, the run length and the form of the schedule also wait for RFC 0035,
+"Event-driven pacing (issue #30, 2026-12-22)". A design there can remove a value.
+
 ### Job timing
 
 - The pacer checks its end only at the start of a round (`lineage/0142:49`). A round runs up
