@@ -10,6 +10,9 @@ export const rejectedStates = ['55P03', '57014'];
 // one CPU. An idle container uses 0.12 % (RFC 0061).
 export const S4_LIMIT = 0.05;
 
+// The quiet controls of each type that the pilot needs (RFC 0065).
+export const MIN_CONTROLS = 5;
+
 // The smallest limit of the schedule lag: two ticks of 1 ms.
 export const LAG_FLOOR_MS = 2;
 
@@ -46,7 +49,9 @@ export function outcomeOf(error)
 // the queue, else it is dropped. send(connection, record, done) starts one operation on
 // connection i (aggregate capacity-<i>) and calls done(error) at the commit; the connection is
 // then free and takes the first arrival of the queue. Arrivals at or after stopAt, and ticks
-// after stop(), release nothing. Each record keeps k, scheduled, queued, sent, done and outcome.
+// after stop(), release nothing; the queue still drains. abandon(reason) ends the drain: each
+// arrival with no outcome fails, so it counts in the errors (RFC 0065). Each record keeps k,
+// scheduled, queued, sent, done and outcome.
 export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, send, stopAt = Infinity })
 {
   if (!(rate > 0)) throw new Error('rate must be above 0');
@@ -64,12 +69,12 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
     let called = false;
     send(connection, record, error =>
     {
-      if (called) return;
+      if (called || record.outcome !== null) return;
       called = true;
       record.done = clock();
       record.outcome = outcomeOf(error);
       record.sqlstate = error?.code ?? null;
-      if (waiting.length && !stopped) start(waiting.shift(), connection);
+      if (waiting.length) start(waiting.shift(), connection);
       else idle.push(connection);
     });
   };
@@ -98,6 +103,16 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
     {
       stopped = true;
     },
+    abandon: (reason = 'not done at the end of the drain') =>
+    {
+      stopped = true;
+      waiting.length = 0;
+      for (const record of records) if (record.outcome === null)
+      {
+        record.outcome = 'failed';
+        record.abandoned = reason;
+      }
+    },
     records,
     inFlight: () => records.filter(record => record.sent !== null && record.done === null).length,
     waiting: () => waiting.length,
@@ -105,8 +120,8 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
 }
 
 // The counts of the arrivals that are scheduled in [from, to). offered = admitted + dropped, and
-// admitted = committed + rejected + failed + not_sent + in_flight. A queued arrival that the stop
-// left is not sent. in_flight is 0 after the drain.
+// admitted = committed + rejected + failed + not_sent + in_flight. not_sent and in_flight are 0
+// after abandon(): the arrivals that the drain did not finish are failed.
 export function holdCounts(records, from, to)
 {
   const span = records.filter(({ scheduled }) => scheduled >= from && scheduled < to);
@@ -146,13 +161,21 @@ export function holdLatency(records, from, to)
   };
 }
 
-// The open work at the end of each step in (from, to]: the commits less the finalizations up to
-// that time. The times are in ms.
-export function openWork(committed, finalized, from, to, step = 1000)
+// The open work at the end of each step in (from, to]: the starts less the ends up to that time.
+// For a lifecycle workload, the starts are the commits and the ends the finalizations. For an
+// append workload, the starts are the admissions and the ends the commits (RFC 0065). The times
+// are in ms.
+export function openWork(starts, ends, from, to, step = 1000)
 {
+  const a = [...starts].sort((x, y) => x - y), b = [...ends].sort((x, y) => x - y);
   const points = [];
+  let i = 0, j = 0;
   for (let at = from + step; at <= to; at += step)
-    points.push({ at, open: committed.filter(time => time <= at).length - finalized.filter(time => time <= at).length });
+  {
+    while (i < a.length && a[i] <= at) i++;
+    while (j < b.length && b[j] <= at) j++;
+    points.push({ at, open: i - j });
+  }
   return points;
 }
 
@@ -168,8 +191,8 @@ export function slope(points)
 }
 
 // The measures of one hold for the steady-state criteria (RFC 0065). growth is the slope of the
-// open work divided by the offered rate. A workload with no finalization gives no
-// finalizationP99 (undefined), so that criterion does not apply.
+// open work divided by the offered rate. A workload with no finalization gives no finalization
+// p99 (undefined); its verdict leaves that criterion out of applies.
 export function holdMeasures({ counts, latency, growth, heldSeconds })
 {
   const errors = counts.offered ? (counts.dropped + counts.rejected + counts.failed) / counts.offered : null;
@@ -181,15 +204,16 @@ export function holdMeasures({ counts, latency, growth, heldSeconds })
 // A measure at its limit passes.
 const lowerLimits = ['duration_seconds'];
 
-// The verdict of one hold. A criterion with a null limit only records, as the start gate does.
-// A measure that is undefined does not apply. A null measure with a limit fails: it was not
-// measured.
-export function verdict(measures, criteria)
+// The verdict of one hold. applies names the criteria of the workload, for example no
+// finalization for an append workload. A criterion with a null limit only records, as the start
+// gate does. A measure that is not a finite number, with a limit, fails: it was not measured.
+export function verdict(measures, criteria, applies = Object.keys(criteria))
 {
-  const checks = Object.entries(criteria).filter(([name]) => measures[name] !== undefined).map(([name, limit]) =>
+  const checks = applies.map(name =>
   {
-    const measure = measures[name];
-    const passed = limit === null ? true : measure === null ? false : lowerLimits.includes(name) ? measure >= limit : measure <= limit;
+    const limit = criteria[name] ?? null;
+    const measure = measures[name] ?? null;
+    const passed = limit === null ? true : !Number.isFinite(measure) ? false : lowerLimits.includes(name) ? measure >= limit : measure <= limit;
     return { name, measure, limit, passed };
   });
   return { passed: checks.every(({ passed }) => passed), failed: checks.filter(({ passed }) => !passed).map(({ name }) => name), checks };
@@ -202,11 +226,13 @@ export function wholePercentUp(share)
   return Math.ceil(Number((share * 100).toFixed(9))) / 100;
 }
 
-// An interval is quiet when the CPU time of each other container of bench.slice is below the S4
-// limit.
+// An interval is quiet when the CPU time of each other container of bench.slice is known and
+// below the S4 limit. An interval with no S4 record, or with a share that is not known, is not
+// quiet. An empty record (no other container) is quiet.
 export function quiet(interval, s4 = S4_LIMIT)
 {
-  return Object.values(interval.s4 ?? {}).every(share => share < s4);
+  if (!interval?.s4 || typeof interval.s4 !== 'object') return false;
+  return Object.values(interval.s4).every(share => Number.isFinite(share) && share < s4);
 }
 
 // The median of a list, or null.
@@ -219,15 +245,16 @@ function median(values)
 }
 
 // The limits of S1 and S3 from the quiet intervals of the pilot: 2 times the largest value, S1
-// up to a whole percent. Null with no quiet interval.
+// up to a whole percent. Each limit has a floor, so quiet zeros do not give 0: 1 % for S1, and
+// one page (4096 bytes) and one operation for S3. Null with no quiet interval.
 export function signalLimits(intervals, s4 = S4_LIMIT)
 {
   const calm = intervals.filter(interval => quiet(interval, s4));
   if (!calm.length) return { s1: null, s3: null, s4 };
   const largest = values => Math.max(0, ...values);
   return {
-    s1: wholePercentUp(2 * largest(calm.flatMap(({ s1 }) => Object.values(s1)))),
-    s3: { write_bytes: 2 * largest(calm.map(({ s3 }) => s3.write_bytes)), write_ops: 2 * largest(calm.map(({ s3 }) => s3.write_ops)) },
+    s1: Math.max(0.01, wholePercentUp(2 * largest(calm.flatMap(({ s1 }) => Object.values(s1))))),
+    s3: { write_bytes: Math.max(4096, 2 * largest(calm.map(({ s3 }) => s3.write_bytes))), write_ops: Math.max(1, 2 * largest(calm.map(({ s3 }) => s3.write_ops))) },
     s4,
   };
 }
@@ -235,7 +262,8 @@ export function signalLimits(intervals, s4 = S4_LIMIT)
 // The control of S2 from the controls of the pilot, each { type, cpu_per_event, quiet }. The
 // reference of a type is the median of its quiet controls. The pilot keeps the type with the
 // narrower quiet range of ratios. Its limit is 2 times the largest quiet deviation from 1, up to
-// a whole percent. If each range is above 5 %, S2 only records (limit null).
+// a whole percent, 1 % at the least. A type needs MIN_CONTROLS quiet controls. If no type has
+// them, or each range is above 5 %, S2 only records (limit null).
 export function controlLimits(controls)
 {
   const types = [...new Set(controls.map(({ type }) => type))].map(type =>
@@ -244,8 +272,8 @@ export function controlLimits(controls)
     const reference = median(values);
     const ratios = reference ? values.map(value => value / reference) : [];
     return { type, reference, quiet: values.length, range: ratios.length ? Math.max(...ratios) - Math.min(...ratios) : null,
-      limit: ratios.length ? wholePercentUp(2 * Math.max(...ratios.map(ratio => Math.abs(ratio - 1)))) : null };
-  }).filter(({ range }) => range !== null).sort((a, b) => a.range - b.range);
+      limit: ratios.length ? Math.max(0.01, wholePercentUp(2 * Math.max(...ratios.map(ratio => Math.abs(ratio - 1))))) : null };
+  }).filter(({ range, quiet: count }) => range !== null && count >= MIN_CONTROLS).sort((a, b) => a.range - b.range);
   const best = types[0];
   if (!best || best.range > 0.05) return { type: best?.type ?? null, reference: best?.reference ?? null, limit: null, types };
   return { type: best.type, reference: best.reference, limit: best.limit, types };
@@ -259,17 +287,25 @@ export function controlLimits(controls)
 // disturbed when one signal is above its limit.
 export function disturbance(intervals, controls, limits)
 {
-  const largest = values => values.length ? Math.max(...values) : null;
+  // The largest value, or NaN when a value is not a finite number: then the signal is not known.
+  const largest = values => values.some(value => !Number.isFinite(value)) ? NaN : values.length ? Math.max(...values) : null;
   const signals = {
-    s1: { measure: largest(intervals.flatMap(({ s1 }) => Object.values(s1 ?? {}))), limit: limits.s1 },
-    s2: { measure: largest(controls.map(ratio => Number(Math.abs(ratio - 1).toFixed(9)))), limit: limits.s2 },
-    s3_bytes: { measure: largest(intervals.map(({ s3 }) => s3?.write_bytes ?? 0)), limit: limits.s3?.write_bytes ?? null },
-    s3_ops: { measure: largest(intervals.map(({ s3 }) => s3?.write_ops ?? 0)), limit: limits.s3?.write_ops ?? null },
-    s4: { measure: largest(intervals.flatMap(({ s4 }) => Object.values(s4 ?? {}))), limit: limits.s4 },
+    s1: { measure: largest(intervals.flatMap(({ s1 }) => s1 ? Object.values(s1) : [NaN])), limit: limits.s1 },
+    s2: { measure: largest(controls.map(ratio => Number.isFinite(ratio) ? Number(Math.abs(ratio - 1).toFixed(9)) : NaN)), limit: limits.s2 },
+    s3_bytes: { measure: largest(intervals.map(({ s3 }) => s3?.write_bytes ?? NaN)), limit: limits.s3?.write_bytes ?? null },
+    s3_ops: { measure: largest(intervals.map(({ s3 }) => s3?.write_ops ?? NaN)), limit: limits.s3?.write_ops ?? null },
+    s4: { measure: largest(intervals.flatMap(({ s4 }) => s4 ? Object.values(s4) : [NaN])), limit: limits.s4 },
   };
-  for (const signal of Object.values(signals)) signal.above = signal.limit !== null && signal.limit !== undefined && signal.measure !== null && signal.measure > signal.limit;
+  for (const signal of Object.values(signals))
+  {
+    const judged = signal.limit !== null && signal.limit !== undefined;
+    signal.unknown = judged && Number.isNaN(signal.measure);
+    signal.above = judged && !signal.unknown && signal.measure !== null && signal.measure > signal.limit;
+    if (Number.isNaN(signal.measure)) signal.measure = null;
+  }
   const reasons = Object.entries(signals).filter(([, { above }]) => above).map(([name, { measure, limit }]) => `${name} is ${measure}, above the limit of ${limit}`);
-  return { disturbed: reasons.length > 0, signals, reasons };
+  const unknown = Object.entries(signals).filter(([, signal]) => signal.unknown).map(([name]) => name);
+  return { disturbed: reasons.length > 0, unknown, signals, reasons };
 }
 
 // The generator flags of a hold. generator_limited as in qa/capacity.js: the generator used 90 %
@@ -289,40 +325,51 @@ export function lagLimit(quietLagP99s)
   return quietLagP99s.length ? Math.max(LAG_FLOOR_MS, 2 * Math.max(...quietLagP99s)) : null;
 }
 
-// The result of one hold. A failed hold that a neighbor disturbed has no verdict: not valid. A
-// passed hold stays held with the disturbed mark, because a neighbor only takes resources.
-export function holdResult({ passed, disturbed })
+// The result of one hold. A failed hold that a neighbor disturbed, or with a signal that is not
+// known, has no verdict: not valid. A passed hold stays held with the disturbed mark, because a
+// neighbor only takes resources.
+export function holdResult({ passed, disturbed, unknown = [] })
 {
   if (passed) return { result: 'held', disturbed };
-  return { result: disturbed ? 'not valid' : 'not held', disturbed };
+  return { result: disturbed || unknown.length ? 'not valid' : 'not held', disturbed };
 }
 
 // The limit of a hold that is not held: the generator when it has a generator flag, else the
 // database when it used 90 % or more of its logical CPUs (the rule of generator_limited), else
+// the connections when arrivals were dropped (each connection was busy and the queue full), else
 // not known, with the failed criteria.
-export function limitOf({ flags = [], databaseCores = null, databaseCpus = null, failed = [] })
+export function limitOf({ flags = [], databaseCores = null, databaseCpus = null, failed = [], dropped = 0 })
 {
   if (flags.some(flag => ['generator_limited', 'generator_allocation_limited', 'generator_schedule_late'].includes(flag))) return 'generator';
   if (Number.isFinite(databaseCores) && databaseCpus > 0 && databaseCores / databaseCpus >= 0.9) return 'database';
+  if (dropped > 0) return 'connections';
   return `not known: ${failed.length ? failed.join(', ') : 'no failed criterion'}`;
 }
 
 // The next step of a sweep (RFC 0065). rates: the rates of the run. holds: the holds so far, in
-// order, each { rate, result, limit }. The sweep runs the rates in ascending order and stops at
-// the first hold that is not held. A not valid hold gets one rerun; a second not valid hold
-// stops the sweep. Then the highest held rate gets one more hold. A hold that cannot end before
-// the deadline does not start. Returns { next, limit, lower_bound }: next is null at the end.
-export function sweep(rates, holds, { now, deadline, holdMs })
+// order, each { rate, result, limit }. The sweep runs the rates in ascending order, each one
+// time, and stops at the first hold that is not held. A not valid hold gets one rerun; a second
+// not valid hold stops the sweep. Then the second holds: the highest held rate is held again. A
+// second hold that is not held, or not valid two times, moves to the next lower held rate. The
+// lower bound is the first rate with a held second hold. A hold that cannot end before the
+// deadline does not start. In a pilot (no criterion has a value), each rate runs in the given
+// order, repeated rates too, with no stop and no second hold. Returns { next, limit,
+// lower_bound, lower_bound_reason }: next is null at the end.
+export function sweep(rates, holds, { now, deadline, holdMs, pilot = false })
 {
+  const late = () => now + holdMs > deadline;
+  if (pilot)
+  {
+    const next = holds.length < rates.length ? { rate: rates[holds.length], reason: 'pilot' } : null;
+    return next && late() ? { next: null, limit: 'time', lower_bound: null, lower_bound_reason: 'pilot' }
+      : { next, limit: next ? null : 'pilot', lower_bound: null, lower_bound_reason: 'pilot' };
+  }
   const order = [...new Set(rates)].sort((a, b) => a - b);
-  let index = 0, rerun = false, limit = null, repeated = false;
+  let index = 0, rerun = false, limit = null, used = 0;
   for (const hold of holds)
   {
-    if (limit !== null)
-    {
-      repeated = true;
-      continue;
-    }
+    if (limit !== null) break;
+    used++;
     if (hold.result === 'held')
     {
       rerun = false;
@@ -336,16 +383,29 @@ export function sweep(rates, holds, { now, deadline, holdMs })
     }
     else limit = hold.limit ?? 'not known';
   }
-  const held = holds.filter(({ result }) => result === 'held').map(({ rate }) => rate);
-  const twice = held.filter((rate, position) => held.indexOf(rate) !== position);
-  const result = next => ({ next, limit, lower_bound: twice.length ? Math.max(...twice) : null });
+  const candidates = [...new Set(holds.slice(0, used).filter(({ result }) => result === 'held').map(({ rate }) => rate))].sort((a, b) => b - a);
+  let candidate = 0, again = false, lower = null, reason = null;
+  for (const hold of holds.slice(used))
+  {
+    if (lower !== null || candidate >= candidates.length) break;
+    if (hold.result === 'held') lower = hold.rate;
+    else if (hold.result === 'not valid' && !again) again = true;
+    else
+    {
+      reason = hold.result === 'not valid' ? `the second hold of ${candidates[candidate]} was not valid two times` : `the second hold of ${candidates[candidate]} was not held`;
+      candidate++;
+      again = false;
+    }
+  }
   let next = null;
   if (limit === null) next = { rate: order[index], reason: rerun ? 'rerun' : 'sweep' };
-  else if (!repeated && held.length) next = { rate: Math.max(...held), reason: 'repeat' };
-  if (next && now + holdMs > deadline)
+  else if (lower === null && candidate < candidates.length) next = { rate: candidates[candidate], reason: again ? 'rerun' : 'second hold' };
+  if (next && late())
   {
     limit ??= 'time';
-    return result(null);
+    next = null;
+    if (lower === null) reason = 'time';
   }
-  return result(next);
+  if (lower === null && next === null && reason === null) reason = candidates.length ? 'not known' : 'no held rate';
+  return { next, limit, lower_bound: lower, lower_bound_reason: lower === null ? reason : null };
 }

@@ -235,8 +235,8 @@ groups, and notification silence when no recipient exists.
 ## Opt-in capacity measurements
 
 `make bench` runs a small smoke profile in a fresh Testcontainers database. The database
-cluster is kept in a Docker volume for each structure: the structure and each seed are
-built once as template databases, and each measurement runs on a new copy. `make
+cluster is kept in a Docker volume for each structure and each `BENCH_CACHE`: the structure
+and each seed are built once as template databases, and each measurement runs on a new copy. `make
 bench-clean` deletes the volumes of other structures, and `ALL=1` also the current one.
 Use a Docker-capable execution environment with resource limits; where it runs depends
 on the workstation (see the ignored local execution notes). It never connects to an existing database.

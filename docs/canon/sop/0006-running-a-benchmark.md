@@ -41,10 +41,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
 1. **Prepare.** `make images` if the images are missing or the Dockerfile changed.
    Benchmarks run in disposable databases; never reset the development database for them.
    Each seed is built once for each structure (`sql/`, `lineage/`, `migrations/`, `src/plv8/`,
-   the Dockerfile, `build.js`, `package-lock.json`, listed in `qa/capacity.js`) and kept as
-   a template database in a Docker volume. Each measurement runs on a new copy of the
-   template. When the comparison is done, `make bench-clean` deletes the volumes of the
-   other structures. `ALL=1` also deletes the current one.
+   the Dockerfile, `build.js`, `package-lock.json`, listed in `qa/capacity.js`) and each
+   `BENCH_CACHE`, and kept as a template database in a Docker volume. Each measurement runs
+   on a new copy of the template. When the comparison is done, `make bench-clean` deletes
+   the volumes of the other structures. `ALL=1` also deletes the current one.
 2. **Smoke it.** `make bench` proves the workloads run without errors.
 3. **Measure.** `make bench PROFILE=capacity OUTPUT=.agents/benchmarks/capacity/<name>.json`.
    For a change to the queue, also run `PROFILE=history`. It seeds the same synthetic queue
