@@ -1039,33 +1039,50 @@ The cause is in main: the plan of `aggregate_root_event_id`.
     takes 81 µs on a root of 15 events and 358 µs on a root of 100 events, because it reads
     the name of each event of the root.
 - **Run on reserved CPUs** (`idempotent-33-reserved-2026-12-22a.json`, receipt
-  `6cae9d3c`, sds-01, step `idempotent` alone, commit `1bf35b7`, a clean tree, the pair
-  `6,14` of `bench.slice` with no quota, 1 GiB, about 3.4 minutes):
-  - **Neighbors:** the receipt has the label "with neighbors". Other runs used the pairs
-    `4,12` (the full micro run of RFC 0070) and `5,13` (a capacity run) at the same time (SOP
-    0019, "Runs at the same time"). They share the L3 cache, the memory bandwidth, the disk
-    and the Docker daemon with this run.
-  - **Validity (V1 to V3):** the label `reserved` at the start and the end, no environment
-    problem, the start gate passed on the first try (a share of 0 on `6,14`), no memory limit
-    event and no OOM kill. The load gate does not apply with neighbors. The control is 1.006
-    (p25 0.981, p75 1.048), in the range 0.98 to 1.02.
-  - **Drift (V4):** Q of each design is 1.00 to 1.03, so each design is steady. The partition
-    of the aggregate had 3 autovacuums in the run, and the hit had no step.
+  `6cae9d3c`, sds-01, only the step `idempotent`, commit `1bf35b7`, a clean tree, the pair
+  `6,14` of `bench.slice` with no quota, 1 GiB, 3.1 minutes from the start to the end in the
+  receipt):
+  - **Differences from V1 and V2 as written:** the run used the pair `6,14`, because the full
+    micro run used `4,12` (SOP 0019, "Runs at the same time"). It used the commit `1bf35b7`,
+    because the run needs the fix. The receipt shows `system.slice` on `0-3,8-11` before and
+    after the run.
+  - **Neighbors:** the receipt has the label "with neighbors". The full micro run of RFC 0070
+    used the pair `4,12` during the whole run. A capacity run on the pair `5,13` started its
+    database at 17:04:29.9, about 41 s after the start of the benchmark. Thus about the first
+    5 timed rounds had one neighbor, and the other rounds had two. The runs share the L3
+    cache, the memory bandwidth, the frequency of the package, the disk and the Docker daemon.
+  - **Host:** the package temperature was 79 °C before and after the run. The package had 271
+    thermal throttle events during the run.
+  - **Validity (V1 to V3):**
+    - The label is `reserved` at the start and the end.
+    - The report has no environment problem.
+    - The start gate passed on the first try, with a share of 0 on `6,14`. The load gate does
+      not apply with neighbors.
+    - The run had no memory limit event and no OOM kill.
+    - The control is 1.006 (p25 0.981, p75 1.048), in the range 0.98 to 1.02.
+  - **Drift (V4):** Q of each design is 0.99 to 1.03, so each design is steady. The partition
+    of the aggregate had 3 autovacuums. The first came in round 6 with 1 autoanalyze. At the
+    second, in round 23, `n_live_tup` decreased from 131,732 to 80,154, as in R1. The report
+    counts the rounds from 0, so it gives 5 and 22. The hit had no step: 109 to 132 µs in all
+    40 rounds.
   - **Ratios:** the hit takes 0.56 of a plain append (p25 0.54, p75 0.59). The p75 is below
     1.0, so by the rule of 2026-12-22 the hit is cheaper than a plain append. The miss on a new
     root takes 1.11 (p75 1.14), and the miss on a root of 15 events takes 1.21. The plain
     append took a median of 207 µs, and the hit 117 µs.
   - **The hit rounds after the last round:** 117 µs as is, 104 µs with a generic plan, and
-    114 µs after `VACUUM ANALYZE`. The planning time of the probe stays 0.07 to 0.13 ms.
-  - **Result:** `Done when` of the item `idempotent-probe-planning` is met. Before the fix, the
-    hit stepped from about 107 µs to about 900 µs after the second autovacuum (R1 of
-    2026-12-22). With the fix it stays at 109 to 132 µs in all 40 rounds.
-  - **The decision point on the custom plans:** Recommendation (Claude Code): accept a new
-    plan in each call, with no `plan_cache_mode` on the function. The planning time is
-    0.07 to 0.13 ms, and the hit is 117 µs, near the 107 µs of the cached plan before the
-    step. A measurement with a large root in another aggregate is not necessary for this item.
+    114 µs after `VACUUM ANALYZE`. The planning time is 0.06 to 0.13 ms over the five plans,
+    and 0.07 to 0.13 ms for the hit root.
+  - **Result:** `Done when` of the item `idempotent-probe-planning` is met: on reserved CPUs
+    with a valid control, the hit has no step in its rounds. Before the fix, the hit stepped
+    after the second autovacuum (R1 of 2026-12-22).
+  - **The decision point on the custom plans:** this run does not show the state of the
+    decision point, because its database has no large root. Estimate from the planning time: a
+    new plan in each call adds 0.07 to 0.13 ms for each probe to a hit of 117 µs.
+    Recommendation (Claude Code): accept this cost, or measure `plan_cache_mode` with a large
+    root. The developer decides. The backlog item `idempotent-probe-custom-plans` holds this.
 - **Not done:** a run of the steps `validation`, `closed-check`, `live-waiting` and
-  `schedule-skip` in one database, at a commit with the fix.
+  `schedule-skip` in one database, at a commit with the fix. The backlog item
+  `idempotent-probe-custom-plans` holds it.
 
 ## Benchmark results (2026-12-08)
 
