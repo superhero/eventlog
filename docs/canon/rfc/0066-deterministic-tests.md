@@ -172,8 +172,9 @@ Decisions (2026-12-22, set before the runs):
 - **The message gives the start of each try**, for a group and for a schedule. The pacer
   reads the clock directly before it calls the step or the run, and gives that time to the
   call. The signature of `consumer_queues_step` does not change: it already takes the clock.
-  The message is now `the pacer step of group % started at % and failed at %, try %: the next
-  try is not before %`. pgTAP `pacer.sql` proves the call form and both messages.
+  The message of a group is now:
+  `the pacer step of group % started at % and failed at %, try %: the next try is not before %`.
+  pgTAP `pacer.sql` proves the call form and both messages.
 - **Lower bound on the start:** from try 2, `started[n] >= until[n-1]`, in both probes.
 - **Upper bound stays on the failure:** each try fails less than 0.5 s after the end of the
   pause before it. No assertion gets weaker, and the failure delay is the start delay plus the
@@ -212,6 +213,37 @@ barrier line, a warning that another session raises after the run. The log must 
 warning one time before the barrier. Six old check logs of 2026-12-13 had exactly one such
 line each, for example `WARNING:  the pacer step of group qa-pacer-backoff failed: canceling
 statement due to lock timeout (SQLSTATE 55P03)`.
+
+**Runs (2026-12-22).** `make check` passed before commit 422f567, at a 1-minute load of
+7.50. The host was not quiet for 2 minutes within 20 minutes: at 20:12 the load was 8.72, and
+another agent ran `make check` and `qa/run.js integration`. So by the rule set
+for these runs they went on, and the other checks are a fact of each run. One run with no
+load generator, of both probes: largest failure delay 0.068 s, largest start delay 0.048 s,
+smallest 0.002 s, try 9 at 32.921 s; the schedule probe had start delays of 0.004 to
+0.095 s. Then `make check-integration ONLY=pacer-back-off` passed 10 times in a row on the
+workstation (4 CPUs), with 4 `yes` processes under `timeout` and each run at a 1-minute load
+of 16 or more. No run was lost, also not to the empty `node_modules` of 19:56 to 20:05: the
+runs started at 20:12.
+
+| Run | Load at the start (1, 5, 15 min) | Other checks | Largest failure delay (s) | Start delay, smallest to largest (s) | Try 9 after try 1 (s) | Time (s) |
+| --- | -------------------------------- | ------------ | ------------------------- | ------------------------------------ | --------------------- | -------- |
+| 1   | 16.47, 12.65, 10.52              | yes          | 0.092                     | 0.007 to 0.072                       | 32.969                | 160      |
+| 2   | 17.73, 15.07, 11.82              | yes          | 0.096                     | 0.008 to 0.076                       | 33.050                | 156      |
+| 3   | 17.19, 15.80, 12.59              | yes          | 0.119                     | 0.008 to 0.099                       | 33.082                | 156      |
+| 4   | 16.87, 16.69, 13.48              | yes          | 0.112                     | 0.005 to 0.092                       | 33.011                | 160      |
+| 5   | 22.17, 19.25, 14.97              | yes          | 0.081                     | 0.009 to 0.061                       | 32.975                | 167      |
+| 6   | 20.36, 19.40, 15.72              | yes          | 0.097                     | 0.008 to 0.077                       | 33.052                | 150      |
+| 7   | 19.89, 19.54, 16.33              | yes          | 0.104                     | 0.007 to 0.083                       | 33.010                | 184      |
+| 8   | 19.29, 19.77, 17.01              | yes          | 0.103                     | 0.007 to 0.083                       | 32.996                | 161      |
+| 9   | 21.05, 20.61, 17.81              | yes          | 0.090                     | 0.003 to 0.069                       | 33.066                | 174      |
+| 10  | 23.02, 21.29, 18.51              | yes          | 0.106                     | 0.009 to 0.084                       | 33.027                | 187      |
+
+"Other checks" means that a `make check`, `make lint` or `qa/run.js` of another agent ran
+at the start of the run. Each run counted 9 tries. No start delay was below 0, so no run
+showed an early try. The largest failure delay was 0.119 s (limit of the rule 0.25 s), and
+try 9 failed at most 33.082 s after try 1 (limit 34.2 s). So by the rule, the 9 tries and
+the bound of 0.5 s stay. The start delay is about 0.02 s less than the failure delay: the
+lock timeout of 20 ms.
 
 SOP 0021 now has the section "Testing categories" (deterministic, integration, temporal),
 and steps 2, 7 and 9 tell how to prove a timing assertion with a counterexample.
