@@ -252,7 +252,7 @@ SELECT
 SELECT
   columns_are ('public', 'contract', ARRAY['aggregate', 'event', 'version', 'schema', 'format', 'idempotent'], 'contract exposes the expected column names');
 SELECT
-  columns_are ('public', 'log', ARRAY['event_id', 'aggregate', 'root', 'event', 'version', 'event_body', 'pg_session_user', 'connection_id'], 'log exposes the expected column names');
+  columns_are ('public', 'log', ARRAY['event_id', 'aggregate', 'root', 'event', 'version', 'event_body', 'pg_session_user', 'connection_id', 'recorded_at'], 'log exposes the expected column names');
 SELECT
   columns_are ('public', 'consumers', ARRAY['consumer_group_name', 'consumer_id', 'consumer_online', 'consumer_offline', 'consumer_draining', 'pg_session_user'], 'consumers exposes the expected timestamp column names');
 SELECT

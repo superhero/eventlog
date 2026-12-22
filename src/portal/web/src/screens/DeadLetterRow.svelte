@@ -1,6 +1,6 @@
 <script lang="ts">
   import { get, message, post } from '../lib/api';
-  import { age, dateTime, delta, shortId, uuidTime } from '../lib/format';
+  import { age, dateTime, delta, shortId } from '../lib/format';
   import { navigate, timelinePath } from '../lib/router.svelte';
   import { can, canWriteLog } from '../lib/session.svelte';
   import type { DeadLetter, LoggedEvent } from '../lib/types';
@@ -14,10 +14,10 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
 
-  // The steps of the queued event. The time of the publication comes from the event ID, which
-  // is a UUIDv7. Unconfirmed work can be a dead letter (RFC 0057): it has no Confirmed step,
+  // The steps of the queued event. The time of the publication is the time of the event in the
+  // log. Unconfirmed work can be a dead letter (RFC 0057): it has no Confirmed step,
   // and the dead letter follows the assignment.
-  const published = $derived(uuidTime(row.eventId).toISOString());
+  const published = $derived(row.recorded);
   const steps = $derived([
     { label: 'Published', at: published, from: null as string | null },
     { label: 'Assigned', at: row.consumerAssignedQueuedEvent, from: published },

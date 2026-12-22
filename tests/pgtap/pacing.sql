@@ -51,7 +51,7 @@ CREATE FUNCTION pg_temp.qa_time (item INTEGER, event TEXT)
   LANGUAGE sql
   AS $$
   SELECT
-    pg_catalog.uuid_extract_timestamp (e.event_id)
+    e.recorded_at
   FROM
     log AS e
   WHERE

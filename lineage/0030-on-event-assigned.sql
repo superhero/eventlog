@@ -2,7 +2,7 @@
 -- name: on_event_assigned
 -- The event records the selected consumers, so a replay does not rerun the ranking. One
 -- event lists every group that the event was assigned in by one decision, with the consumer
--- at the same position. The time comes from the event ID (RFC 0019, P3). A dead letter is
+-- at the same position. The time comes from the event (RFC 0019, P3). A dead letter is
 -- not assigned again (RFC 0057), so a replay onto it fails (ADR B02).
 CREATE FUNCTION on_event_assigned ()
   RETURNS TRIGGER
@@ -20,7 +20,7 @@ BEGIN
     consumer_queues AS queued
   SET
     consumer_id = assignment.consumer_id::UUID,
-    consumer_assigned_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+    consumer_assigned_queued_event = NEW.recorded_at
   FROM
     ROWS FROM (pg_catalog.jsonb_array_elements_text(NEW.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(NEW.event_body -> 'consumer_ids')) AS assignment (consumer_group_name, consumer_id)
   WHERE
@@ -39,7 +39,7 @@ BEGIN
   UPDATE
     consumer_group_paces AS paced
   SET
-    pace_assigned = (paced.pace_assigned || pg_catalog.uuid_extract_timestamp (NEW.event_id))[GREATEST (1, pg_catalog.cardinality(paced.pace_assigned) + 2 - paced.pace_events) :]
+    pace_assigned = (paced.pace_assigned || NEW.recorded_at)[GREATEST (1, pg_catalog.cardinality(paced.pace_assigned) + 2 - paced.pace_events) :]
   FROM
     pg_catalog.jsonb_array_elements_text(NEW.event_body -> 'consumer_group_names') AS assignment (consumer_group_name)
   WHERE

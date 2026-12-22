@@ -75,6 +75,9 @@ CREATE TABLE log
   -- The connection that appended the event, filled by a lineage trigger. Events before that
   -- trigger, and the "connection registered" events themselves, have none.
   connection_id UUID,
+  -- The time of the append, after the lock of the append (RFC 0056). A replay inserts the
+  -- stored time.
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   CONSTRAINT log_root_not_empty CHECK (root <> ''),
   -- Deferrable only for the bootstrap: the first contract event references the contract
   -- that its own projection creates (ADR B04). Normal appends check it immediately.

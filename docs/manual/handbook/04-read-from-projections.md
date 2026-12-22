@@ -172,8 +172,8 @@ an assignment deadline.
   group (see chapter 5, "Recovery modes"). An unconfirmed dead letter has a NULL
   `consumer_confirmed_queued_event`.
   - Order: the oldest dead letter comes first.
-  - Columns: the shared columns, `root`, `event`, `consumer_id`,
-    `consumer_assigned_queued_event`, `consumer_confirmed_queued_event`,
+  - Columns: the shared columns, `root`, `event`, `recorded` (the time of the event),
+    `consumer_id`, `consumer_assigned_queued_event`, `consumer_confirmed_queued_event`,
     `consumer_dead_lettered_queued_event` and `consumer_handled_queued_event`.
   - `handled_filter => TRUE`: the list returns only the handled dead letters. A handled
     dead letter is a dead letter that a consumer marked as handled.

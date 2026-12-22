@@ -7,7 +7,7 @@ CREATE FUNCTION on_connection_closed ()
   LANGUAGE plpgsql
   AS $$
 DECLARE
-  closed TIMESTAMPTZ := pg_catalog.uuid_extract_timestamp (NEW.event_id);
+  closed TIMESTAMPTZ := NEW.recorded_at;
 BEGIN
   INSERT INTO connections_closed (connection_id, connection_closed)
     VALUES ((NEW.event_body ->> 'connection_id')::UUID, closed);

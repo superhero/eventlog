@@ -12,7 +12,7 @@ BEGIN
   UPDATE
     consumer_queues AS queued
   SET
-    consumer_dead_lettered_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+    consumer_dead_lettered_queued_event = NEW.recorded_at
   WHERE
     queued.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
     AND queued.event_id = (NEW.event_body ->> 'event_id')::UUID

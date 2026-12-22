@@ -27,7 +27,7 @@ BEGIN
 END;
 $$;
 SELECT
-  results_eq ($$SELECT consumer_online = pg_catalog.uuid_extract_timestamp(pg_catalog.current_setting('qa.second')::UUID) AND pg_catalog.current_setting('qa.second')::UUID > pg_catalog.current_setting('qa.first')::UUID AND consumer_offline IS NULL FROM consumers WHERE consumer_group_name = 'qa again'$$, ARRAY[TRUE], 'a registration while online moves consumer_online to the timestamp of the new event');
+  results_eq ($$SELECT consumer_online = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.second')::UUID) AND pg_catalog.current_setting('qa.second')::UUID > pg_catalog.current_setting('qa.first')::UUID AND consumer_offline IS NULL FROM consumers WHERE consumer_group_name = 'qa again'$$, ARRAY[TRUE], 'a registration while online moves consumer_online to the time of the new event');
 -- The online check by the owner, which is not a superuser
 CALL consumers_register_with_retry (' QA Online ', NULL);
 SET LOCAL ROLE owner_log;
@@ -72,7 +72,7 @@ SELECT
 SELECT
   results_eq ($$SELECT consumer_online, consumer_offline FROM consumers WHERE consumer_group_name = 'qa twice'$$, $$SELECT consumer_online, consumer_offline FROM qa_before$$, 'the same consumer row remains with both timestamps unchanged');
 SELECT
-  results_eq ($$SELECT consumer_offline = pg_catalog.uuid_extract_timestamp(pg_catalog.current_setting('qa.offline')::UUID) FROM qa_before$$, ARRAY[TRUE], 'the consumer went offline at the first unregistration');
+  results_eq ($$SELECT consumer_offline = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.offline')::UUID) FROM qa_before$$, ARRAY[TRUE], 'the consumer went offline at the first unregistration');
 -- Incomplete subscription payloads
 CALL log_insert_with_retry ('system consumer coordination', 'qa-billing', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-billing","aggregate":"order","event":"created","version":"1.0"}'::JSONB, NULL);
 SELECT

@@ -36,7 +36,7 @@ BEGIN
     UPDATE
       consumer_queues AS q
     SET
-      consumer_confirmed_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+      consumer_confirmed_queued_event = NEW.recorded_at
     WHERE
       q.consumer_group_name = target_group
       AND q.event_id = target_event;
@@ -52,7 +52,7 @@ BEGIN
     UPDATE
       consumer_queues AS q
     SET
-      consumer_finalized_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+      consumer_finalized_queued_event = NEW.recorded_at
     WHERE
       q.consumer_group_name = target_group
       AND q.event_id = target_event;

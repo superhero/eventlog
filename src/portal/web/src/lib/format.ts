@@ -10,12 +10,6 @@ export function dateTime(value: string | Date | null | undefined): string
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-// The time of a UUIDv7: the first 48 bits are milliseconds since 1970.
-export function uuidTime(id: string): Date
-{
-  return new Date(parseInt(id.replace(/-/g, '').slice(0, 12), 16));
-}
-
 export function duration(milliseconds: number): string
 {
   const value = Math.abs(milliseconds);

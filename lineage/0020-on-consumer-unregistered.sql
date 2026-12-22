@@ -12,7 +12,7 @@ BEGIN
   UPDATE
     consumers AS registered
   SET
-    consumer_offline = pg_catalog.uuid_extract_timestamp (NEW.event_id),
+    consumer_offline = NEW.recorded_at,
     consumer_draining = EXISTS
     (
       SELECT

@@ -133,8 +133,14 @@ BEGIN
   SELECT
     p.page_root,
     l.event,
-    pg_catalog.uuid_extract_timestamp (first_event.event_id),
-  pg_catalog.uuid_extract_timestamp (l.event_id)
+    (
+      SELECT
+        f.recorded_at
+      FROM
+        log AS f
+      WHERE
+        f.event_id = first_event.event_id
+    ), l.recorded_at
   FROM
     page AS p
     CROSS JOIN LATERAL

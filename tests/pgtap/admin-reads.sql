@@ -65,7 +65,8 @@ INSERT INTO qa_admin (n, event_id)
   (3, pg_temp.qa_id (3, pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '1 second')),
   (4, pg_temp.qa_id (4, pg_temp.qa_today () - INTERVAL '20 days')),
   (5, pg_temp.qa_id (5, pg_temp.qa_today () + INTERVAL '3 seconds'));
-INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id)
+-- The time of each event is the time of its ID, as the reads expect.
+INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id, recorded_at)
 SELECT
   a.event_id,
   e.aggregate,
@@ -73,7 +74,8 @@ SELECT
   e.event,
   '1.0',
   pg_catalog.jsonb_build_object('n', a.n),
-  '00000000-0000-0000-0000-0000000000c1'
+  '00000000-0000-0000-0000-0000000000c1',
+  pg_catalog.uuid_extract_timestamp (a.event_id)
 FROM
   qa_admin AS a
   INNER JOIN

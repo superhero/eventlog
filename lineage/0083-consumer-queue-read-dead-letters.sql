@@ -9,7 +9,7 @@
 -- open dead letters stay few, so each filter has its own index without handled rows. The
 -- handled ones only grow, so one index, by group, serves them: the group's service reads its
 -- own history (RFC 0029).
--- The root and the event come from the log, because the root stays only there. The list
+-- The root, the event and its time come from the log, because the root stays only there. The list
 -- sorts by one column, in either direction, with the event ID as the second key (RFC 0053).
 -- An index gives the order of the dead-lettered time in both directions. Each other column
 -- turns sorting on, and sorts the rows in memory.
@@ -20,6 +20,7 @@ CREATE FUNCTION consumer_queue_read_dead_letters (aggregate_filter TEXT DEFAULT 
     aggregate TEXT,
     root TEXT,
     event TEXT,
+    recorded TIMESTAMPTZ,
     consumer_group_name TEXT,
     consumer_id UUID,
     consumer_assigned_queued_event TIMESTAMPTZ,
@@ -110,7 +111,7 @@ BEGIN
     END IF;
     ordering := sort_key || direction || ', q.event_id' || direction;
   END IF;
-  RETURN QUERY EXECUTE 'SELECT q.event_id, q.aggregate, e.root, e.event, q.consumer_group_name, q.consumer_id, q.consumer_assigned_queued_event, q.consumer_confirmed_queued_event, q.consumer_dead_lettered_queued_event, q.consumer_handled_queued_event, q.consumer_due_queued_event, q.consumer_deadline_queued_event FROM ' || source || ' INNER JOIN log AS e ON e.event_id = q.event_id WHERE ' || state_predicate || filters || ' ORDER BY ' || ordering || ' LIMIT $4'
+  RETURN QUERY EXECUTE 'SELECT q.event_id, q.aggregate, e.root, e.event, e.recorded_at, q.consumer_group_name, q.consumer_id, q.consumer_assigned_queued_event, q.consumer_confirmed_queued_event, q.consumer_dead_lettered_queued_event, q.consumer_handled_queued_event, q.consumer_due_queued_event, q.consumer_deadline_queued_event FROM ' || source || ' INNER JOIN log AS e ON e.event_id = q.event_id WHERE ' || state_predicate || filters || ' ORDER BY ' || ordering || ' LIMIT $4'
     USING normalize_lowercased_text (aggregate_filter), normalize_lowercased_text (group_filter), consumer_filter, row_limit;
 END;
 $$;

@@ -51,7 +51,7 @@ SELECT
 SELECT
   results_eq ($$SELECT consumer_group_name, consumer_id FROM consumer_queues WHERE event_id = (SELECT event_id FROM qa_published WHERE n = 1) ORDER BY consumer_group_name$$, $$VALUES ('qa-queue-a', '00000000-0000-0000-0000-0000000000a1'::UUID), ('qa-queue-b', NULL)$$, 'the projections queue both groups and assign one');
 SELECT
-  results_eq ($$SELECT q.consumer_assigned_queued_event = pg_catalog.uuid_extract_timestamp(e.event_id) FROM consumer_queues q JOIN log e ON e.event = 'event queued' AND (e.event_body ->> 'event_id')::UUID = q.event_id WHERE q.consumer_group_name = 'qa-queue-a'$$, ARRAY[TRUE], 'the assignment time comes from the event queued ID');
+  results_eq ($$SELECT q.consumer_assigned_queued_event = e.recorded_at FROM consumer_queues q JOIN log e ON e.event = 'event queued' AND (e.event_body ->> 'event_id')::UUID = q.event_id WHERE q.consumer_group_name = 'qa-queue-a'$$, ARRAY[TRUE], 'the assignment time comes from the event queued');
 SELECT
   throws_ok ($$CALL log_insert ('system consumer coordination', '00000000-0000-0000-0000-000000000000', 'event queued', '1.0', '{"event_id":"00000000-0000-0000-0000-000000000000","aggregate":"qa-queue-events","consumer_group_names":["qa-queue-a","qa-queue-b"],"consumer_ids":[null]}'::JSONB)$$, '22023', NULL, 'event queued needs a consumer or null for each group');
 DO $$
@@ -160,7 +160,7 @@ SELECT
     ), 'the assigned consumer confirms, with a normalized group name'
   );
 SELECT
-  results_eq ($$SELECT q.consumer_confirmed_queued_event = pg_catalog.uuid_extract_timestamp(e.event_id) FROM consumer_queues q JOIN log e ON e.event = 'event confirmed' AND (e.event_body ->> 'event_id')::UUID = q.event_id WHERE q.consumer_group_name = 'qa-queue-a'$$, ARRAY[TRUE], 'the confirmation time comes from the event ID');
+  results_eq ($$SELECT q.consumer_confirmed_queued_event = e.recorded_at FROM consumer_queues q JOIN log e ON e.event = 'event confirmed' AND (e.event_body ->> 'event_id')::UUID = q.event_id WHERE q.consumer_group_name = 'qa-queue-a'$$, ARRAY[TRUE], 'the confirmation time comes from the event');
 SELECT
   throws_like
   (

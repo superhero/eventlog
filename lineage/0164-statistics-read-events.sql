@@ -42,7 +42,7 @@ BEGIN
       q.event_id
   )
   SELECT
-    (pg_catalog.uuid_extract_timestamp (l.event_id) AT TIME ZONE 'UTC')::DATE AS event_day,
+    (l.recorded_at AT TIME ZONE 'UTC')::DATE AS event_day,
     l.aggregate,
     pg_catalog.count(*),
     pg_catalog.count(*) FILTER (WHERE queued.group_count >= 1),
@@ -52,6 +52,7 @@ BEGIN
     LEFT JOIN queued ON queued.event_id = l.event_id
   WHERE
     l.event_id >= bound
+    AND l.recorded_at >= first_day
     AND NOT aggregate_is_system (l.aggregate)
   GROUP BY
     event_day,

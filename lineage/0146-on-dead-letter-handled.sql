@@ -5,7 +5,7 @@
 -- dead-letter list (RFC 0029, RFC 0051). The handler is the connection that appends the
 -- event, any connection: a consumer of the group, or the admin portal. The event references
 -- it, so the log shows who handled it (ADR B05). A replay onto a state where the row is not
--- a dead letter, or is already handled, fails (ADR B02). The time comes from the event ID.
+-- a dead letter, or is already handled, fails (ADR B02). The time comes from the event.
 CREATE FUNCTION on_dead_letter_handled (recorded log)
   RETURNS VOID
   LANGUAGE plpgsql
@@ -34,7 +34,7 @@ BEGIN
   UPDATE
     consumer_queues AS q
   SET
-    consumer_handled_queued_event = pg_catalog.uuid_extract_timestamp (recorded.event_id)
+    consumer_handled_queued_event = recorded.recorded_at
   WHERE
     q.consumer_group_name = target_group
     AND q.event_id = target_event;

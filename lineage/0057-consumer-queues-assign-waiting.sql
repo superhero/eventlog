@@ -30,6 +30,7 @@ CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_ev
   LANGUAGE plpgsql
   AS $$
 DECLARE
+  waiting_at TIMESTAMPTZ;
   group_name TEXT;
   worklist TEXT[] := group_names;
   position INTEGER := 0;
@@ -117,9 +118,9 @@ BEGIN
     END LOOP;
     -- The pace row is updated before it is read, so under REPEATABLE READ an old snapshot
     -- fails with 40001 and never counts old times (ADR C02). The group lock is held, so the
-    -- times are the latest. They are UUIDv7 times, so they are compared with the clock, not
-    -- the transaction start. A stored time is cut to the millisecond, so it counts 1 ms
-    -- longer. A group without a row is not paced, and the update changes nothing.
+    -- times are the latest. They are the times of the events, so they are compared with the
+    -- clock, not the transaction start. A group without a row is not paced, and the update
+    -- changes nothing.
     allowance := NULL;
     UPDATE
       consumer_group_paces AS paced
@@ -135,7 +136,7 @@ BEGIN
         FROM
           pg_catalog.unnest(paced.pace_assigned) AS stored (assigned_at)
         WHERE
-          stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds) - INTERVAL '1 millisecond'
+          stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
       ) INTO allowance;
     LOOP
       -- The choices of this call count too, the published event's as well.
@@ -184,9 +185,17 @@ BEGIN
         due := due_batch[due_position];
         due_at := due_batch_at[due_position];
         -- The work that became assignable first goes first: due work at its due time, and
-        -- work without a due time at the time of its event ID. On the same time, the lower
+        -- work without a due time at the time of its event. On the same time, the lower
         -- event ID goes first.
-        IF due IS NOT NULL AND (waiting IS NULL OR due_at < pg_catalog.uuid_extract_timestamp (waiting) OR (due_at = pg_catalog.uuid_extract_timestamp (waiting) AND due < waiting)) THEN
+        IF due IS NOT NULL AND waiting IS NOT NULL THEN
+          SELECT
+            l.recorded_at INTO waiting_at
+          FROM
+            log AS l
+          WHERE
+            l.event_id = waiting;
+        END IF;
+        IF due IS NOT NULL AND (waiting IS NULL OR due_at < waiting_at OR (due_at = waiting_at AND due < waiting)) THEN
           waiting := due;
         END IF;
       END IF;

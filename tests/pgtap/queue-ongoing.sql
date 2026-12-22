@@ -85,7 +85,17 @@ SELECT
   (
     (
       SELECT
-        bool_and(latency = pg_catalog.now() - pg_catalog.uuid_extract_timestamp (event_id))
+        bool_and
+        (
+          latency = pg_catalog.now() -
+          (
+            SELECT
+            l.recorded_at
+            FROM log l
+            WHERE
+            l.event_id = consumer_queue_read_unassigned.event_id
+          )
+        )
         AND pg_catalog.array_agg(latency) = pg_catalog.array_agg(latency ORDER BY latency DESC)
       FROM
         consumer_queue_read_unassigned ()

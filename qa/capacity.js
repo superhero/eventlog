@@ -253,7 +253,7 @@ async function waitForPacer(needed)
 async function pacedTimes(test)
 {
   const groups = test.paces.map((_, group) => `capacity-group-${group}`);
-  const rows = (await client.query("SELECT\n  a.consumer_group_name,\n  pg_catalog.uuid_extract_timestamp (e.event_id) AS assigned_at\nFROM\n  log AS e\n  CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (consumer_group_name, consumer_id)\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event IN ('event queued', 'event assigned')\n  AND a.consumer_id IS NOT NULL\n  AND a.consumer_group_name = ANY ($1::TEXT[]);", [groups])).rows;
+  const rows = (await client.query("SELECT\n  a.consumer_group_name,\n  e.recorded_at AS assigned_at\nFROM\n  log AS e\n  CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (consumer_group_name, consumer_id)\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event IN ('event queued', 'event assigned')\n  AND a.consumer_id IS NOT NULL\n  AND a.consumer_group_name = ANY ($1::TEXT[]);", [groups])).rows;
   return groups.map(group => rows.filter(row => row.consumer_group_name === group).map(row => row.assigned_at.getTime()));
 }
 async function drainNotifications()

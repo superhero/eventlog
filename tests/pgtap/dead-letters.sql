@@ -227,7 +227,7 @@ CALL consumers_handle_dead_letter (' QA-Dead-A ', '00000000-0000-0000-0000-00000
 SELECT
   results_eq ($$SELECT e.event_body, e.connection_id FROM log e WHERE e.event = 'dead letter handled'$$, $$VALUES (pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (1), 'consumer_group_name', ' QA-Dead-A '), '00000000-0000-0000-0000-0000000000e1'::UUID)$$, 'the event names the dead letter and the group, and references the handler''s connection');
 SELECT
-  results_eq ($$SELECT q.consumer_handled_queued_event FROM consumer_queues q WHERE q.consumer_group_name = 'qa-dead-a' AND q.event_id = pg_temp.qa_event (1)$$, $$SELECT pg_catalog.uuid_extract_timestamp (e.event_id) FROM log e WHERE e.event = 'dead letter handled'$$, 'the projection sets the handled time from the event ID');
+  results_eq ($$SELECT q.consumer_handled_queued_event FROM consumer_queues q WHERE q.consumer_group_name = 'qa-dead-a' AND q.event_id = pg_temp.qa_event (1)$$, $$SELECT e.recorded_at FROM log e WHERE e.event = 'dead letter handled'$$, 'the projection sets the handled time from the event');
 SELECT
   results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters ('qa-dead') d$$, $$VALUES (pg_temp.qa_event (5))$$, 'the dead-letter list hides a handled dead letter');
 SELECT

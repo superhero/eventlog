@@ -6,7 +6,7 @@
 -- (ADR C04). The event IDs of the root come from the projection aggregates, in the order of
 -- its primary key, and each event comes from the log by its ID (RFC 0055). Thus the read
 -- costs the same for a root with a short life and for a root with a long life. The recorded
--- time comes from the event ID. An event is a dead letter when one of its consumer groups
+-- time comes from the event. An event is a dead letter when one of its consumer groups
 -- has it as a dead letter, handled or not. The root is the exact instance ID, and the
 -- aggregate is normalized.
 CREATE FUNCTION aggregate_read_events (aggregate TEXT, root TEXT, row_limit INTEGER DEFAULT 1000)
@@ -41,7 +41,7 @@ BEGIN
     l.event,
     l.version,
     l.event_body,
-    pg_catalog.uuid_extract_timestamp (l.event_id),
+    l.recorded_at,
     EXISTS
     (
       SELECT

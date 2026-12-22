@@ -17,7 +17,8 @@ CREATE FUNCTION event_read (event_id UUID)
     log.version,
     log.event_body,
     log.pg_session_user,
-    log.connection_id
+    log.connection_id,
+    log.recorded_at
   FROM
     log
   WHERE

@@ -95,6 +95,8 @@ export interface DeadLetter
   aggregate: string;
   root: string;
   event: string;
+  // The time of the event in the log.
+  recorded: Date;
   consumerGroupName: string;
   consumerId: string;
   consumerAssignedQueuedEvent: Date;
@@ -347,7 +349,7 @@ export async function consumerQueueReadDeadLetters(db: Queryable, filter: DeadLe
 {
   const result = await list(db, 'consumer_queue_read_dead_letters', '*', [['aggregate_filter', filter.aggregateFilter], ['group_filter', filter.groupFilter], ['consumer_filter', filter.consumerFilter], ['row_limit', filter.rowLimit], ['handled_filter', filter.handledFilter], ['sort_column', filter.sortColumn], ['descending', filter.descending]]);
   return result.map(row => ({
-    eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, consumerGroupName: row.consumer_group_name, consumerId: row.consumer_id,
+    eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, recorded: row.recorded, consumerGroupName: row.consumer_group_name, consumerId: row.consumer_id,
     consumerAssignedQueuedEvent: row.consumer_assigned_queued_event, consumerConfirmedQueuedEvent: date(row.consumer_confirmed_queued_event),
     consumerDeadLetteredQueuedEvent: row.consumer_dead_lettered_queued_event, consumerHandledQueuedEvent: date(row.consumer_handled_queued_event),
     consumerDueQueuedEvent: date(row.consumer_due_queued_event), consumerDeadlineQueuedEvent: date(row.consumer_deadline_queued_event),

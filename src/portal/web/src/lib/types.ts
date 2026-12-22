@@ -24,6 +24,7 @@ export interface DeadLetter
   aggregate: string;
   root: string;
   event: string;
+  recorded: string;
   consumerGroupName: string;
   consumerId: string;
   consumerAssignedQueuedEvent: string;

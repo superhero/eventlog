@@ -131,7 +131,7 @@ CALL consumer_queues_step ('qa-due', pg_catalog.now() + INTERVAL '2 minutes');
 SELECT
   results_eq ($$SELECT event_body FROM log WHERE event = 'event expired' AND (event_body ->> 'event_id')::UUID = pg_temp.qa_event ('expiring')$$, $$SELECT pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event ('expiring'), 'consumer_group_name', 'qa-due')$$, 'the step appends event expired for unassigned work past its deadline');
 SELECT
-  results_eq ($$SELECT consumer_expired_queued_event = pg_catalog.uuid_extract_timestamp ((SELECT event_id FROM log WHERE event = 'event expired' AND (event_body ->> 'event_id')::UUID = pg_temp.qa_event ('expiring'))) FROM consumer_queues WHERE event_id = pg_temp.qa_event ('expiring')$$, ARRAY[TRUE], 'the expiry time comes from the event ID of event expired');
+  results_eq ($$SELECT consumer_expired_queued_event = (SELECT recorded_at FROM log WHERE event = 'event expired' AND (event_body ->> 'event_id')::UUID = pg_temp.qa_event ('expiring')) FROM consumer_queues WHERE event_id = pg_temp.qa_event ('expiring')$$, ARRAY[TRUE], 'the expiry time comes from the event expired');
 SELECT
   results_eq ($$SELECT event_id, aggregate, consumer_group_name, consumer_due_queued_event, consumer_deadline_queued_event FROM consumer_queue_read_expired (NULL, 'qa-due')$$, $$VALUES (pg_temp.qa_event ('expiring'), 'qa-due', 'qa-due', pg_catalog.now() - INTERVAL '1 minute', pg_catalog.now() + INTERVAL '1 minute')$$, 'the expired list shows the work with its due time and deadline');
 SELECT

@@ -128,7 +128,8 @@ export async function validateStructureReplay(source)
   version,
   event_body,
   pg_session_user,
-  connection_id
+  connection_id,
+  recorded_at
 FROM
   log
 WHERE
@@ -177,8 +178,8 @@ ORDER BY
         await replayer.query(validation);
         validating = true;
       }
-      await replayer.query(`INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user${event.connection_id ? ', connection_id' : ''})
-  VALUES ($1, $2, $3, $4, $5, $6, $7${event.connection_id ? ', $8' : ''});`, [event.event_id, event.aggregate, event.root, event.event, event.version, event.event_body, event.pg_session_user, ...(event.connection_id ? [event.connection_id] : [])]);
+      await replayer.query(`INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user, recorded_at${event.connection_id ? ', connection_id' : ''})
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8${event.connection_id ? ', $9' : ''});`, [event.event_id, event.aggregate, event.root, event.event, event.version, event.event_body, event.pg_session_user, event.recorded_at, ...(event.connection_id ? [event.connection_id] : [])]);
     }
     await replayer.query('COMMIT');
     // The triggers may set a root, as for contract and connection events (RFC 0044). A replay

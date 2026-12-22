@@ -37,7 +37,7 @@ BEGIN
       l.event AS assigned_event,
       q.consumer_group_name AS assigned_group,
       (q.consumer_assigned_queued_event AT TIME ZONE 'UTC')::DATE AS assigned_day,
-      pg_catalog.date_part('epoch', q.consumer_assigned_queued_event - GREATEST (pg_catalog.uuid_extract_timestamp (q.event_id), q.consumer_due_queued_event)) * 1000 AS waited_ms
+      pg_catalog.date_part('epoch', q.consumer_assigned_queued_event - GREATEST (l.recorded_at, q.consumer_due_queued_event)) * 1000 AS waited_ms
     FROM
       consumer_queues AS q
       INNER JOIN log AS l ON l.event_id = q.event_id

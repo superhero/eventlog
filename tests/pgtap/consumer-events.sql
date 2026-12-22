@@ -29,7 +29,7 @@ SELECT
 SELECT
   results_eq ($$SELECT consumer_group_name, consumer_id::TEXT, consumer_offline IS NULL, pg_session_user::TEXT FROM consumers WHERE consumer_id = '00000000-0000-0000-0000-0000000000c1'$$, $$VALUES ('qa consumers', '00000000-0000-0000-0000-0000000000c1', TRUE, SESSION_USER::TEXT)$$, 'the consumer is online, with a normalized group and the login that registered it');
 SELECT
-  results_eq ($$SELECT c.consumer_online = pg_catalog.uuid_extract_timestamp(e.event_id) FROM consumers c JOIN log e ON e.event = 'consumer registered' AND e.event_body ->> 'consumer_id' = c.consumer_id::TEXT WHERE c.consumer_id = '00000000-0000-0000-0000-0000000000c1'$$, ARRAY[TRUE], 'the online time comes from the event ID');
+  results_eq ($$SELECT c.consumer_online = e.recorded_at FROM consumers c JOIN log e ON e.event = 'consumer registered' AND e.event_body ->> 'consumer_id' = c.consumer_id::TEXT WHERE c.consumer_id = '00000000-0000-0000-0000-0000000000c1'$$, ARRAY[TRUE], 'the online time comes from the event');
 SELECT
   throws_like ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer registered', '1.0', '{"consumer_group_name":"qa consumers"}'::JSONB)$$, '%invalid contract%', 'a consumer must supply its own ID');
 SELECT
@@ -37,7 +37,7 @@ SELECT
 SELECT
   lives_ok ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer unregistered', '1.0', '{"consumer_group_name":"QA Consumers","consumer_id":"00000000-0000-0000-0000-0000000000c1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000c1')$$, 'a consumer unregistered event unregisters the consumer');
 SELECT
-  results_eq ($$SELECT c.consumer_offline = pg_catalog.uuid_extract_timestamp(e.event_id) FROM consumers c JOIN log e ON e.event = 'consumer unregistered' AND e.event_body ->> 'consumer_id' = c.consumer_id::TEXT WHERE c.consumer_id = '00000000-0000-0000-0000-0000000000c1'$$, ARRAY[TRUE], 'the offline time comes from the event ID and the row is kept');
+  results_eq ($$SELECT c.consumer_offline = e.recorded_at FROM consumers c JOIN log e ON e.event = 'consumer unregistered' AND e.event_body ->> 'consumer_id' = c.consumer_id::TEXT WHERE c.consumer_id = '00000000-0000-0000-0000-0000000000c1'$$, ARRAY[TRUE], 'the offline time comes from the event and the row is kept');
 SELECT
   lives_ok ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa consumers","consumer_id":"00000000-0000-0000-0000-0000000000c2"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000c2')$$, 'unregistering an absent consumer is a no-op');
 SELECT

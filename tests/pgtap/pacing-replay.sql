@@ -160,7 +160,8 @@ SELECT
   e.version,
   e.event_body,
   e.pg_session_user,
-  e.connection_id
+  e.connection_id,
+  e.recorded_at
 FROM
   log AS e
 WHERE
@@ -195,14 +196,15 @@ BEGIN
       h.version,
       h.event_body,
       h.pg_session_user,
-      h.connection_id
+      h.connection_id,
+      h.recorded_at
     FROM
       qa_history AS h
     ORDER BY
       h.event_id
   LOOP
-    INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id)
-      VALUES (replayed.event_id, replayed.aggregate, replayed.root, replayed.event, replayed.version, replayed.event_body, replayed.pg_session_user, replayed.connection_id);
+    INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id, recorded_at)
+      VALUES (replayed.event_id, replayed.aggregate, replayed.root, replayed.event, replayed.version, replayed.event_body, replayed.pg_session_user, replayed.connection_id, replayed.recorded_at);
   END LOOP;
 END;
 $$;
