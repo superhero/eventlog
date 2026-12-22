@@ -122,8 +122,9 @@ assignments (RFC 0035). Question 9 has the options.
   is larger than the pace of the assignments, as issue #24 predicts. No finalization, because
   the workload has no lifecycle. From the assignment to the confirmation: p50 20 ms and 14 ms,
   p99 74 ms and 67 ms. The timelines have 489 and 100 rows.
-- **Token use:** about 290k for the plan, and the implementation and review are recorded in
-  the commit that closes the review.
+- **Review:** two rounds. The second `make check` passed in 741 s.
+- **Token use:** about 290k tokens for the plan, about 250k for the implementation, and about
+  65k for the two review rounds.
 
 ## Backpressure limits (issues #25 and #26)
 
