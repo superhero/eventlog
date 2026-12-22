@@ -8,13 +8,25 @@ A test fails only for a real fault, on a busy machine too. SOP 0013 gives the fe
 This SOP gives the test code: pgTAP tests (`tests/pgtap/*.sql`) and integration probes
 (`qa/*.js`). RFC 0066 gives the review behind it.
 
+## Testing categories
+
+| Category      | It proves                                                  | Means                                                  |
+| ------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
+| Deterministic | The logic and the policies. The timing does not change it. | pgTAP, or `node --test` on a pure function (step 2)    |
+| Integration   | Real interactions, synchronized on a state that it reads.  | A probe (steps 3 to 5)                                 |
+| Temporal      | Behavior in which the elapsed time is a requirement.       | A timing assertion on the server clock (steps 7 and 9) |
+
+A test can be in more than one category. A clock that the test gives makes a limit of time
+deterministic. A real lock timeout still needs an integration test.
+
 ## Steps
 
 1. **Pick the layer.** Use pgTAP for all that one transaction shows. Use a probe only for
    commits, locks between connections, jobs, closed connections and notifications to a client.
 2. **Separate the policy from the time.** Give the clock as a parameter, and put a calculation
    in a pure function that pgTAP calls. A procedure that commits cannot run in pgTAP: prove
-   its calls from `prosrc`.
+   its calls from `prosrc`. Put the parser and the assertions of a probe in a pure module too,
+   with a `node --test` file in the list of `qa/run.js`.
 3. **Observe each occurrence directly.** Do not calculate a count from an elapsed time or from
    samples.
 
@@ -36,7 +48,10 @@ This SOP gives the test code: pgTAP tests (`tests/pgtap/*.sql`) and integration 
    Elapsed time does not count attempts.
 7. **Use a timing assertion only when the time is the outcome**, for example a count in a
    window or an upper bound. Write the margin and its calculation in a comment, print the
-   measured values, and prove the probe with step 9.
+   measured values, and prove the probe with step 9. For each timing assertion, write the
+   event that it reads, for example the start of a try and not its failure, and one
+   counterexample that it must reject. Prove the counterexample with synthetic input through
+   the same parser and assertion, on each side of the limit (`qa/pacer-tries.test.js`).
 8. **Print the values that the test saw** in each failure message.
 9. **Prove a timing probe 10 times in a row under load** of 3 times the CPUs:
    `make check-integration ONLY=<probe>`. Start CPU load generators until the 1-minute load
@@ -47,6 +62,9 @@ This SOP gives the test code: pgTAP tests (`tests/pgtap/*.sql`) and integration 
    cut -d' ' -f1-3 /proc/loadavg   # before each run
    ```
 
-   Record the load at the start of each run, and the margins, in the RFC.
+   Record the load at the start of each run, and the margins, in the RFC. The runs under load
+   show that the probe does not fail falsely. They do not show that it finds a defect: the
+   counterexample of step 7 does. Record each measured delay with its event. Let no other run
+   use the host.
 10. **Tag the scenario** (SOP 0013), with `@partial` when the test proves only some steps.
     Then follow SOP 0005.
