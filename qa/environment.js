@@ -834,3 +834,36 @@ export function volumeProblems(names, volume)
 {
   return names.length ? [`the cache volume ${volume} is in use by ${names.join(', ')}: give the run its own volume with BENCH_CACHE`] : [];
 }
+
+// The record of the generator of a closed-loop run (item 17, RFC 0061, R3): generatorFacts, not
+// strict, with the cgroup of this process and its CPU time at the start. finishGenerator adds the
+// CPU time at the end.
+export function generatorRecord(databaseCpus, { root = cgroupRoot(), cgroupText = read('/proc/self/cgroup'), ...options } = {})
+{
+  const cgroup = ownCgroup(root, cgroupText);
+  return { ...generatorFacts(databaseCpus, { root, ...options }), cgroup: cgroup ? relative(root, cgroup) : null, usage_usec_start: cgroup ? usageUsec(read(join(cgroup, 'cpu.stat'))) : null };
+}
+
+// The neighbors of a run from the facts of its span (item 17, RFC 0061, R5): the CPU share of
+// the other work in the slice of the run, less the generator when it is in that slice, in CPUs,
+// and the package throttle events for each minute. null when a value is not known.
+export function neighborFacts(span, generatorUsec = 0)
+{
+  const minutes = span?.ms ? span.ms / 60_000 : null;
+  const neighbor = typeof span?.neighbor_usec === 'number' && typeof generatorUsec === 'number' && minutes ? (span.neighbor_usec - generatorUsec) / (span.ms * 1000) : null;
+  const throttle = typeof span?.package_throttle_count === 'number' && minutes ? span.package_throttle_count / minutes : null;
+  return { neighbor_cpu_share: neighbor, package_throttles_per_minute: throttle };
+}
+
+// The end of the generator record, and the neighbors of the block. The CPU time of the generator
+// counts as other work of the slice only when its cgroup is in the slice of the database.
+export function finishGenerator(block, limits, root = cgroupRoot())
+{
+  if (!block.generator) return block;
+  const end = block.generator.cgroup ? usageUsec(read(join(root, block.generator.cgroup, 'cpu.stat'))) : null;
+  block.generator.usage_usec_end = end;
+  const used = typeof end === 'number' && typeof block.generator.usage_usec_start === 'number' ? end - block.generator.usage_usec_start : null;
+  const inSlice = Boolean(limits.cgroupParent && block.generator.cgroup?.startsWith(`${limits.cgroupParent}/`));
+  block.neighbors = neighborFacts(block.span, inSlice ? used : 0);
+  return block;
+}

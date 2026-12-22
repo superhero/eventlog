@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, allowedCpus, generatorFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
+import { GATE_LIMIT, allowedCpus, finishGenerator, generatorFacts, generatorRecord, neighborFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -651,4 +651,54 @@ test('a cache volume in use refuses the run', () =>
 {
   assert.deepEqual(volumeProblems([], 'eventlog-bench-0123456789ab'), []);
   assert.deepEqual(volumeProblems(['run-a'], 'eventlog-bench-0123456789ab'), ['the cache volume eventlog-bench-0123456789ab is in use by run-a: give the run its own volume with BENCH_CACHE']);
+});
+
+test('the neighbors of a run: the other work of the slice less the generator in it, and the throttle rate (item 17)', () =>
+{
+  // 60 s, 1.5 s of other CPU time in the slice, 0.3 s of it the generator: 0.02 CPUs.
+  const span = { ms: 60_000, neighbor_usec: 1_500_000, package_throttle_count: 6 };
+  assert.deepEqual(neighborFacts(span, 300_000), { neighbor_cpu_share: 0.02, package_throttles_per_minute: 6 });
+  assert.deepEqual(neighborFacts(span), { neighbor_cpu_share: 0.025, package_throttles_per_minute: 6 });
+  // A value that is not known gives null, not 0.
+  assert.deepEqual(neighborFacts(span, null), { neighbor_cpu_share: null, package_throttles_per_minute: 6 });
+  assert.deepEqual(neighborFacts({ ms: 60_000, neighbor_usec: null, package_throttle_count: null }), { neighbor_cpu_share: null, package_throttles_per_minute: null });
+  assert.deepEqual(neighborFacts(null), { neighbor_cpu_share: null, package_throttles_per_minute: null });
+  // R5: above 5 events for each minute is hot. 2 events in 58 s, the largest rate alone, is not.
+  assert.ok(neighborFacts({ ms: 58_000, neighbor_usec: 0, package_throttle_count: 2 }).package_throttles_per_minute < 5);
+});
+
+test('the generator record has its cgroup and its CPU time, and counts in the slice only when it is in it (item 17)', () =>
+{
+  const base = mkdtempSync(join(tmpdir(), 'eventlog-generator-record-'));
+  try
+  {
+    const cpus = join(base, 'cpu'), root = join(base, 'cgroup');
+    pairTree(cpus);
+    const own = join(root, 'bench.slice', 'runner');
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, 'cgroup.procs'), '1\n');
+    writeFileSync(join(own, 'cpu.stat'), 'usage_usec 1000\n');
+    const record = generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/bench.slice/runner\n' });
+    assert.equal(record.cgroup, join('bench.slice', 'runner'));
+    assert.equal(record.usage_usec_start, 1000);
+    assert.deepEqual(record.shared, []);
+    writeFileSync(join(own, 'cpu.stat'), 'usage_usec 301000\n');
+    const span = { ms: 60_000, neighbor_usec: 1_500_000, package_throttle_count: 0 };
+    const inSlice = finishGenerator({ generator: { ...record }, span }, { cgroupParent: 'bench.slice' }, root);
+    assert.equal(inSlice.generator.usage_usec_end, 301000);
+    assert.equal(inSlice.neighbors.neighbor_cpu_share, 0.02);
+    // In another slice, the CPU time of the generator is not in the slice of the database.
+    const apart = finishGenerator({ generator: { ...record }, span }, { cgroupParent: 'other.slice' }, root);
+    assert.equal(apart.neighbors.neighbor_cpu_share, 0.025);
+    // No cgroup: no CPU time, and no change in the slice.
+    const none = generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/\n' });
+    assert.equal(none.cgroup, null);
+    assert.equal(finishGenerator({ generator: none, span }, { cgroupParent: 'bench.slice' }, root).neighbors.neighbor_cpu_share, 0.025);
+    // A block with no generator record stays as it is.
+    assert.deepEqual(finishGenerator({ span }, { cgroupParent: 'bench.slice' }, root), { span });
+  }
+  finally
+  {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
