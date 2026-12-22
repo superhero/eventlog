@@ -200,4 +200,17 @@ The same conditions as cycle 1. The cycle took 101 minutes of runs.
 | ----- | -------------- | ------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------ | ---------------- |
 | 25    | `watcher-loop` | 6,052 s | share 0.000 % and -0.001 % of one core (valid) | share of one core at 100 and 1000 consumers: job each second 0.62 % and 0.68 %, loop at 1 s 0.05 % and 0.09 % | no           | none             |
 
-- Next: entry 26, `dead-letter-sort --sizes 1`, with the rerun of `event-id-reads`.
+- The cycle ended after entry 25.
+
+### Cycle 6 (2026-12-22, entry 26 and one rerun)
+
+The same conditions as cycle 1. The cycle took 135 minutes of runs: 15 minutes above the
+cycle limit of 2 hours, because the rerun of `event-id-reads` took 71 minutes, against
+59 minutes in its first run.
+
+| Entry | Step                         | Runtime | Control (rule)                                                   | Main result (median)                                                                               | Memory limit          | Q of 1.5 or more |
+| ----- | ---------------------------- | ------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------- | ---------------- |
+| 26    | `dead-letter-sort --sizes 1` | 3,443 s | `control_valid` in 8 of 8 cells (valid)                          | upper limit 3.43 ms at 1 million events (two times the longest accepted cell, 1.72 ms)             | yes, 2,775 events     | none             |
+| 24    | `event-id-reads`, rerun      | 4,250 s | log growth 0.997 (valid); assignment 0.975 (not valid in 2 runs) | log growth at 10 million over the UUID key: BIGINT 1.04, NUMERIC 1.01, NUMERIC with fractions 0.94 | yes, 5,376,801 events | none             |
+
+- Next: entry 27, `dead-letter-sort --sizes 10`, alone, with a timeout of 200 minutes.

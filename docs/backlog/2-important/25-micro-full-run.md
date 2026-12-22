@@ -29,5 +29,5 @@ method, on 2026-12-15, ran 3 steps on the workstation at 0.5 CPU. Its controls o
 | I/O      | none                               | unknown                         | unknown      |
 
 - The run is in parts, one step for each adapter run (RFC 0070). Continue with the first entry
-  of "Order" in RFC 0070 that has no line in its "Results". Cycles 1 to 5 (entries 1 to 25) are
-  done; the next is entry 26, with the rerun of `event-id-reads`.
+  of "Order" in RFC 0070 that has no line in its "Results". Cycles 1 to 6 (entries 1 to 26) are
+  done; the next is entry 27, `dead-letter-sort --sizes 10`, alone.
