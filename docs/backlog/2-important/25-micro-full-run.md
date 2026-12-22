@@ -29,4 +29,5 @@ method, on 2026-12-15, ran 3 steps on the workstation at 0.5 CPU. Its controls o
 | I/O      | none                               | unknown                         | unknown      |
 
 - The run is in parts, one step for each adapter run (RFC 0070). Continue with the first entry
-  of "Order" in RFC 0070 that has no line in its "Results".
+  of "Order" in RFC 0070 that has no line in its "Results". Cycle 1 (entries 1 to 14) is done;
+  the next is entry 15, `pace-window`.

@@ -117,3 +117,31 @@ environment record of its own (SOP 0019). Its result is recorded with that limit
   rule for a harness defect: the run at `dcca694` failed on the anchor of the probe block).
   Each control is 0.985 to 1.004. Q is 0.94 to 1.04 in each design, except the probe alone at
   100 events with a hit: 1.33 (as built) and 1.27 (its control). No drift.
+
+### Cycle 1 (2026-12-22, entries 1 to 14)
+
+Each report is `.agents/benchmarks/micro/micro-full-<step>-2026-12-22a.json`, commit
+`dcca694`, tree clean, `reserved` at the start and the end, no environment problem, no OOM
+kill. The cycle took 87 minutes of runs. Each control that has a rule is valid.
+
+| Entry | Step                 | Runtime | Control (rule)                              | Main result (median)                                                 | Memory limit      | Q of 1.5 or more                                         |
+| ----- | -------------------- | ------- | ------------------------------------------- | -------------------------------------------------------------------- | ----------------- | -------------------------------------------------------- |
+| 1     | `validation`         | 35 s    | none: recorded                              | function search over the cache 7.66; body check over append 1.08     | no                | none                                                     |
+| 2     | `closed-check`       | 81 s    | none: recorded                              | b over a alone 1.19 to 1.22; with a publication 1.11 to 1.15         | no                | `closed_alone_1.a` 1.53                                  |
+| 3     | `live-waiting`       | 187 s   | 1.000 (valid)                               | function over equality 1.00                                          | yes, 498 events   | none                                                     |
+| 4     | `watcher`            | 217 s   | 0.989 to 1.009 (valid)                      | lookup over scan 4.68, 13.3 and 17.7 at 10, 100 and 1000 consumers   | no                | `watcher_cleanup` 2.57 and 2.65, `watcher_run_1000` 1.74 |
+| 5     | `watcher-xact`       | 50 s    | 0.999 and 1.003 (valid)                     | transaction lock over session lock 0.51 (part), 0.89 (round)         | no                | none                                                     |
+| 6     | `watcher-lock`       | 158 s   | 0.999 (valid)                               | blocks over W1 1.06                                                  | no                | none                                                     |
+| 7     | `schedule-skip`      | 277 s   | 1.001 and 1.000 (valid)                     | flag over W1 0.85 (hit), 0.78 (miss)                                 | no                | none                                                     |
+| 8     | `group-indexes`      | 688 s   | the empty index of `without`: recorded      | all indexes over none 1.02; each group index 0.99 to 1.01            | yes, 6,778 events | none                                                     |
+| 9     | `attempt-checkpoint` | 551 s   | 0.995 to 0.997 (valid)                      | append 1.09, project 1.12 over none (item); tax 1.01                 | yes, 2,459 events | none                                                     |
+| 10    | `registration`       | 156 s   | 1.021 and 1.013 (valid, 0.95 to 1.05)       | contract 1.63, subscription 115 at 100,000 over 100                  | no record         | none                                                     |
+| 11    | `setting-retry`      | 96 s    | 1.000 (valid)                               | lookup over constant 3.69                                            | no                | none                                                     |
+| 12    | `watcher-setting`    | 142 s   | 0.998 (valid)                               | setting over constant 1.24                                           | no                | none                                                     |
+| 13    | `job-interval`       | 852 s   | share -0.00 % to 0.01 % of one core (valid) | share of one core: paused 0.1 %, `alter_job` 0.0 %, fixed skip 0.4 % | no                | none                                                     |
+| 14    | `setting-cache`      | 247 s   | 1.001 (valid)                               | time check 0.30, no check 0.17 of the version check                  | no                | none                                                     |
+
+- `registration` starts its own container, so its report has no environment record (see
+  "Not measured").
+- Three steps reached the memory limit of 1 GiB. A limit event alone does not fail a run.
+- Next: entry 15, `pace-window`.
