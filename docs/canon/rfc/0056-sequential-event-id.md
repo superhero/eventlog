@@ -920,6 +920,65 @@ single ordering scheme."
 - **Limits.** No upper limit for B. The developer reviews the results before the merge.
 - **Not measured.** The path of the due drain.
 
+#### Results of step 3 (2026-12-22)
+
+- **Runs.** sds-01, `--cpuset 5,13 --cgroup-parent bench.slice`, no quota, 1 GiB, through the
+  adapter for runs at the same time (SOP 0019, "Runs at the same time"). Side A is `13759d9`
+  and side B is `701c4f1`: `bf65089` and the branch head with the harness commit `1bf35b7` of
+  `main` picked onto them, which reads the image tag from `QA_POSTGRES_IMAGE`. That commit
+  changes only `qa/`, not the measured code. Each run worktree had a copy of `.agents/qa` of
+  `main`, because the adapter reads the workloads from the `qa/` next to it.
+- **Neighbors.** Each receipt has the label "with neighbors". Runs of other items ran on the
+  other CPU pairs at the same time: the full microbenchmark run on 4,12, and microbenchmark
+  runs on 6,14 and 7,15. Thus the A/B result counts only from the interleaved pairs, and
+  each metric is judged against the noise of the two runs of one side.
+
+| Run                             | Receipt    | Start (UTC) | Load at start | Neighbor CPUs    | Status   |
+| ------------------------------- | ---------- | ----------- | ------------- | ---------------- | -------- |
+| A1 `rfc0056-step3-a1`           | `7d4d2f89` | 17:04       | 4.77          | 4,12, 6,14, 7,15 | complete |
+| B1 `rfc0056-step3-b1`           | `d03c92c2` | 17:19       | 12.17         | 4,12, 7,15       | complete |
+| A2 `rfc0056-step3-a2`           | `c4178732` | 17:33       | 2.14          | 7,15             | complete |
+| B2 `rfc0056-step3-b2`           | `e0b0b1be` | 17:44       | 11.78         | 7,15             | complete |
+| B full `rfc0056-step3-b-full`   | `eacdd368` | 17:55       | 1.99          | 7,15             | failed   |
+| B full `rfc0056-step3-b-full-2` | `13afd9cb` | 18:19       | 1.24          | 4,12, 7,15       | complete |
+
+- **Validity.** Each run has no environment problem and the isolation "reserved". No metric
+  has a flag that makes it not valid, except the p95 and the p99 of the statistics read
+  (too few samples). The row counts and the plan summaries are the same on both sides,
+  except the rows of the last 7 days in the statistics read: 95,890 (A) and 96,039 (B),
+  0.16 % apart, because each side built its seed at its own time and the window of 7 days
+  moved. The statistics read at 4 writers had 20 timeouts (57014) in each of the 4 runs, on
+  both sides, so that cell is not evidence.
+- **Verdicts** (B over A, against the noise of the two runs of one side; 106 metrics):
+  76 equally fit, 13 not valid, 17 B dearer, 0 B cheaper.
+  - **Unassigned list** (`unassigned-read-history-1000000` and its `unfinished-10000` form):
+    B dearer in each valid metric. The rate is 0.68 to 0.78 of A, the p95 1.23 to 1.42 times
+    A. The read now takes the latency of each row from the log row of the event, one lookup
+    for each row of the page (lineage `0056`).
+  - **Dead-letter list** (`dead-letters-read-history-1000000-unfinished-10000`): the rate is
+    0.88 to 0.94 of A at 1 and 2 writers, B dearer.
+  - **Statistics read** at 1 writer: the rate is 0.86 to 0.87 of A, B dearer.
+  - **Publication with history** (`publish-history-1000000`): the database CPU for each event
+    is 1.02 to 1.05 times A at 1 and 2 writers, B dearer; equally fit at 4 writers.
+  - **Appends and the other publications**: equally fit in each metric.
+  - Both B runs started at a load of 12, and both A runs at a load of 2 to 5. The neighbor
+    load is not the same, so the pairs control it only in part.
+- **Full profile of B.** The first run failed after 46 measurements: in
+  `publish-history-1000` at 2 writers, two appends of the writers (`sql_errors`) and one
+  confirmation of a consumer ended with a statement timeout (57014), and the rule "every
+  confirmation succeeds" stops a run. The statements of that cell spent most of their time
+  in the lock of the consumer group (15,117 calls of the advisory lock). No A run has this
+  cell, and no A run had a timeout in a cell of the list, except the statistics read at 4
+  writers. The neighbor at the time was a microbenchmark run of `aggregates` on 7,15. The
+  cause is not known: an effect of the key, or of the neighbors. The second run (18:19 to
+  19:21) completed with 378 measurements and no timeout outside the statistics read at 4
+  writers. The B profile counts from it, and the timeouts of the first run stay a finding.
+- **Generic plan of the idempotent lookup.** The branch has the old body of
+  `aggregate_root_event_id`. `main` fixed its generic plan (`ecae3c4`, `75593eb`). The cells
+  of step 3 append events that are not idempotent, so the lookup does not run in them.
+- **Limits.** No upper limit applies to B (see the method). The developer reviews these
+  results before the merge.
+
 ### Questions for the developer (build, 2026-12-22)
 
 | #   | Question                 | Options                                                                                                                                                                                                                                                                                  | Recommendation (Claude Code)                                                                                                 |
