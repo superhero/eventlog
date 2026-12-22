@@ -53,15 +53,16 @@ export async function validatePacerFailingSchedule(client, connectionUri, contai
     // Only this session gets the DEBUG messages.
     await runner.query('SET client_min_messages = debug1;');
     const error = await runner.query("CALL consumer_queues_pace (INTERVAL '45 seconds');").then(() => null, failure => failure);
-    const seen = JSON.stringify(tries.map(({ failed, number, until }) => [number, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]));
-    console.log(`Pacer failing schedule: [try, seconds after try 1, pause] ${seen}`);
+    const seen = JSON.stringify(tries.map(({ started, failed, number, until }) => [number, (started - tries[0].failed) / 1e6, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]));
+    // Times in seconds after the failure of try 1.
+    console.log(`Pacer failing schedule: [try, start, failure, pause] ${seen}`);
     assert.ok(cancelled, `the run reached try ${planned.length} before its end: ${seen}`);
     assert.equal((await cancelled).rows[0].cancelled, true, 'the probe cancelled the run');
     assert.equal(error?.code, '57014', `the run ends with the cancel, not with an error of its own: ${error?.message}`);
     try
     {
-      const { dispatch } = checkPacerTries(tries.slice(0, planned.length), planned);
-      console.log(`Pacer failing schedule: dispatch delays ${JSON.stringify(dispatch.map(late => late / 1e6))} s`);
+      const { start } = checkPacerTries(tries.slice(0, planned.length), planned);
+      console.log(`Pacer failing schedule: start delays ${JSON.stringify(start.map(late => late / 1e6))} s`);
     }
     catch (failure)
     {

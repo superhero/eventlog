@@ -36,8 +36,9 @@ export function linesBefore(text, barrier, pattern)
 }
 
 // Reads the log of a container until it has the barrier line, and returns the lines before it
-// that match the pattern. The limit only stops a hang (SOP 0021, steps 4 and 5): a log that
-// lags shows the barrier late, and a read with no barrier is read again.
+// that match the pattern. A read stops when the barrier comes, when the stream ends, or after
+// 2 s. A read with no barrier is done again: the log can show the barrier late. The limit of
+// 30 s only stops a hang (SOP 0021, steps 4 and 5).
 export async function serverLogBefore(container, barrier, pattern, limit = 30_000)
 {
   const until = Date.now() + limit;
@@ -45,9 +46,13 @@ export async function serverLogBefore(container, barrier, pattern, limit = 30_00
   {
     const stream = await container.logs();
     const chunks = [];
-    stream.on('data', chunk => chunks.push(chunk.toString()));
     await new Promise(done =>
     {
+      stream.on('data', chunk =>
+      {
+        chunks.push(chunk.toString());
+        if (chunks.join('').includes(barrier)) done();
+      });
       stream.on('end', done);
       setTimeout(done, 2000);
     });

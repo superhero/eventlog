@@ -164,8 +164,8 @@ Done on 2026-12-22 for the backlog item `consumer-retry-attempt-count` (issue #2
 that starts too early. The probe compared the next failure with the end of the pause. The wait
 for the lock comes before the failure, so it can hide an early start. For example: a try is
 permitted at 200 ms, starts at 190 ms, and fails at 210 ms after a lock wait of 20 ms. The
-probe saw a delay of 10 ms and passed. This example shows a gap in the assertion. It is no
-evidence that the pacer starts a try early.
+probe saw a delay of 10 ms and passed. This example shows a gap in the assertion. It does not
+show that the pacer starts a try early.
 
 Decisions (2026-12-22, set before the runs):
 
@@ -177,9 +177,10 @@ Decisions (2026-12-22, set before the runs):
   pgTAP `pacer.sql` proves the call form and both messages.
 - **Lower bound on the start:** from try 2, `started[n] >= until[n-1]`, in both probes.
 - **Upper bound stays on the failure:** each try fails less than 0.5 s after the end of the
-  pause before it. No assertion gets weaker, and the failure delay is the start delay plus the
-  lock wait, so it also limits the start. The results of 2026-12-17 stay comparable. The other
-  option, the upper bound on the start, makes the check about 20 ms weaker.
+  pause before it. No assertion gets weaker. The failure delay is the start delay plus the
+  lock wait, which is at most the lock timeout of 20 ms, so the bound also limits the start.
+  The failure delays of 2026-12-17 use the same bound. The other option, the upper bound on
+  the start, makes the check about 20 ms weaker.
 - **Rule for the runs:** the 9 tries and 0.5 s stay if no run has a failure delay above 0.25 s,
   and try 9 fails at most 34.2 s after try 1 (decision 3). The start delay is recorded, with
   no limit of its own. One start delay below 0 is a suspected defect of the pacer: stop, and
@@ -203,21 +204,36 @@ through the same code as the live probe (SOP 0021, step 7). `qa/pacer-tries.test
 | i    | tries 1 and 3 only                           | fails on the numbers        |
 | j    | a start after the failure                    | fails                       |
 | k    | a message of another item                    | not a try                   |
+| l    | a start equal to the failure                 | passes, both delays 20 ms   |
 
 Case a holds the failure time fixed, so it finds a reuse of the failure field. Case e finds
-a loss of the microseconds.
+a loss of the microseconds. pgTAP `pacer.sql` also checks the order of the arguments of
+both messages: `started_at`, then `failed_at`, then `retry_at`. A message that gives
+`failed_at` as the start has the same format string, so a check of the format only does not
+find it.
 
 **Warning in the server log.** The scenarios name the server log, and the probes checked only
 the warning that the client got. Now each probe also reads the log of the container up to a
-barrier line, a warning that another session raises after the run. The log must have the
-warning one time before the barrier. Six old check logs of 2026-12-13 had exactly one such
+barrier line, a warning that another session raises after the run. A read of the log stops
+at the barrier, and is done again until the barrier comes. The log must have the warning one
+time before the barrier. Six old check logs of 2026-12-11 to 2026-12-15 had exactly one such
 line each, for example `WARNING:  the pacer step of group qa-pacer-backoff failed: canceling
 statement due to lock timeout (SQLSTATE 55P03)`.
 
 **Runs (2026-12-22).** `make check` passed before commit 422f567, at a 1-minute load of
-7.50. The host was not quiet for 2 minutes within 20 minutes: at 20:12 the load was 8.72, and
-another agent ran `make check` and `qa/run.js integration`. So by the rule set
-for these runs they went on, and the other checks are a fact of each run. One run with no
+7.50. The runs used commit 58cc808 for the pacer: `lineage/0142`, `tests/pgtap/pacer.sql`,
+`qa/pacer-*.js` and `qa/server-log.js`. During the runs, HEAD moved from c3740f9 to
+86844aa, with changes of other agents to the benchmarks and the documents only. The tree also
+had changes of other agents that were not committed, in `Makefile` and in other files of
+`qa/`, not in these files. The rule of the runs was to wait up to 20 minutes for 2 quiet
+minutes, and then to run. That rule was in the script of the runs, not in an SOP. The host was
+not quiet: at 20:12 the load was 8.72, and another agent ran `make check` and
+`qa/run.js integration`. So the runs started, and the other checks are a fact of each run.
+The coordinator (Claude Code) accepted the runs after they ended, by the developer's direction
+of 2026-12-22 that runs share the host and do not wait for each other. The developer has not
+reviewed this decision. SOP 0021, step 9 now says that other runs can use the host. Thus these
+runs are less comparable with the runs of 2026-12-17, which had no
+other checks. One run with no
 load generator, of both probes: largest failure delay 0.068 s, largest start delay 0.048 s,
 smallest 0.002 s, try 9 at 32.921 s; the schedule probe had start delays of 0.004 to
 0.095 s. Then `make check-integration ONLY=pacer-back-off` passed 10 times in a row on the
@@ -238,15 +254,18 @@ runs started at 20:12.
 | 9   | 21.05, 20.61, 17.81              | yes          | 0.090                     | 0.003 to 0.069                       | 33.066                | 174      |
 | 10  | 23.02, 21.29, 18.51              | yes          | 0.106                     | 0.009 to 0.084                       | 33.027                | 187      |
 
-"Other checks" means that a `make check`, `make lint` or `qa/run.js` of another agent ran
-at the start of the run. Each run counted 9 tries. No start delay was below 0, so no run
+"Other checks" means that a `make check`, `make lint`, `make bench` or `qa/run.js` of
+another agent ran directly before the start of the run. The record does not show if it ran
+until the end of the run. Each run counted 9 tries. No start delay was below 0, so no run
 showed an early try. The largest failure delay was 0.119 s (limit of the rule 0.25 s), and
 try 9 failed at most 33.082 s after try 1 (limit 34.2 s). So by the rule, the 9 tries and
-the bound of 0.5 s stay. The start delay is about 0.02 s less than the failure delay: the
-lock timeout of 20 ms.
+the bound of 0.5 s stay. The start delay is about 0.02 s less than the failure delay: that
+is the lock wait, until the lock timeout of 20 ms.
 
 SOP 0021 now has the section "Testing categories" (deterministic, integration, temporal),
-and steps 2, 7 and 9 tell how to prove a timing assertion with a counterexample.
+and steps 2, 7 and 9 tell how to prove a timing assertion with a counterexample. The lines of
+issue #23 in RFC 0035 are in commit d3fc57f: another agent committed them with its own
+change.
 
 ## Open work
 

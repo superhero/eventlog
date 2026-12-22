@@ -65,10 +65,17 @@ export async function validatePacerBackOff(client, connectionUri, container)
     await runner.query("CALL consumer_queues_pace (INTERVAL '36 seconds');");
     const planned = [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10, 10];
     const seen = JSON.stringify(
-      tries.map(({ failed, number, until }) => [number, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]),
+      tries.map((
+        { started, failed, number, until },
+      ) => [number, (started - tries[0].failed) / 1e6, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]),
     );
-    console.log(`Pacer back-off: [try, seconds after try 1, pause] ${seen}`);
+    // Times in seconds after the failure of try 1.
+    console.log(`Pacer back-off: [try, start, failure, pause] ${seen}`);
     let delays;
+    // The margin: a try starts about one round of 0.1 s after the end of its pause, later under
+    // load. It fails after the lock wait, which is at most the lock timeout of 20 ms of the
+    // session. So 0.5 s is the bound on the failure. Under load the largest failure delay was
+    // 0.119 s (RFC 0066).
     try
     {
       delays = checkPacerTries(tries, planned, { lateBelow: 0.5 });
@@ -77,17 +84,18 @@ export async function validatePacerBackOff(client, connectionUri, container)
     {
       assert.fail(`${error.message}: ${seen}`);
     }
-    // How late each try is after the end of its pause, in seconds: at the start, and at the failure.
-    const { dispatch, failure } = delays;
+    // How late each try is after the end of the pause before it, in seconds: the start delay and
+    // the failure delay.
+    const { start, failure } = delays;
     console.log(
-      `Pacer back-off: [try, dispatch delay, failure delay] ${
-        JSON.stringify(dispatch.map((late, index) => [index + 2, late / 1e6, failure[index] / 1e6]))
+      `Pacer back-off: [try, start delay, failure delay] ${
+        JSON.stringify(start.map((late, index) => [index + 2, late / 1e6, failure[index] / 1e6]))
       }`,
     );
     console.log(
       `Pacer back-off: largest delay after a pause ${(Math.max(...failure) / 1e6).toFixed(6)} s at the failure, ${
-        (Math.max(...dispatch) / 1e6).toFixed(6)
-      } s at the start (smallest ${(Math.min(...dispatch) / 1e6).toFixed(6)} s), try ${tries.length} at ${
+        (Math.max(...start) / 1e6).toFixed(6)
+      } s at the start (smallest ${(Math.min(...start) / 1e6).toFixed(6)} s), try ${tries.length} at ${
         ((tries.at(-1).failed - tries[0].failed) / 1e6).toFixed(6)
       } s`,
     );

@@ -115,20 +115,21 @@ SELECT
         p.proname = 'consumer_queues_pace'
     ), 'the pacer takes the pause of a failed schedule and of a failed group from the function'
   );
--- The DEBUG message of a failed try gives its start, its failure and the next time. The probes
--- parse this form (qa/pacer-tries.js, issue #23).
+-- The DEBUG message of a failed try gives its start, its failure and the next time, in this
+-- order. The probes parse this form (qa/pacer-tries.js, issue #23). The arguments are checked
+-- too: a message that gives failed_at as the start has the same format string.
 SELECT
   ok
   (
     (
       SELECT
-        pg_catalog.strpos(p.prosrc, 'the pacer step of group % started at % and failed at %, try %: the next try is not before %') > 0
-        AND pg_catalog.strpos(p.prosrc, 'the pacer run of schedule % started at % and failed at %, try %: the next try is not before %') > 0
+        p.prosrc ~ $re$the pacer step of group % started at % and failed at %, try %: the next try is not before %',\s*stepped,\s*pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*started_at\),[^;]*?pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*failed_at\),[^;]*?,\s*failures,\s*pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*retry_at\)$re$
+        AND p.prosrc ~ $re$the pacer run of schedule % started at % and failed at %, try %: the next try is not before %',\s*running,\s*pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*started_at\),[^;]*?pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*failed_at\),[^;]*?,\s*failures,\s*pg_catalog\.to_char\(pg_catalog\.timezone\('UTC',\s*retry_at\)$re$
       FROM
         pg_catalog.pg_proc AS p
       WHERE
         p.proname = 'consumer_queues_pace'
-    ), 'the DEBUG message of a failed try gives its start, its failure and the earliest time of the next try'
+    ), 'the DEBUG message of a failed try gives its start, its failure and the earliest time of the next try, in this order'
   );
 -- An unpace assigns the waiting work of the group at once: the paced group has a free
 -- consumer and waiting work (developer).

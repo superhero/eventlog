@@ -5,13 +5,13 @@
 const stamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u;
 
 // Microseconds since the epoch, or null when the text is not a full UTC time with
-// microseconds. Date.parse keeps only the milliseconds.
+// microseconds. Date.parse keeps only the milliseconds, so the microseconds come from the text.
 export function micros(text)
 {
   if (typeof text !== 'string' || !stamp.test(text)) return null;
-  const seconds = Date.parse(`${text.slice(0, 19)}Z`);
-  if (Number.isNaN(seconds)) return null;
-  return seconds * 1000 + Number(text.slice(20, 26));
+  const millis = Date.parse(`${text.slice(0, 19)}Z`);
+  if (Number.isNaN(millis)) return null;
+  return millis * 1000 + Number(text.slice(20, 26));
 }
 
 // One try from a DEBUG message of the pacer for the item, for example
@@ -34,9 +34,10 @@ export function pacerTry(message, item)
 }
 
 // Checks the tries against the planned pauses, in seconds. From try 2, no try starts before
-// the end of the pause before it. With lateBelow, each try also fails less than that number of
-// seconds after the end of the pause before it. Returns the delays of tries 2 to n in
-// microseconds: dispatch is the start, failure is the failure, each less the end of the pause.
+// the end of the pause before it. With lateBelow, in seconds, each try also fails less than
+// that time after the end of the pause before it. Returns the delays of tries 2 to n, in
+// microseconds after the end of the pause before each try: start is the start delay, and
+// failure is the failure delay.
 export function checkPacerTries(tries, planned, { lateBelow } = {})
 {
   tries.forEach((one, index) =>
@@ -55,15 +56,15 @@ export function checkPacerTries(tries, planned, { lateBelow } = {})
   {
     if (until - failed !== Math.round(planned[index] * 1e6)) throw new Error(`pause ${number} is ${(until - failed) / 1e6} s, not ${planned[index]} s`);
   });
-  const dispatch = [];
+  const start = [];
   const failure = [];
   tries.slice(1).forEach(({ started, failed, number }, index) =>
   {
     const end = tries[index].until;
     if (started < end) throw new Error(`try ${number} starts ${(end - started) / 1e6} s before the pause of try ${number - 1} ends`);
     if (lateBelow !== undefined && failed - end >= Math.round(lateBelow * 1e6)) throw new Error(`try ${number} fails ${(failed - end) / 1e6} s after the pause of try ${number - 1} ends, not less than ${lateBelow} s`);
-    dispatch.push(started - end);
+    start.push(started - end);
     failure.push(failed - end);
   });
-  return { dispatch, failure };
+  return { start, failure };
 }

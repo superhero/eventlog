@@ -32,21 +32,21 @@ test('a try that starts 1 us before the end of the pause fails (a)', () =>
 
 test('a try that starts at the end of the pause passes (b)', () =>
 {
-  assert.deepEqual(checkPacerTries(tries(200_000), planned), { dispatch: [0], failure: [20_000] });
+  assert.deepEqual(checkPacerTries(tries(200_000), planned), { start: [0], failure: [20_000] });
 });
 
 test('a try that starts 1 us after the end of the pause passes (c)', () =>
 {
-  assert.deepEqual(checkPacerTries(tries(200_001), planned).dispatch, [1]);
+  assert.deepEqual(checkPacerTries(tries(200_001), planned).start, [1]);
 });
 
-test('a message with no start time fails with the try number (d)', () =>
+test('the old message, with no start time, fails with the try number (d)', () =>
 {
   const old = pacerTry(`the pacer ${item} failed at ${text(220_000)}, try 2: the next try is not before ${text(620_000)}`, item);
   assert.throws(() => checkPacerTries([tries(200_000)[0], old], planned), /try 2 has no valid start time/u);
 });
 
-test('a start time with milliseconds only, or text, fails (e)', () =>
+test('a start time with milliseconds only, or a word, fails (e)', () =>
 {
   const short = pacerTry(message('2026-12-22T10:00:00.200Z', text(220_000), 2, text(620_000)), item);
   assert.throws(() => checkPacerTries([tries(200_000)[0], short], planned), /try 2 has no valid start time/u);
@@ -78,6 +78,11 @@ test('a missing try fails on the numbers (i)', () =>
 test('a try that starts after its failure fails (j)', () =>
 {
   assert.throws(() => checkPacerTries([one(-20_000, 0, 1, 200_000), one(230_000, 220_000, 2, 620_000)], planned), /try 2 starts after its failure/u);
+});
+
+test('a try that starts at its failure passes (l)', () =>
+{
+  assert.deepEqual(checkPacerTries([one(-20_000, 0, 1, 200_000), one(220_000, 220_000, 2, 620_000)], planned), { start: [20_000], failure: [20_000] });
 });
 
 test('a message of another item is not a try (k)', () =>
