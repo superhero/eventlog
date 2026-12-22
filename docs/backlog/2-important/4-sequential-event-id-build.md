@@ -49,3 +49,7 @@ change. It is larger than one cycle of SOP 0020. The order: `sql/` and the linea
 QA, the SDK, the portal and the schemas, the documents, then step 3. The notification channel
 `consumer_` with a consumer ID is easy to find with a sequence (RFC 0056, "Risks of the key,
 also with no correction").
+
+A git worktree for the build branch takes the mode of the umask: with 077, `sql/` is mode 700,
+`build/init` copies it, and the server in the container of `make up` cannot read its init
+files (exit 2). Fix: `chmod go+rX` on the worktree directories before the make targets.

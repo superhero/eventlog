@@ -288,9 +288,9 @@ export function planNumbers(notice)
   };
 }
 
-// The largest number of times, in milliseconds, in any window [t, t + seconds). A UUIDv7 time
-// is cut to the millisecond, and the window check counts a stored time 1 ms longer, so the
-// stored times of a paced group never exceed the pace in such a window (RFC 0035).
+// The largest number of times, in milliseconds, in any window [t, t + seconds). The stored
+// times are the recorded times of the events, so the stored times of a paced group never
+// exceed the pace in such a window (RFC 0035, RFC 0056).
 export function windowMaximum(times, seconds)
 {
   const sorted = [...times].sort((a, b) => a - b);

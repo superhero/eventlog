@@ -18,6 +18,16 @@ Feature: Consume events with the SDK
     Then the consumer gets the same ID
     And the current connection of the consumer is that ID
 
+  # The JavaScript number of an ID above 2^53 loses its last digits, so each ID is text (RFC 0056).
+  Scenario: Each event ID above 2^53 stays exact as text
+    Given the event IDs of the database are above 2^53
+    When the connection of the consumer closes
+    And the consumer connects again, listens, and registers in group "billing"
+    And the publisher publishes event "placed" to aggregate "order" with root "big" and body '{}'
+    Then the consumer gets a notification with root "big" and body '{}'
+    And the event ID, the consumer ID, the notification, the read of the event and the unconfirmed list give each ID as the same text above 2^53
+    And a batch of the publisher gives its event IDs as text above 2^53
+
   Scenario: The consumer gets a small event with its body
     When the publisher publishes event "placed" to aggregate "order" with root "123" and body '{"total": 10}'
     Then the consumer gets a notification with root "123" and body '{"total": 10}'

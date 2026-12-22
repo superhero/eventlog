@@ -23,3 +23,7 @@ Now no entry point writes a correction. RFC 0056 gives the conflicts and the que
   - Process time: about 40 minutes.
     - `make check`: about 10 minutes (RFC 0064), 4 runs.
   - AI work: 500k to 1M tokens.
+
+`event_id_lower_bound` searches the integer IDs (RFC 0056). With a fractional ID, its step
+`found + 1` can pass the first ID of a time, or end on no ID. A correction needs a search that
+takes the lowest ID from the integer before it.

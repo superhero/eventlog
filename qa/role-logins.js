@@ -26,7 +26,7 @@ export async function validateRoleLogins(client, connectionUri)
   const read = (connection, id) => connection.query('SELECT\n  *\nFROM\n  event_read ($1);', [id]);
   const denied = (call, message) => assert.rejects(call, error => error.code === '42501', message);
   // The one text form of an event ID (RFC 0056).
-  const isEventId = async id => /^[1-9][0-9]*$/u.test(String(id));
+  const isEventId = async id => typeof id === 'string' && /^[1-9][0-9]*$/u.test(id);
   const events = async root => (await client.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  log\nWHERE\n  aggregate = 'qa-acl-login'\n  AND root = $1;", [root])).rows[0].count;
   const counts = async () => (await client.query("SELECT\n(\n    SELECT\n      COUNT(*)::INTEGER\n    FROM\n      contract\n) AS contracts,\n(\n    SELECT\n      COUNT(*)::INTEGER\n    FROM\n      log\n) AS events;")).rows[0];
   try

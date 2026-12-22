@@ -63,8 +63,9 @@ CREATE TABLE contract
 -- for example '123' (RFC 0044). The connection ID is filled by a lineage
 -- trigger, which is deferred for the bootstrap: the first contract event references the
 -- contract that its own projection creates (ADR B04). Normal appends check it immediately.
--- The event IDs: integers in the order of the appends (RFC 0056). A cache of 1 gives no gap
--- from an idle session.
+-- The event IDs: integers in the order of the appends (RFC 0056). The append takes its ID after
+-- the lock of its aggregate, and only a cache of 1 then keeps the ID order equal to the commit
+-- order in one aggregate: a cache gives each session its own range of IDs.
 CREATE SEQUENCE log_event_id
   CACHE 1;
 

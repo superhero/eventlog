@@ -33,7 +33,7 @@ SELECT
 SELECT
   throws_like ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer registered', '1.0', '{"consumer_group_name":"qa consumers"}'::JSONB)$$, '%invalid contract%', 'a consumer must supply its own ID');
 SELECT
-  throws_like ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer registered', '1.0', '{"consumer_group_name":"qa consumers","consumer_id":"not-a-uuid"}'::JSONB)$$, '%invalid contract%', 'the consumer ID must be a NUMERIC');
+  throws_like ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer registered', '1.0', '{"consumer_group_name":"qa consumers","consumer_id":"not-an-id"}'::JSONB)$$, '%invalid contract%', 'the consumer ID must be a NUMERIC');
 SELECT
   lives_ok ($$CALL log_insert('system consumer coordination', 'qa consumers', 'consumer unregistered', '1.0', '{"consumer_group_name":"QA Consumers","consumer_id":"1000000000193"}'::JSONB, NULL, '1000000000193')$$, 'a consumer unregistered event unregisters the consumer');
 SELECT

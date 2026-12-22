@@ -249,7 +249,7 @@ SELECT
             WHERE
             n = 1
           )
-        ), 'consumer_group_name', 'qa-queue-a', 'consumer_id', 'not-a-uuid'
+        ), 'consumer_group_name', 'qa-queue-a', 'consumer_id', 'not-an-id'
       )
     ), '%invalid contract%', 'progress events require a consumer NUMERIC'
   );

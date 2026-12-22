@@ -102,6 +102,7 @@ Then('the SDK returns null', (world: SdkWorld) =>
 
 Then('the SDK returns an event ID', (world: SdkWorld) =>
 {
+  assert.equal(typeof world.result(), 'string', 'the event ID is text');
   assert.match(String(world.result()), eventIdText);
 });
 
@@ -144,7 +145,11 @@ Then('the SDK returns {int} event IDs', (world: SdkWorld, count: number) =>
 {
   const ids = world.result<string[]>();
   assert.equal(ids.length, count);
-  for (const id of ids) assert.match(id, eventIdText);
+  for (const id of ids)
+  {
+    assert.equal(typeof id, 'string', 'each event ID is text');
+    assert.match(id, eventIdText);
+  }
 });
 
 Then('the {login} reads the events of the batch with the roots {string}, {string} and {string}, in this order', async (world: SdkWorld, login: Login, first: string, second: string, third: string) =>

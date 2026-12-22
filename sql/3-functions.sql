@@ -214,8 +214,9 @@ CREATE FUNCTION derived_behavior_routine_definitions (object_name TEXT)
     AND p.pronamespace = pg_catalog.current_schema()::REGNAMESPACE;
 $$;
 
--- The one text form of an event ID: no trailing zero (RFC 0056). Each ID that goes into a body,
--- a JSON key, a payload or a root goes through it, so it is a JSON string, never a number.
+-- The one text form of an event ID: no trailing zero (RFC 0056). Each ID that is a value of a
+-- body or a payload goes through it, so it is a JSON string, never a number. A root or a JSON
+-- key uses ::TEXT of a stored ID, which the key keeps in the one text form.
 CREATE FUNCTION event_id_text (event_id NUMERIC)
   RETURNS TEXT
   LANGUAGE sql
