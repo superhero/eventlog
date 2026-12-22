@@ -2,6 +2,8 @@ node_modules/
 build/
 dist/
 /.agents/
+# The runtime files of a QA run in an adapter clone (.agents/qa/swarm.js).
+/.qa-runtime/
 # The config of each environment stays on its machine (RFC 0058). Only the defaults and the
 # schema are in git.
 /config.*.json
