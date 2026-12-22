@@ -164,4 +164,18 @@ The same conditions as cycle 1. The cycle took 104 minutes of runs: entry 22 sta
 
 - **Reruns** (rule of "Validity"): `pace-window` for the cells at 10, `batch` for the append,
   and `event-id` for the single append. They go in the next cycles.
-- Next: entry 23, `roots`, with the reruns of `pace-window` and `batch`.
+- The cycle ended after entry 22.
+
+### Cycle 3 (2026-12-22, entry 23 and two reruns)
+
+The same conditions as cycle 1. The cycle took 65 minutes of runs.
+
+| Entry | Step                 | Runtime | Control (rule)                    | Main result (median)                                                   | Memory limit          | Q of 1.5 or more |
+| ----- | -------------------- | ------- | --------------------------------- | ---------------------------------------------------------------------- | --------------------- | ---------------- |
+| 23    | `roots`              | 1,885 s | 1.001 and 1.016 (valid)           | append over none: b 2.83, c 3.14, d 5.28; upsert c 1.16, d 2.20 over b | yes, 2,499,246 events | none             |
+| 15    | `pace-window`, rerun | 357 s   | 1.198 at 10 (not valid in 2 runs) | at 10: index count over row 1.09, skip count 3.19                      | yes, 7,548 events     | none             |
+| 16    | `batch`, rerun       | 1,252 s | 0.995 for the append (valid)      | batch over single 0.97 (append), p25 to p75 0.94 to 1.01               | no                    | none             |
+
+- The rerun of `batch` gives only the append. The rerun of `pace-window` gives no valid
+  comparison at 10 rows; the cells at 100 and 1000 keep the values of cycle 2.
+- Next: entry 24, `event-id-reads`, with the rerun of `event-id`.
