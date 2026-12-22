@@ -215,6 +215,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - `due-read-vacuum` is `due-read` with autovacuum on for `consumer_queues` (RFC 0062,
      diagnostic). It runs only when `STEP` names it. Do not run it in one `STEP` with
      `due-read`.
+   - `plv8-threads` runs only when `STEP` names it, with `MAX_CONNECTIONS=130` or more. It
+     counts the tasks and reads the memory of each server process before and after one call,
+     at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs
+     no CPU list. Its rules are in RFC 0068.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).

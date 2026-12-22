@@ -613,6 +613,9 @@ PERFORMANCE
         due-read-vacuum
                        due-read with autovacuum on for consumer_queues
                        (RFC 0062, diagnostic); only with STEP
+        plv8-threads   the threads and the memory of a plv8 connection, at
+                       1, 10 and 100 connections (RFC 0068); only with STEP,
+                       and with MAX_CONNECTIONS=130 or more
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take more than 14 hours.
       Estimates for each step alone: validation about 1 minute, closed-check

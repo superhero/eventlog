@@ -941,8 +941,8 @@ try
   report.environment.isolation = report.environment.preflight.isolation.label;
   if (report.environment.preflight.problems.length) throw new Error(`the checks before the start failed: ${report.environment.preflight.problems.join('; ')}`);
   // The common database container (RFC 0061): no swap, 4096 PIDs, and no health check after the
-  // start. Each plv8 backend has one V8 worker thread for each CPU of the host, so the PID limit
-  // must hold 100 connections on a host with many CPUs.
+  // start. Each plv8 backend has 1 + min(max(CPUs - 1, 1), 16) tasks for the CPUs of the host
+  // (RFC 0068), so the PID limit must hold 100 connections on a host with many CPUs.
   container = await databaseContainer('eventlog-qa-postgres:local', options.limits, { database: 'capacity', username: 'capacity_admin', password: 'qa-only' })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'capacity' })
     .withStartupTimeout(120000)
