@@ -1,7 +1,7 @@
 # RFC 0068: The threads and the memory of a plv8 connection
 
-2026-12-22 · Claude Code · Outcome: open; the facts, the predictions and the rules are set before
-the runs
+2026-12-22 · Claude Code · Outcome: the runs agree with the source; no option in ADR A02 can
+limit the threads, so the handbook gives the count and the memory
 
 ## Job
 
@@ -118,6 +118,71 @@ A control cell on sds-01 with `CPUSET=4,12` in a reserved session tests fact 5. 
 option in ADR A02 can limit the threads; size by the count", and the work is done. If a cell
 shows a real choice, for example fewer tasks in the `flag` cell, the RFC gives the options and
 one recommendation, and the developer decides.
+
+## Results (2026-12-22)
+
+| Run                                         | Host and CPUs that V8 sees | Isolation  | Runtime |
+| ------------------------------------------- | -------------------------- | ---------- | ------- |
+| `plv8-threads-4cpu-2026-12-22.json`         | workstation (i5-4670), 4   | `shared`   | 142 s   |
+| `plv8-threads-16cpu-2026-12-22.json`        | sds-01 (i7-11700KF), 16    | `shared`   | 82 s    |
+| `plv8-threads-16cpu-cpuset-2026-12-22.json` | sds-01, 16, `CPUSET=4,12`  | `reserved` | 36 s    |
+
+- The workstation run is `make bench-micro STEP=plv8-threads MAX_CONNECTIONS=130 MEMORY=2`.
+  The sds-01 runs are the adapter stage `micro` at commit `126c618`, with
+  `--max-connections 130 --memory 4`, and the control run also with `--cpuset 4,12
+  --cgroup-parent bench.slice` in a reserved session (SOP 0019, steps 2 and 7).
+- Each cell ran 3 times. Each repetition of each run was valid by R1, R2, R4 and R6. R5
+  permitted the cells with 100 connections in each run. No run had an environment problem.
+
+Tasks of each process after the call (before the call: 1 in each cell):
+
+| Cell                     | 4 CPUs | 16 CPUs | 16 CPUs, `CPUSET=4,12` |
+| ------------------------ | ------ | ------- | ---------------------- |
+| `baseline` at 1, 10, 100 | 1      | 1       | 1                      |
+| `floor` at 1, 10, 100    | 4      | 16      | 16                     |
+| `write` at 1, 10, 100    | 4      | 16      | 16                     |
+| `flag` at 10             | 4      | 16      | 16                     |
+
+- Each count agrees with the prediction (R3: no finding).
+- The control run had `Cpus_allowed_list` 4,12 and 16 tasks. This proves fact 5: V8 counts the
+  online CPUs of the host, not the CPU list.
+- The `flag` cell had the flag before the first plv8 call, and the same count. This proves
+  fact 6: option B has no effect.
+- The PIDs of the container grew by 3 for each connection on 4 CPUs (300 at 100 connections),
+  and by 15 on 16 CPUs (1,500 at 100).
+
+Memory of each process after the call, the median change in kB of the repetitions:
+
+| Cell        | `RssAnon`, 4 CPUs | `Pss_Anon`, 4 CPUs | `RssAnon`, 16 CPUs | `Pss_Anon`, 16 CPUs |
+| ----------- | ----------------- | ------------------ | ------------------ | ------------------- |
+| `baseline`  | 0                 | 0                  | 0                  | 0                   |
+| `floor` 1   | 1,936             | 2,019              | 2,032              | 2,124               |
+| `floor` 100 | 1,936             | 2,035              | 2,032              | 2,131               |
+| `write` 1   | 4,128             | 4,213              | 4,236              | 4,331               |
+| `write` 100 | 4,192             | 4,291              | 4,292              | 4,391               |
+| `flag` 10   | 1,932             | 2,023              | 2,024              | 2,114               |
+
+- `VmRSS` grew by about 20 MB for `floor` and 30 MB for `write`. Most of it is the shared
+  library and the shared buffers, which `RssFile` and `RssShmem` show, so it is not a cost of
+  a connection.
+- `memory.current` of the container grew by about 458 MB for 100 `write` connections on 4
+  CPUs, and about 503 MB on 16 CPUs: about 4.6 and 5.0 MB for each connection. The
+  difference includes the kernel memory of the threads.
+- The memory of one connection does not change with the number of connections.
+
+## Outcome
+
+- The rule for the result applies: the cells agree with the source. No option in ADR A02 can
+  limit the threads. Option A applies: the handbook prerequisites give the count, the rule for
+  a limit of tasks, and the memory. No decision of the developer is necessary.
+- Each value is from one run on each host. The memory values hold for one contract.
+
+## Cost
+
+- Process time: `make lint` 210 s and `make check` 765 s; the three runs 142 s, 82 s and
+  36 s; the adapter stage `images` 52 s; a wait of about 40 minutes for the load gate of
+  sds-01.
+- AI work: about 200k tokens for the plan. The implementation is not measured.
 
 ## Not measured
 
