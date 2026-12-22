@@ -169,6 +169,7 @@ test('read the scan, buffers, removed rows and duration of an auto_explain notic
   const sorted = planNumbers('duration: 1.000 ms  plan:\nLimit\n  ->  Sort  (cost=1.00..2.00 rows=10 width=76)\n        Sort Key: q.consumer_assigned_queued_event\n        ->  Index Scan using consumer_queues_ongoing_consumer on consumer_queues q  (cost=0.28..1.00 rows=10 width=76) (actual rows=10.00 loops=1)');
   assert.equal(sorted.sorted, true);
   assert.equal(planNumbers('duration: 1.000 ms  plan:\nLimit\n  Sort Key: x\n  ->  Index Scan using i on consumer_queues q').sorted, false);
+  assert.equal(planNumbers('duration: 1.000 ms  plan:\nHashAggregate\n  ->  Parallel Seq Scan on consumer_queues q  (actual rows=100.00 loops=3)').index, 'seq scan');
   const bitmap = planNumbers('duration: 0.100 ms  plan:\nLimit\n  ->  Sort  (cost=1.00..2.00 rows=10 width=84)\n        ->  Bitmap Heap Scan on consumer_queues q  (cost=1.00..2.00 rows=10 width=84) (actual time=0.01..0.02 rows=100.00 loops=1)\n              ->  Bitmap Index Scan on consumer_queues_unconfirmed_consumer  (cost=0.00..1.00 rows=10 width=0)');
   assert.equal(bitmap.index, 'bitmap consumer_queues_unconfirmed_consumer');
   assert.equal(bitmap.actual_rows, 100);

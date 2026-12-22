@@ -142,6 +142,8 @@ function groupsPerEvent(test)
 // combinations of them (RFC 0033). Each filter is reported on its own.
 function readFilters(test)
 {
+  // The statistics read takes only the number of days. The overview asks for 7.
+  if (test.read === 'statistics-assignment') return [['7 days', [7]]];
   const waiting = test.read === 'unassigned';
   if (!test.quiet) return [['unfiltered', [null, null, null]], ['aggregate', ['capacity-0', null, null]], ['group', [null, 'capacity-group-0', null]], ...waiting ? [] : readConsumers.map((consumer, index) => [`consumer ${index + 1}`, [null, 'capacity-group-0', consumer]])];
   const owner = test.read === 'ongoing' ? readConsumers[0] : closedConsumerId(0);
@@ -158,6 +160,7 @@ function readFilters(test)
 }
 function readList(connection, test, filter)
 {
+  if (test.read === 'statistics-assignment') return connection.query("SELECT\n  *\nFROM\n  statistics_read_assignment ($1);", filter);
   if (test.read === 'unassigned') return connection.query("SELECT\n  *\nFROM\n  consumer_queue_read_unassigned ($1, $2);", filter.slice(0, 2));
   return connection.query(`SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::UUID);`, filter);
 }
@@ -985,7 +988,7 @@ try
     try
     {
       await base.query("CREATE ROLE capacity_writer LOGIN PASSWORD 'qa-only' IN ROLE writer_log,\npublisher_log;");
-      await base.query("CREATE ROLE capacity_reader LOGIN PASSWORD 'qa-only' IN ROLE reader_consumer_queue;");
+      await base.query("CREATE ROLE capacity_reader LOGIN PASSWORD 'qa-only' IN ROLE reader_consumer_queue,\nreader_statistics;");
       for (const aggregate of aggregates) await base.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [aggregate]);
     }
     finally
@@ -997,6 +1000,9 @@ try
     await admin.query("ALTER DATABASE base WITH IS_TEMPLATE TRUE ALLOW_CONNECTIONS FALSE;");
   }
   else await cronDatabase('capacity');
+  // A role belongs to the cluster, so a volume that an older harness built gets the read of
+  // the statistics here. The grant does nothing when the role has it.
+  await admin.query("GRANT reader_statistics TO capacity_reader;");
   // The environment at the start (RFC 0061), after the restarts of the setup: a restart makes a
   // new cgroup, and its counters start again from 0. A run whose configuration differs from the
   // limits stops before a measurement.

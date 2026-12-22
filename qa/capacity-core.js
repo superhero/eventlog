@@ -139,6 +139,10 @@ export function workloads(profile, only = null, optIn = false)
       // that no assignment has checked since (RFC 0027). This is its worst case.
       ...read === 'unconfirmed' ? [] : [{ name: `${read}-read-history-10000000-unfinished-100000`, groups: 1, consumersPerGroup: 2, backlog: 10000000, unfinished: 100000, read, repetitions: 1 }],
     ]).map(test => test.read === 'unconfirmed' && test.unfinished ? { ...test, name: 'unconfirmed-read-history-1000000-stuck-5000', stuck: true } : test),
+    // The assignment statistics of the overview (RFC 0051), on the history of 70 days, so about
+    // 10 % of the assignments are in the last 7 days. It reads the time of each event, so it is
+    // side A and side B of step 3 of RFC 0056.
+    { name: 'statistics-assignment-read-history-1000000', groups: 1, consumersPerGroup: 2, backlog: 1000000, read: 'statistics-assignment' },
     // Ten aggregates, each with its own group. The quiet one, capacity-0 in capacity-group-0, has
     // half of the history but only 10 unfinished rows. The nine busy ones share the other half
     // and the rest of the unfinished rows. Reads filter by the quiet and by a busy aggregate and
@@ -168,7 +172,7 @@ export function workloads(profile, only = null, optIn = false)
   // has a 1,000,000-row sibling on the same path. They stay in the full run.
   if (profile === 'quick') return cases.filter(test => test.backlog < 10000000 && (optIn || !test.optIn));
   if (profile === 'history') return cases.filter(test => test.backlog);
-  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
+  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'statistics-assignment-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
     .map(test => test.backlog ? { ...test, name: test.name.replace(/\d+$/, '100'), backlog: 100 } : test);
 }
 
@@ -264,10 +268,12 @@ export function planNumbers(notice)
 {
   const lines = notice.split('\n').map(line => line.trim());
   const scan = lines.find(line => /Scan/.test(line) && line.includes('consumer_queues')) ?? null;
+  // A sequential scan has no index. The statistics read has no index that leads with its filter.
+  const sequential = /Seq Scan on consumer_queues/.test(scan ?? '') ? 'seq scan' : null;
   const number = (pattern, text = notice) => Number(text.match(pattern)?.[1] ?? 0);
   return {
     // A bitmap scan names its index on a line of its own.
-    index: scan?.match(/using (\S+)/)?.[1] ?? (notice.match(/Bitmap Index Scan on (\S+)/) ? `bitmap ${notice.match(/Bitmap Index Scan on (\S+)/)[1]}` : null),
+    index: scan?.match(/using (\S+)/)?.[1] ?? (notice.match(/Bitmap Index Scan on (\S+)/) ? `bitmap ${notice.match(/Bitmap Index Scan on (\S+)/)[1]}` : sequential),
     sorted: lines.some(line => /^(->\s+)?(Incremental )?Sort\s+\(/.test(line)),
     actual_rows: scan ? number(/actual (?:time=[\d.]+\.\.[\d.]+ )?rows=([\d.]+)/, scan) : null,
     buffers: number(/Buffers: shared hit=(\d+)/) + number(/Buffers: shared (?:hit=\d+ )?read=(\d+)/),
