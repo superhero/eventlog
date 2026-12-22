@@ -1,4 +1,5 @@
-import type { ClientBase, Pool, QueryResultRow } from 'pg';
+import pg from 'pg';
+import type { ClientBase, CustomTypesConfig, Pool, QueryResultRow } from 'pg';
 import { query } from './serial.js';
 
 // One function for each routine that a lineage file grants to a client role (`-- granted_to:`).
@@ -203,9 +204,14 @@ export interface DueBatchItem extends BatchItem
   deadlineAt?: Date | null;
 }
 
+// node-postgres reads a NUMERIC[] as numbers, which lose digits above 2^53. The event IDs of a
+// batch are read as text (RFC 0056).
+// A NUMERIC needs no quotes in the text of an array, so a split on the commas is exact.
+const numericArrayAsText: CustomTypesConfig = { getTypeParser: ((oid: number, format?: 'text' | 'binary') => oid === 1231 && format !== 'binary' ? (value: string) => value === '{}' ? [] : value.slice(1, -1).split(',').map(entry => entry === 'NULL' ? null : entry) : pg.types.getTypeParser(oid, format)) as CustomTypesConfig['getTypeParser'] };
+
 async function eventIdsOf(db: Queryable, text: string, values: unknown[]): Promise<string[]>
 {
-  const [row] = await rows<{ event_ids: string[] }>(db, text, values);
+  const [row] = (await query<{ event_ids: string[] }>(db, text, values, numericArrayAsText)).rows;
   if (!row) throw new Error(`${text} returned no event_ids`);
   return row.event_ids;
 }

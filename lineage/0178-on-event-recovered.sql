@@ -13,7 +13,7 @@ CREATE FUNCTION on_event_recovered (recorded log)
   AS $$
 DECLARE
   target_group TEXT := normalize_lowercased_text (recorded.event_body ->> 'consumer_group_name');
-  target_consumer UUID := (recorded.event_body ->> 'consumer_id')::UUID;
+  target_consumer NUMERIC := (recorded.event_body ->> 'consumer_id')::NUMERIC;
 BEGIN
   UPDATE
     consumer_queues AS queued
@@ -24,7 +24,7 @@ BEGIN
     consumer_recoveries = queued.consumer_recoveries + 1
   WHERE
     queued.consumer_group_name = target_group
-    AND queued.event_id = (recorded.event_body ->> 'event_id')::UUID
+    AND queued.event_id = (recorded.event_body ->> 'event_id')::NUMERIC
     AND queued.consumer_id = target_consumer
     AND queued.consumer_finalized_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;

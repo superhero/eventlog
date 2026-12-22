@@ -3,10 +3,10 @@
 CREATE TABLE consumer_queues
 (
   consumer_group_name TEXT NOT NULL,
-  event_id UUID NOT NULL,
+  event_id NUMERIC NOT NULL,
   -- Copied from the published event, so the ongoing list can be filtered by aggregate.
   aggregate TEXT NOT NULL,
-  consumer_id UUID,
+  consumer_id NUMERIC,
   consumer_assigned_queued_event TIMESTAMPTZ,
   consumer_confirmed_queued_event TIMESTAMPTZ,
   consumer_finalized_queued_event TIMESTAMPTZ,

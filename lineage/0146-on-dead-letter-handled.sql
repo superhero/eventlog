@@ -12,7 +12,7 @@ CREATE FUNCTION on_dead_letter_handled (recorded log)
   AS $$
 DECLARE
   target_group TEXT := normalize_lowercased_text (recorded.event_body ->> 'consumer_group_name');
-  target_event UUID := (recorded.event_body ->> 'event_id')::UUID;
+  target_event NUMERIC := (recorded.event_body ->> 'event_id')::NUMERIC;
   queued consumer_queues;
 BEGIN
   SELECT

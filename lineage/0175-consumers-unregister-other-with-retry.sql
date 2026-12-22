@@ -12,12 +12,12 @@
 -- consumers_unregister checks the level again for each other caller that gives an actor.
 -- Raises every failure to the caller (ADR B03), and retries a deadlock or lock timeout, as
 -- the other entry points do.
-CREATE PROCEDURE consumers_unregister_other_with_retry (consumer_group_name TEXT, consumer_id UUID, OUT event_id UUID)
+CREATE PROCEDURE consumers_unregister_other_with_retry (consumer_group_name TEXT, consumer_id NUMERIC, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  actor_id UUID;
+  actor_id NUMERIC;
   attempt INTEGER := 1;
 BEGIN
   IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN

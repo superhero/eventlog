@@ -9,7 +9,7 @@
 -- which the batch append calls (RFC 0052). They are inline here, because two calls cost the
 -- single append about 7 % (RFC 0052, benchmark). The pgTAP test batch-writes.sql fails when
 -- a block differs from its procedure. The root comes after the aggregate (RFC 0044).
-CREATE PROCEDURE log_insert_with_retry (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, OUT event_id UUID)
+CREATE PROCEDURE log_insert_with_retry (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$

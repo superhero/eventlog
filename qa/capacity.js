@@ -101,7 +101,7 @@ function progress(id, eventId, group)
   {
     try
     {
-      await consumer.connection.query("CALL consumers_confirm_with_retry ($1, $2::UUID, NULL);", [group, eventId]);
+      await consumer.connection.query("CALL consumers_confirm_with_retry ($1, $2::NUMERIC, NULL);", [group, eventId]);
       if (active.lifecycle) await consumer.connection.query("CALL log_insert_with_retry ('system consumer coordination', $1::TEXT, 'event finalized', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT, 'event_id', $3::TEXT), NULL);", [group, id, eventId]);
       active.finalized.set(eventId, performance.now());
       active.waiters.get(eventId)?.();
@@ -162,7 +162,7 @@ function readList(connection, test, filter)
 {
   if (test.read === 'statistics-assignment') return connection.query("SELECT\n  *\nFROM\n  statistics_read_assignment ($1);", filter);
   if (test.read === 'unassigned') return connection.query("SELECT\n  *\nFROM\n  consumer_queue_read_unassigned ($1, $2);", filter.slice(0, 2));
-  return connection.query(`SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::UUID);`, filter);
+  return connection.query(`SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::NUMERIC);`, filter);
 }
 function newContext(test)
 {
@@ -281,7 +281,8 @@ function databaseUri(username, database)
 }
 function consumerId(group, consumer)
 {
-  return `00000000-0000-4000-8000-${String(group).padStart(6, '0')}${String(consumer).padStart(6, '0')}`;
+  // Above the event IDs of a run, so a stand-in never has the ID of an event (RFC 0056).
+  return String(10_000_000_000_000 + group * 1_000_000 + consumer);
 }
 // The live consumers of each group. A workload with members lists, for each group, the
 // consumers that it shares between groups. Otherwise each group has its own consumers.
@@ -321,17 +322,17 @@ async function seedTemplate(test)
   {
     // The live consumers' connections are placeholders: each run points them at the real
     // consumer connections (adoption, RFC 0027).
-    const placeholder = "INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\nSELECT\n  t.id,\n  0,\n  'epoch'::TIMESTAMPTZ + ($2::BIGINT * 1000000 + $3::BIGINT + t.n) * INTERVAL '1 microsecond',\n  SESSION_USER\nFROM\n  pg_catalog.unnest($1::UUID[])\n  WITH ORDINALITY AS t (id, n);";
+    const placeholder = "INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\nSELECT\n  t.id,\n  0,\n  'epoch'::TIMESTAMPTZ + ($2::BIGINT * 1000000 + $3::BIGINT + t.n) * INTERVAL '1 microsecond',\n  SESSION_USER\nFROM\n  pg_catalog.unnest($1::NUMERIC[])\n  WITH ORDINALITY AS t (id, n);";
     const members = membersOf(test);
     if (test.members) await seeder.query(placeholder, [[...new Set(members.flat())], 0, 0]);
     for (let group = 0; group < test.groups; group++)
     {
       if (!test.members) await seeder.query(placeholder, [members[group], group, 0]);
       for (const aggregate of test.distinctGroups ? [`capacity-${group}`] : aggregates) await seeder.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ($1, $2, 'created', '1.0');", [`capacity-group-${group}`, aggregate]);
-      for (const id of members[group]) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::UUID);", [`capacity-group-${group}`, id]);
+      for (const id of members[group]) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::NUMERIC);", [`capacity-group-${group}`, id]);
       // A paced group starts with an empty window (RFC 0035).
       const pace = test.paces?.[group];
-      if (pace) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group paced', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'events', $2::INTEGER, 'seconds', $3::INTEGER), NULL, $4::UUID);", [`capacity-group-${group}`, pace[0], pace[1], members[group][0]]);
+      if (pace) await seeder.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group paced', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'events', $2::INTEGER, 'seconds', $3::INTEGER), NULL, $4::NUMERIC);", [`capacity-group-${group}`, pace[0], pace[1], members[group][0]]);
     }
     // Subscriptions that never match, each with its own pattern and group (RFC 0038).
     for (const aggregate of test.patterns ? aggregates : []) await seeder.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  'capacity-pattern-' || n,\n  $1,\n  'other-' || n,\n  '1.0'\nFROM\n  generate_series(1, $2::INTEGER) AS n;", [aggregate, test.patterns]);
@@ -344,8 +345,8 @@ async function seedTemplate(test)
       const closed = [...test.backlog ? [closedConsumerId(group)] : [], ...Array.from({ length: test.churn }, (_, consumer) => churnConsumerId(group, consumer))];
       if (!closed.length) continue;
       await seeder.query(placeholder, [closed, group, 500000]);
-      await seeder.query("INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, consumer_offline, pg_session_user)\nSELECT\n  $1,\n  t.id,\n  pg_catalog.now() - INTERVAL '80 days',\n  pg_catalog.now(),\n  SESSION_USER\nFROM\n  pg_catalog.unnest($2::UUID[]) AS t (id);", [`capacity-group-${group}`, closed]);
-      await seeder.query("INSERT INTO connections_closed (connection_id, connection_closed)\nSELECT\n  c.consumer_id,\n  c.consumer_offline\nFROM\n  consumers AS c\nWHERE\n  c.consumer_group_name = $1\n  AND c.consumer_id = ANY ($2::UUID[]);", [`capacity-group-${group}`, closed]);
+      await seeder.query("INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, consumer_offline, pg_session_user)\nSELECT\n  $1,\n  t.id,\n  pg_catalog.now() - INTERVAL '80 days',\n  pg_catalog.now(),\n  SESSION_USER\nFROM\n  pg_catalog.unnest($2::NUMERIC[]) AS t (id);", [`capacity-group-${group}`, closed]);
+      await seeder.query("INSERT INTO connections_closed (connection_id, connection_closed)\nSELECT\n  c.consumer_id,\n  c.consumer_offline\nFROM\n  consumers AS c\nWHERE\n  c.consumer_group_name = $1\n  AND c.consumer_id = ANY ($2::NUMERIC[]);", [`capacity-group-${group}`, closed]);
     }
     await seeder.query("COMMIT;");
     const inconsistent = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumers AS c\n  LEFT OUTER JOIN connections AS n ON n.connection_id = c.consumer_id\n  LEFT OUTER JOIN connections_closed AS d ON d.connection_id = c.consumer_id\nWHERE\n  n.connection_id IS NULL\n  OR c.consumer_online >= c.consumer_offline\n  OR (c.consumer_offline IS NULL) <> (d.connection_id IS NULL)\n  OR c.consumer_offline <> d.connection_closed;")).rows[0].count;
@@ -391,19 +392,19 @@ SELECT
   $1,
   seeded.event_id,
   $9,
-  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[]) THEN
-    ($2::UUID[])[1 + seeded.n % pg_catalog.cardinality($2::UUID[])]
+  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::NUMERIC[]) THEN
+    ($2::NUMERIC[])[1 + seeded.n % pg_catalog.cardinality($2::NUMERIC[])]
   WHEN seeded.n > $3 AND seeded.n % 2 = 1 THEN
-    $5::UUID
+    $5::NUMERIC
   ELSE
-    ($2::UUID[])[1 + seeded.n % pg_catalog.cardinality($2::UUID[])]
+    ($2::NUMERIC[])[1 + seeded.n % pg_catalog.cardinality($2::NUMERIC[])]
   END,
   CASE WHEN seeded.n > $3 AND seeded.n % 2 = 1 AND $6::BOOLEAN THEN
     NULL
   ELSE
     timed.finished - INTERVAL '2 seconds'
   END,
-  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[]) THEN
+  CASE WHEN $8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::NUMERIC[]) THEN
     NULL
   WHEN seeded.n <= $3 OR seeded.n % 2 = 0 OR NOT ($6::BOOLEAN OR $7::BOOLEAN) THEN
     timed.finished - INTERVAL '1 second'
@@ -411,7 +412,7 @@ SELECT
   CASE WHEN seeded.n <= $3 THEN
     timed.finished
   END,
-  CASE WHEN NOT ($8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::UUID[])) AND seeded.n > $3 AND seeded.n % 2 = 1 AND NOT ($6::BOOLEAN OR $7::BOOLEAN) THEN
+  CASE WHEN NOT ($8::BOOLEAN AND seeded.n > $4 - pg_catalog.cardinality($2::NUMERIC[])) AND seeded.n > $3 AND seeded.n % 2 = 1 AND NOT ($6::BOOLEAN OR $7::BOOLEAN) THEN
     pg_catalog.now() + seeded.n * INTERVAL '1 microsecond'
   END
 FROM
@@ -433,9 +434,9 @@ FROM
       }
       if (test.quiet) await seeder.query({ ...seed, text: "INSERT INTO consumer_queues\nSELECT\n  *\nFROM\n  quiet_seed\nORDER BY\n  event_id;" });
       await seeder.query("COMMIT;");
-      const unconfirmed = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  consumer_id IS NOT NULL\n  AND consumer_confirmed_queued_event IS NULL\n  AND consumer_id <> ALL ($1::UUID[]);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
+      const unconfirmed = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  consumer_id IS NOT NULL\n  AND consumer_confirmed_queued_event IS NULL\n  AND consumer_id <> ALL ($1::NUMERIC[]);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
       assert.equal(unconfirmed, busy ? test.groups * test.consumersPerGroup : 0, 'a live consumer has at most one unconfirmed event, and only when the unconfirmed list is read');
-      const misfiled = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  (consumer_dead_lettered_queued_event IS NOT NULL) <> (consumer_id = ANY ($1::UUID[])\n    AND consumer_confirmed_queued_event IS NOT NULL\n    AND consumer_finalized_queued_event IS NULL);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
+      const misfiled = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\nWHERE\n  (consumer_dead_lettered_queued_event IS NOT NULL) <> (consumer_id = ANY ($1::NUMERIC[])\n    AND consumer_confirmed_queued_event IS NOT NULL\n    AND consumer_finalized_queued_event IS NULL);", [Array.from({ length: test.groups }, (_, group) => closedConsumerId(group))])).rows[0].count;
       assert.equal(misfiled, 0, 'the closed consumer\'s confirmed work is a dead letter, as its projection would write it');
       const early = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues AS q\n  JOIN connections_closed AS d ON d.connection_id = q.consumer_id\nWHERE\n  q.consumer_dead_lettered_queued_event < d.connection_closed;")).rows[0].count;
       assert.equal(early, 0, 'a dead letter is written after its connection closed, as its projection would write it');
@@ -490,11 +491,11 @@ async function prepare(test, connections, database)
   for (let i = 0; i < connections.length; i++) await call(connections[i], i, test);
   await drainNotifications();
   assert.equal(test.failing ? context.sql_errors : context.handled_errors + context.sql_errors, 0, 'warm-up must succeed');
-  await client.query("DELETE FROM consumer_queues\nWHERE event_id = ANY ($1::UUID[]);", [[...context.events.keys()]]);
+  await client.query("DELETE FROM consumer_queues\nWHERE event_id = ANY ($1::NUMERIC[]);", [[...context.events.keys()]]);
   // The rows of the projection aggregates go with their events (RFC 0055). The key of each
   // row comes from its event, so each delete is an index lookup.
-  await client.query("DELETE FROM aggregates AS a USING log AS l\nWHERE l.event_id = ANY ($1::UUID[])\n  AND a.aggregate = l.aggregate\n  AND a.root = l.root\n  AND a.event_id = l.event_id;", [[...context.events.keys()]]);
-  await client.query("DELETE FROM log\nWHERE event_id = ANY ($1::UUID[]);", [[...context.events.keys()]]);
+  await client.query("DELETE FROM aggregates AS a USING log AS l\nWHERE l.event_id = ANY ($1::NUMERIC[])\n  AND a.aggregate = l.aggregate\n  AND a.root = l.root\n  AND a.event_id = l.event_id;", [[...context.events.keys()]]);
+  await client.query("DELETE FROM log\nWHERE event_id = ANY ($1::NUMERIC[]);", [[...context.events.keys()]]);
   context = null;
 }
 // The plan of each filtered read, from auto_explain on the admin connection to the run

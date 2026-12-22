@@ -37,7 +37,7 @@ FROM
 WHERE
   queued.aggregate = 'system consumer coordination'
   AND queued.event = 'event queued'
-  AND (queued.event_body ->> 'event_id')::UUID >= queued.event_id;`,
+  AND (queued.event_body ->> 'event_id')::NUMERIC >= queued.event_id;`,
   },
   {
     name: 'an assignment comes after event queued and after the consumer registered',
@@ -220,7 +220,7 @@ WHERE
           FROM
             log AS stored
           WHERE
-            stored.event_id = (decided.event_body ->> 'event_id')::UUID
+            stored.event_id = (decided.event_body ->> 'event_id')::NUMERIC
             AND stored.aggregate = 'system derived behavior'
             AND stored.event = 'concurrent index scheduled'
         )
@@ -242,7 +242,7 @@ FROM
 WHERE
   unregistered.aggregate = 'system consumer coordination'
   AND unregistered.event = 'consumer unregistered'
-  AND unregistered.connection_id IS DISTINCT FROM (unregistered.event_body ->> 'consumer_id')::UUID
+  AND unregistered.connection_id IS DISTINCT FROM (unregistered.event_body ->> 'consumer_id')::NUMERIC
   AND
   (
     SELECT
@@ -368,11 +368,11 @@ WHERE
   COUNT(*)::INTEGER AS violations
 FROM
   log AS run
-  LEFT JOIN log AS registered ON registered.event_id = (run.event_body ->> 'schedule_event_id')::UUID
+  LEFT JOIN log AS registered ON registered.event_id = (run.event_body ->> 'schedule_event_id')::NUMERIC
   AND registered.aggregate = 'system consumer coordination'
   AND registered.event = 'schedule registered'
   AND registered.event_id < run.event_id
-  LEFT JOIN log AS published ON published.event_id = (run.event_body ->> 'event_id')::UUID
+  LEFT JOIN log AS published ON published.event_id = (run.event_body ->> 'event_id')::NUMERIC
   AND published.event_id < run.event_id
 WHERE
   run.aggregate = 'system consumer coordination'
@@ -414,7 +414,7 @@ WHERE
     WHERE
       registered.aggregate = 'system connection'
       AND registered.event = 'connection registered'
-      AND registered.event_id = (closed.event_body ->> 'connection_id')::UUID
+      AND registered.event_id = (closed.event_body ->> 'connection_id')::NUMERIC
       AND registered.event_id < closed.event_id
   );`,
   },

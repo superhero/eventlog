@@ -13,13 +13,13 @@
 -- An item of an idempotent contract whose root already has the event, also from an earlier
 -- item of the batch, is skipped: its place in the array holds the ID of the first such event, so
 -- one ID can come twice (RFC 0057, question 4).
-CREATE PROCEDURE log_insert_and_queue_batch_with_retry (aggregate TEXT, roots TEXT[], event TEXT, version TEXT, event_bodies JSONB[], OUT event_ids UUID[])
+CREATE PROCEDURE log_insert_and_queue_batch_with_retry (aggregate TEXT, roots TEXT[], event TEXT, version TEXT, event_bodies JSONB[], OUT event_ids NUMERIC[])
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
   attempt INTEGER := 1;
-  published UUID;
+  published NUMERIC;
   group_names TEXT[];
   item_count INTEGER := pg_catalog.cardinality(roots);
 BEGIN

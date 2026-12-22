@@ -6,12 +6,12 @@
 -- is the connection ID (ADR B05). The group "index builder" is reserved for the system: its
 -- run gives the definition of each item to pg_cron, which runs it as the owner. Only that run
 -- registers a consumer of the group, with consumers_register (ADR C04, RFC 0031).
-CREATE PROCEDURE consumers_register_with_retry (consumer_group_name TEXT, OUT event_id UUID)
+CREATE PROCEDURE consumers_register_with_retry (consumer_group_name TEXT, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  consumer_id UUID;
+  consumer_id NUMERIC;
   attempt INTEGER := 1;
 BEGIN
   IF normalize_lowercased_text (consumer_group_name) = 'index builder' THEN

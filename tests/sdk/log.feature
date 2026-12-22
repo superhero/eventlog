@@ -18,7 +18,7 @@ Feature: Write and read events with the SDK
     And the event has the login "writer" and the connection of the writer
 
   Scenario: A read of an event that does not exist returns null
-    When the reader reads the event "00000000-0000-0000-0000-000000000000"
+    When the reader reads the event "999999999999999999"
     Then the SDK returns null
 
   Scenario: The SDK passes on the error of the database

@@ -4,7 +4,7 @@
 -- its consumer, and `attempts` each recovered group to its attempt number (RFC 0057).
 -- PostgreSQL delivers the notifications on commit. The payloads come from
 -- consumer_queues_notifications.
-CREATE PROCEDURE consumer_queues_notify (event_id UUID, aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, choices JSONB, attempts JSONB DEFAULT NULL)
+CREATE PROCEDURE consumer_queues_notify (event_id NUMERIC, aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, choices JSONB, attempts JSONB DEFAULT NULL)
 LANGUAGE plpgsql
 AS $$
 DECLARE

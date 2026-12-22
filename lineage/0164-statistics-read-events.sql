@@ -21,7 +21,7 @@ CREATE FUNCTION statistics_read_events (days INTEGER DEFAULT 14)
   AS $$
 DECLARE
   first_day TIMESTAMPTZ;
-  bound UUID;
+  bound NUMERIC;
 BEGIN
   IF days IS NULL OR days < 1 OR days > 90 THEN
     RAISE EXCEPTION 'days % is not between 1 and 90', days

@@ -10,7 +10,7 @@ DECLARE
   closed TIMESTAMPTZ := NEW.recorded_at;
 BEGIN
   INSERT INTO connections_closed (connection_id, connection_closed)
-    VALUES ((NEW.event_body ->> 'connection_id')::UUID, closed);
+    VALUES ((NEW.event_body ->> 'connection_id')::NUMERIC, closed);
   UPDATE
     consumers AS registered
   SET
@@ -28,7 +28,7 @@ BEGIN
         AND ongoing.consumer_dead_lettered_queued_event IS NULL
     )
   WHERE
-    registered.consumer_id = (NEW.event_body ->> 'connection_id')::UUID
+    registered.consumer_id = (NEW.event_body ->> 'connection_id')::NUMERIC
     AND registered.consumer_offline IS NULL;
   RETURN NULL;
 END;

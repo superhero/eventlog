@@ -48,20 +48,20 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000d2'])
+  pg_catalog.unnest(ARRAY['1000000000209', '1000000000210'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-pacer","event":"created","schema":{"type":"object"}}'::JSONB);
 -- A paced group with a full window and waiting work.
 CALL log_insert ('system consumer coordination', 'qa-pacer-paced', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-pacer-paced","aggregate":"qa-pacer","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-pacer-paced', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-pacer-paced","events":1,"seconds":60}'::JSONB);
-CALL consumers_register ('qa-pacer-paced', '00000000-0000-0000-0000-0000000000d1');
-CALL consumers_register ('qa-pacer-paced', '00000000-0000-0000-0000-0000000000d2');
+CALL consumers_register ('qa-pacer-paced', '1000000000209');
+CALL consumers_register ('qa-pacer-paced', '1000000000210');
 -- An unpaced group whose work waits only for a consumer: the live path assigns it.
 CALL log_insert ('system consumer coordination', 'qa-pacer-unpaced', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-pacer-unpaced","aggregate":"qa-pacer","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert_and_queue ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB);
@@ -73,15 +73,15 @@ SELECT
 -- Due work in a group without a subscription, and work with a deadline in another.
 DO $$
 DECLARE
-  published UUID;
-  appended UUID;
+  published NUMERIC;
+  appended NUMERIC;
 BEGIN
   CALL log_insert ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB, published);
-  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', published, 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-due"]'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '1 hour'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
+  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (published), 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-due"]'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '1 hour'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
   published := NULL;
   appended := NULL;
   CALL log_insert ('qa-pacer', '1', 'created', '1.0', '{}'::JSONB, published);
-  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', published, 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-late"]'::JSONB, 'deadline_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '2 hours'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
+  CALL log_insert ('system consumer coordination', published::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (published), 'aggregate', 'qa-pacer', 'consumer_group_names', '["qa-pacer-late"]'::JSONB, 'deadline_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() + INTERVAL '2 hours'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), appended);
 END;
 $$;
 SELECT

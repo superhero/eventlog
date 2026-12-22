@@ -214,13 +214,24 @@ CREATE FUNCTION derived_behavior_routine_definitions (object_name TEXT)
     AND p.pronamespace = pg_catalog.current_schema()::REGNAMESPACE;
 $$;
 
+-- The one text form of an event ID: no trailing zero (RFC 0056). Each ID that goes into a body,
+-- a JSON key, a payload or a root goes through it, so it is a JSON string, never a number.
+CREATE FUNCTION event_id_text (event_id NUMERIC)
+  RETURNS TEXT
+  LANGUAGE sql
+  IMMUTABLE STRICT
+  AS $$
+  SELECT
+    pg_catalog.trim_scale ($1)::TEXT;
+$$;
+
 -- The first event with this name in the root of an aggregate, in any version, or NULL (RFC
 -- 0057, question 4). The append of an idempotent event reads it under the lock of the
 -- aggregate, so it skips the event when the root already has one. The projection aggregates
 -- gives the events of the root in event ID order, and the event table gives their names by
 -- the primary key. No other index is needed: a root has few events (RFC 0057, "Design").
 CREATE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   STABLE
   AS $$

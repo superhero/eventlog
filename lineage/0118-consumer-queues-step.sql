@@ -12,8 +12,8 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
   stepped TEXT := normalize_lowercased_text (group_name);
-  expiring UUID;
-  appended UUID;
+  expiring NUMERIC;
+  appended NUMERIC;
 BEGIN
   IF clock IS NULL THEN
     RAISE EXCEPTION 'the step needs a clock'
@@ -36,7 +36,7 @@ BEGIN
       q.event_id
   LOOP
     appended := NULL;
-    CALL log_insert ('system consumer coordination', stepped, 'event expired', '1.0', pg_catalog.jsonb_build_object('event_id', expiring, 'consumer_group_name', stepped), appended);
+    CALL log_insert ('system consumer coordination', stepped, 'event expired', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (expiring), 'consumer_group_name', stepped), appended);
   END LOOP;
   PERFORM
     consumer_queues_assign_waiting (ARRAY[stepped], NULL, clock);

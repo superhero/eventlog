@@ -16,12 +16,12 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000b1'])
+  pg_catalog.unnest(ARRAY['1000000000177'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 SELECT
@@ -36,7 +36,7 @@ CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_bu
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa spacing'::TEXT, 'event', 'order created'::TEXT, 'change', 'major'::TEXT, 'schema', '{"type":"object"}'::JSONB));
 SELECT
   results_eq ($$SELECT version::TEXT FROM contract WHERE aggregate = 'qa spacing' AND event = 'order created' ORDER BY version$$, ARRAY['1.0', '2.0'], 'equivalent contract keys share version allocation');
-CALL log_insert ('system consumer coordination', 'qa billing', 'consumer registered', '1.0', '{"consumer_group_name":" QA  Billing ","consumer_id":"00000000-0000-0000-0000-0000000000b1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000b1');
+CALL log_insert ('system consumer coordination', 'qa billing', 'consumer registered', '1.0', '{"consumer_group_name":" QA  Billing ","consumer_id":"1000000000177"}'::JSONB, NULL, '1000000000177');
 SELECT
   results_eq ($$SELECT consumer_group_name FROM consumers WHERE consumer_group_name = 'qa billing'$$, ARRAY['qa billing']::TEXT[], 'consumer registration normalizes repeated spaces');
 INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)

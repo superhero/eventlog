@@ -75,7 +75,7 @@ SELECT
   ok (has_function_privilege('indexer_log', 'concurrent_indexes_schedule_with_retry(TEXT,TEXT,TEXT)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'concurrent_indexes_schedule_with_retry(TEXT,TEXT,TEXT)', 'EXECUTE')
     AND NOT has_function_privilege('deriver_log', 'concurrent_indexes_schedule_with_retry(TEXT,TEXT,TEXT)', 'EXECUTE')
-    AND NOT has_function_privilege('indexer_log', 'concurrent_indexes_schedule(TEXT,TEXT,TEXT,UUID)', 'EXECUTE'),
+    AND NOT has_function_privilege('indexer_log', 'concurrent_indexes_schedule(TEXT,TEXT,TEXT,NUMERIC)', 'EXECUTE'),
     'only indexer_log schedules an index build, through the entry point');
 SELECT
   finish ();

@@ -16,7 +16,7 @@ BEGIN
     consumer_expired_queued_event = recorded.recorded_at
   WHERE
     queued.consumer_group_name = normalize_lowercased_text (recorded.event_body ->> 'consumer_group_name')
-    AND queued.event_id = (recorded.event_body ->> 'event_id')::UUID
+    AND queued.event_id = (recorded.event_body ->> 'event_id')::NUMERIC
     AND queued.consumer_id IS NULL
     AND queued.consumer_expired_queued_event IS NULL;
   IF NOT FOUND THEN

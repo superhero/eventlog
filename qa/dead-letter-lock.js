@@ -31,7 +31,7 @@ export async function validateDeadLetterLock(client, connectionUri)
     await closing.query("CALL consumers_register_with_retry ('qa-dl-a', NULL);");
     await closing.query("CALL consumers_register_with_retry ('qa-dl-z', NULL);");
     const confirmed = (await publish(writerA, 'qa-dl-x')).rows[0].event_id;
-    await closing.query("CALL consumers_confirm_with_retry ('qa-dl-a', $1::UUID, NULL);", [confirmed]);
+    await closing.query("CALL consumers_confirm_with_retry ('qa-dl-a', $1::NUMERIC, NULL);", [confirmed]);
     await closing.end();
     const deadline = Date.now() + 5000;
     while ((await client.query("SELECT\n  1\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  pid = $1;", [closingPid])).rowCount && Date.now() < deadline) await delay(25);
@@ -53,7 +53,7 @@ export async function validateDeadLetterLock(client, connectionUri)
     // rule of "dead letter handled" sees events from more than one session (RFC 0029).
     await handler.connect();
     await handler.query("CALL consumers_register_with_retry ('qa-dl-a', NULL);");
-    await handler.query("CALL consumers_handle_dead_letter_with_retry ('qa-dl-a', $1::UUID, NULL);", [confirmed]);
+    await handler.query("CALL consumers_handle_dead_letter_with_retry ('qa-dl-a', $1::NUMERIC, NULL);", [confirmed]);
     const open = await client.query("SELECT\n  1\nFROM\n  consumer_queue_read_dead_letters (group_filter => 'qa-dl-a');");
     assert.equal(open.rowCount, 0, 'a handled dead letter leaves the dead-letter list');
     await handler.query("CALL consumers_unregister_with_retry ('qa-dl-a', NULL);");
@@ -87,7 +87,7 @@ export async function validateDeadLetterSnapshot(client, connectionUri)
     await closing.query("CALL consumers_register_with_retry ('qa-dl-rr', NULL);");
     const consumerId = (await client.query("SELECT\n  consumer_id\nFROM\n  consumers\nWHERE\n  consumer_group_name = 'qa-dl-rr';")).rows[0].consumer_id;
     const eventId = (await publish(writer)).rows[0].event_id;
-    await closing.query("CALL consumers_confirm_with_retry ('qa-dl-rr', $1::UUID, NULL);", [eventId]);
+    await closing.query("CALL consumers_confirm_with_retry ('qa-dl-rr', $1::NUMERIC, NULL);", [eventId]);
 
     // The late publisher takes its snapshot. Then the consumer finalizes and its connection closes.
     await late.query('BEGIN ISOLATION LEVEL REPEATABLE READ');

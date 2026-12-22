@@ -1,4 +1,4 @@
-import type { ClientBase, Pool, QueryResult, QueryResultRow } from 'pg';
+import type { ClientBase, CustomTypesConfig, Pool, QueryConfig, QueryResult, QueryResultRow } from 'pg';
 
 // The SDK sends its statements on one client one after the other. A consumer gets each
 // notification at once, and its handlers run at the same time on its one connection. Without
@@ -21,11 +21,13 @@ const ignore = (): void => undefined;
 // a client: it is one connection, so its statements go in the chain.
 const isPool = (db: Pool | ClientBase): db is Pool => 'totalCount' in db;
 
-export function query<R extends QueryResultRow>(db: Pool | ClientBase, text: string, values?: unknown[]): Promise<QueryResult<R>>
+export function query<R extends QueryResultRow>(db: Pool | ClientBase, text: string, values?: unknown[], types?: CustomTypesConfig): Promise<QueryResult<R>>
 {
-  if (isPool(db)) return db.query<R>(text, values);
+  const config: QueryConfig<unknown[]> = types ? { text, values: values ?? [], types } : { text, values: values ?? [] };
+  const send = (): Promise<QueryResult<R>> => db.query<R, unknown[]>(config);
+  if (isPool(db)) return send();
   const tail = tails.get(db);
-  const result = tail ? tail.then(() => db.query<R>(text, values)) : db.query<R>(text, values);
+  const result = tail ? tail.then(send) : send();
   // When the last statement ends, the chain is empty, and the next statement starts at once.
   const next: Promise<void> = result.then(ignore, ignore).then(() =>
   {

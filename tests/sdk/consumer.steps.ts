@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { ClientBase } from 'pg';
 import { Given, Then, When } from 'quickpickle';
@@ -358,7 +357,7 @@ When('the publisher publishes {int} events {string} to aggregate {string}, {int}
   try
   {
     const others = Promise.all(Array.from({ length: count }, () => sdk.connectionsCurrent(consumer)));
-    const failed = sdk.consumersConfirmWithRetry(consumer, world.name('billing'), randomUUID()).then(() => undefined, (error: unknown) => error);
+    const failed = sdk.consumersConfirmWithRetry(consumer, world.name('billing'), '999999999999999999').then(() => undefined, (error: unknown) => error);
     for (let index = 0; index < count; index += 1) state.published.push(await sdk.logInsertAndQueueWithRetry(publisher, { aggregate: world.name(aggregate), root: `root-${index}`, event, version: '1.0', eventBody: index < large ? largeBody(9000) : { index } }));
     [state.current, state.failed] = await Promise.all([others, failed]);
     const deadline = Date.now() + 20_000;
@@ -379,8 +378,8 @@ Then('each call gives its own result, and the failed call gives its own error', 
   for (const result of state.results)
   {
     assert.deepEqual(result.groups, [world.name('billing')]);
-    assert.match(result.confirmed, /^[0-9a-f-]{36}$/u);
-    assert.match(result.finalized, /^[0-9a-f-]{36}$/u);
+    assert.match(result.confirmed, /^[1-9][0-9]*$/u);
+    assert.match(result.finalized, /^[1-9][0-9]*$/u);
   }
   assert.equal(new Set(state.results.flatMap(result => [result.confirmed, result.finalized])).size, state.results.length * 2);
   assert.deepEqual(state.current, state.current.map(() => consumerId(world)));

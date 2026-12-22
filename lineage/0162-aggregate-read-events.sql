@@ -12,7 +12,7 @@
 CREATE FUNCTION aggregate_read_events (aggregate TEXT, root TEXT, row_limit INTEGER DEFAULT 1000)
   RETURNS TABLE
   (
-    event_id UUID,
+    event_id NUMERIC,
     event TEXT,
     version TEXT,
     event_body JSONB,

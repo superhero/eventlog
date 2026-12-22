@@ -292,7 +292,7 @@ async function validateSessionIsolation(owner, connectionUri)
     await caller.query("INSERT INTO consumer_groups VALUES ('qa-redirected', 'qa-private-api', 'created', '1.0');");
     await caller.query("CREATE TEMPORARY TABLE consumer_group_routes (aggregate TEXT, event TEXT, version TEXT, consumer_group_name TEXT, aggregate_pattern TEXT, event_pattern TEXT, version_pattern TEXT);");
     await caller.query("INSERT INTO consumer_group_routes VALUES ('qa-private-api', 'created', '1.0', 'qa-redirected', '*', '*', '*');");
-    await caller.query("CREATE TEMPORARY TABLE log (event_id UUID, aggregate TEXT, event TEXT, version TEXT, event_body JSONB, pg_session_user NAME DEFAULT SESSION_USER);");
+    await caller.query("CREATE TEMPORARY TABLE log (event_id NUMERIC, aggregate TEXT, event TEXT, version TEXT, event_body JSONB, pg_session_user NAME DEFAULT SESSION_USER);");
     const published = (await caller.query("CALL log_insert_and_queue_with_retry('qa-private-api', '1', 'created', '1.0', '{\"order_id\":9}'::JSONB, NULL)")).rows[0];
     assert.ok(published.event_id);
     const stored = await owner.query('SELECT 1 FROM log WHERE event_id = $1', [published.event_id]);

@@ -65,12 +65,12 @@ When('the {login} signs out with the content type {string}', async (world: Porta
 
 When('the {login} handles a dead letter', async (world: PortalWorld, login: PortalLogin) =>
 {
-  await world.request('POST', '/api/dead-letters/handle', { as: login, body: { consumerGroupName: 'billing', eventId: '00000000-0000-7000-8000-000000000000' } });
+  await world.request('POST', '/api/dead-letters/handle', { as: login, body: { consumerGroupName: 'billing', eventId: '999999999999999999' } });
 });
 
 When('the {login} unregisters a consumer that is not online', async (world: PortalWorld, login: PortalLogin) =>
 {
-  await world.request('POST', '/api/consumers/unregister', { as: login, body: { consumerGroupName: 'billing', consumerId: '00000000-0000-7000-8000-000000000000' } });
+  await world.request('POST', '/api/consumers/unregister', { as: login, body: { consumerGroupName: 'billing', consumerId: '999999999999999999' } });
 });
 
 async function createLogin(world: PortalWorld, login: string, first: string, second: string): Promise<void>

@@ -16,12 +16,12 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002'])
+  pg_catalog.unnest(ARRAY['1000000000000', '1000000000001', '1000000000002'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 -- These cases test the ranking alone. A QA-only trigger selects a consumer for each queue
@@ -60,7 +60,7 @@ FROM
   log
 WHERE
   aggregate = 'qa-assignment';
-CALL log_insert ('system consumer coordination', 'qa-other', 'consumer registered', '1.0', '{"consumer_group_name":"qa-other","consumer_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000001');
+CALL log_insert ('system consumer coordination', 'qa-other', 'consumer registered', '1.0', '{"consumer_group_name":"qa-other","consumer_id":"1000000000001"}'::JSONB, NULL, '1000000000001');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-none',
@@ -74,8 +74,8 @@ SELECT
   results_eq ($$SELECT consumer_id IS NULL FROM consumer_queues WHERE consumer_group_name = 'qa-none' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY[TRUE], 'no consumers in the target group leaves the event queued');
 SELECT
   results_eq ($$SELECT consumer_assigned_queued_event IS NULL AND consumer_confirmed_queued_event IS NULL AND consumer_finalized_queued_event IS NULL FROM consumer_queues WHERE consumer_group_name = 'qa-none' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY[TRUE], 'unassigned events have no lifecycle timestamps');
-CALL log_insert ('system consumer coordination', 'qa-offline', 'consumer registered', '1.0', '{"consumer_group_name":"qa-offline","consumer_id":"00000000-0000-0000-0000-000000000000"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000000');
-CALL log_insert ('system consumer coordination', 'qa-offline', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-offline","consumer_id":"00000000-0000-0000-0000-000000000000"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000000');
+CALL log_insert ('system consumer coordination', 'qa-offline', 'consumer registered', '1.0', '{"consumer_group_name":"qa-offline","consumer_id":"1000000000000"}'::JSONB, NULL, '1000000000000');
+CALL log_insert ('system consumer coordination', 'qa-offline', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-offline","consumer_id":"1000000000000"}'::JSONB, NULL, '1000000000000');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-offline',
@@ -87,10 +87,10 @@ WHERE
   case_id = 1;
 SELECT
   results_eq ($$SELECT consumer_id IS NULL FROM consumer_queues WHERE consumer_group_name = 'qa-offline' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY[TRUE], 'offline-only groups leave the event queued');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000001');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000002"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000002');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000000"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000000');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000000"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000000');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000001"}'::JSONB, NULL, '1000000000001');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000002"}'::JSONB, NULL, '1000000000002');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer registered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000000"}'::JSONB, NULL, '1000000000000');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000000"}'::JSONB, NULL, '1000000000000');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-assignment',
@@ -101,7 +101,7 @@ FROM
 WHERE
   case_id = 1;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY['00000000-0000-0000-0000-000000000001']::UUID[], 'unused consumers tie deterministically by UUID');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY['1000000000001']::NUMERIC[], 'unused consumers tie deterministically by NUMERIC');
 SELECT
   results_eq ($$SELECT consumer_assigned_queued_event >= (SELECT MAX(consumer_online) FROM consumers WHERE consumer_group_name = 'qa-assignment') AND consumer_assigned_queued_event <= clock_timestamp() FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY[TRUE], 'assignment uses the current wall clock');
 SELECT
@@ -116,7 +116,7 @@ FROM
 WHERE
   case_id = 2;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 2)$$, ARRAY['00000000-0000-0000-0000-000000000002']::UUID[], 'a free consumer gets the event');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 2)$$, ARRAY['1000000000002']::NUMERIC[], 'a free consumer gets the event');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-assignment',
@@ -127,7 +127,7 @@ FROM
 WHERE
   case_id = 3;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 3)$$, ARRAY[NULL]::UUID[], 'busy consumers are not eligible, so the event waits');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 3)$$, ARRAY[NULL]::NUMERIC[], 'busy consumers are not eligible, so the event waits');
 DELETE FROM consumer_queues
 WHERE consumer_group_name = 'qa-assignment';
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
@@ -142,7 +142,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2020-01-01 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-02 UTC'::TIMESTAMPTZ
 WHERE
@@ -168,7 +168,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000002',
+  consumer_id = '1000000000002',
   consumer_assigned_queued_event = '2020-01-03 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-04 UTC'::TIMESTAMPTZ
 WHERE
@@ -192,7 +192,7 @@ FROM
 WHERE
   case_id = 3;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 3)$$, ARRAY['00000000-0000-0000-0000-000000000001']::UUID[], 'the oldest last confirmation is preferred');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 3)$$, ARRAY['1000000000001']::NUMERIC[], 'the oldest last confirmation is preferred');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-assignment',
@@ -203,7 +203,7 @@ FROM
 WHERE
   case_id = 4;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['00000000-0000-0000-0000-000000000002']::UUID[], 'a consumer with unconfirmed work is not eligible, despite an older confirmation');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['1000000000002']::NUMERIC[], 'a consumer with unconfirmed work is not eligible, despite an older confirmation');
 DELETE FROM consumer_queues
 WHERE consumer_group_name = 'qa-assignment';
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
@@ -218,7 +218,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2020-01-01 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-02 UTC'::TIMESTAMPTZ
 WHERE
@@ -244,7 +244,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2020-01-10 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-11 UTC'::TIMESTAMPTZ
 WHERE
@@ -270,7 +270,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000002',
+  consumer_id = '1000000000002',
   consumer_assigned_queued_event = '2020-01-04 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-05 UTC'::TIMESTAMPTZ
 WHERE
@@ -294,7 +294,7 @@ FROM
 WHERE
   case_id = 4;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['00000000-0000-0000-0000-000000000002']::UUID[], 'ranking uses the latest confirmation across all queue history');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['1000000000002']::NUMERIC[], 'ranking uses the latest confirmation across all queue history');
 DELETE FROM consumer_queues
 WHERE consumer_group_name = 'qa-assignment';
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
@@ -309,7 +309,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2020-01-05 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-05 UTC'::TIMESTAMPTZ
 WHERE
@@ -335,7 +335,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000002',
+  consumer_id = '1000000000002',
   consumer_assigned_queued_event = '2020-01-01 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2020-01-02 UTC'::TIMESTAMPTZ
 WHERE
@@ -361,7 +361,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000002',
+  consumer_id = '1000000000002',
   consumer_assigned_queued_event = '2020-01-10 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = NULL
 WHERE
@@ -385,9 +385,9 @@ FROM
 WHERE
   case_id = 4;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['00000000-0000-0000-0000-000000000001']::UUID[], 'assignment equal to confirmation is not pending');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 4)$$, ARRAY['1000000000001']::NUMERIC[], 'assignment equal to confirmation is not pending');
 SELECT
-  results_eq ($$SELECT COUNT(*) FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND consumer_id = '00000000-0000-0000-0000-000000000000'$$, ARRAY[0]::BIGINT[], 'offline consumers never receive new assignments');
+  results_eq ($$SELECT COUNT(*) FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND consumer_id = '1000000000000'$$, ARRAY[0]::BIGINT[], 'offline consumers never receive new assignments');
 DELETE FROM consumer_queues
 WHERE consumer_group_name = 'qa-assignment';
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
@@ -402,7 +402,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2098-01-01 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = '2099-01-01 UTC'::TIMESTAMPTZ
 WHERE
@@ -426,8 +426,8 @@ FROM
 WHERE
   case_id = 1;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY['00000000-0000-0000-0000-000000000001']::UUID[], 'the same consumer UUID in another group has independent history');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000002"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000002');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 1)$$, ARRAY['1000000000001']::NUMERIC[], 'the same consumer NUMERIC in another group has independent history');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000002"}'::JSONB, NULL, '1000000000002');
 DELETE FROM consumer_queues
 WHERE consumer_group_name = 'qa-assignment';
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
@@ -442,7 +442,7 @@ WHERE
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-000000000001',
+  consumer_id = '1000000000001',
   consumer_assigned_queued_event = '2020-01-10 UTC'::TIMESTAMPTZ,
   consumer_confirmed_queued_event = NULL
 WHERE
@@ -466,8 +466,8 @@ FROM
 WHERE
   case_id = 2;
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 2)$$, ARRAY[NULL]::UUID[], 'the only online consumer is not eligible while busy');
-CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL, '00000000-0000-0000-0000-000000000001');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE consumer_group_name = 'qa-assignment' AND event_id = (SELECT event_id FROM qa_assignment_events WHERE case_id = 2)$$, ARRAY[NULL]::NUMERIC[], 'the only online consumer is not eligible while busy');
+CALL log_insert ('system consumer coordination', 'qa-assignment', 'consumer unregistered', '1.0', '{"consumer_group_name":"qa-assignment","consumer_id":"1000000000001"}'::JSONB, NULL, '1000000000001');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-assignment',
@@ -487,7 +487,7 @@ SET
   consumer_offline = NULL
 WHERE
   consumer_group_name = 'qa-assignment'
-  AND consumer_id IN ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002');
+  AND consumer_id IN ('1000000000001', '1000000000002');
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-assignment',
@@ -502,8 +502,8 @@ ORDER BY
 SELECT
   results_eq ($$SELECT COUNT(DISTINCT consumer_id) FROM consumer_queues WHERE consumer_group_name = 'qa-assignment'$$, ARRAY[2]::BIGINT[], 'multi-row inserts see assignments made by preceding rows');
 SELECT
-  ok (NOT has_function_privilege('writer_log', 'consumer_queues_select_consumer(TEXT,UUID[])', 'EXECUTE')
-    AND NOT has_function_privilege('publisher_log', 'consumer_queues_select_consumer(TEXT,UUID[])', 'EXECUTE'),
+  ok (NOT has_function_privilege('writer_log', 'consumer_queues_select_consumer(TEXT,NUMERIC[])', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_select_consumer(TEXT,NUMERIC[])', 'EXECUTE'),
     'the selection function is private');
 SELECT
   ok (to_regprocedure ('consumer_queues_notify_consumer()') IS NULL, 'publisher sends notifications without a queue notification function');

@@ -7,10 +7,10 @@
 -- not due. Its cost does not grow with the due work, and it reads no work that is not due.
 -- Sorting is off during the call, so the planner never reads another index and sorts, as in
 -- consumer_queues_next_waiting (RFC 0036, OL1).
-CREATE FUNCTION consumer_queues_next_due (group_name TEXT, clock TIMESTAMPTZ, after_due TIMESTAMPTZ, after_event UUID, batch_size INTEGER)
+CREATE FUNCTION consumer_queues_next_due (group_name TEXT, clock TIMESTAMPTZ, after_due TIMESTAMPTZ, after_event NUMERIC, batch_size INTEGER)
   RETURNS TABLE
   (
-    due_event_id UUID,
+    due_event_id NUMERIC,
     due_at TIMESTAMPTZ
   )
   LANGUAGE sql

@@ -6,7 +6,8 @@ import type { SdkWorld } from './world.js';
 // The world defines the parameter type {login}, which the steps use.
 import './world.js';
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+// The one text form of an event ID (RFC 0056).
+const eventIdText = /^(0|[1-9][0-9]*)(\.[0-9]*[1-9])?$/u;
 
 Given('the {login} registers a contract for aggregate {string} and event {string}', async (world: SdkWorld, login: Login, aggregate: string, event: string) =>
 {
@@ -101,7 +102,7 @@ Then('the SDK returns null', (world: SdkWorld) =>
 
 Then('the SDK returns an event ID', (world: SdkWorld) =>
 {
-  assert.match(String(world.result()), uuid);
+  assert.match(String(world.result()), eventIdText);
 });
 
 Then('the call fails with SQLSTATE {string}', (world: SdkWorld, code: string) =>
@@ -143,7 +144,7 @@ Then('the SDK returns {int} event IDs', (world: SdkWorld, count: number) =>
 {
   const ids = world.result<string[]>();
   assert.equal(ids.length, count);
-  for (const id of ids) assert.match(id, uuid);
+  for (const id of ids) assert.match(id, eventIdText);
 });
 
 Then('the {login} reads the events of the batch with the roots {string}, {string} and {string}, in this order', async (world: SdkWorld, login: Login, first: string, second: string, third: string) =>

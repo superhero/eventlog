@@ -19,7 +19,7 @@ SELECT
     DO $do$
     DECLARE
       form RECORD;
-      appended UUID;
+      appended NUMERIC;
     BEGIN
       FOR form IN SELECT * FROM qa_forms ORDER BY event LOOP
         CALL log_insert_with_retry('system contract', NULL, 'contract registered', '1.0', pg_catalog.jsonb_build_object('aggregate', 'qa forms', 'event', form.event, 'schema', form.schema), appended);

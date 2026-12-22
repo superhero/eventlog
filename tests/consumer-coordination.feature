@@ -70,14 +70,14 @@ Feature: Consumer coordination
         | " \t "              | SQLSTATE 23514 with constraint "log_root_not_empty", because the group name is the root |
 
     @pgtap:consumer-events
-    Scenario Outline: The consumer contract requires a UUID consumer_id
+    Scenario Outline: The consumer contract requires an event ID as consumer_id
       When a "consumer registered" event with <payload> is validated
       Then validation raises an error: invalid contract
 
       Examples:
         | payload                                                      |
         | {"consumer_group_name":"billing"}                            |
-        | {"consumer_group_name":"billing","consumer_id":"not-a-uuid"} |
+        | {"consumer_group_name":"billing","consumer_id":"not-an-id"} |
 
     @pgtap:normalize
     Scenario: Collapse repeated spaces in a group name
@@ -659,7 +659,7 @@ Feature: Consumer coordination
 
     @pgtap:coordination-payloads
     Scenario Outline: Initialize each consumer contract
-      Then the observer finds an object schema for "<event>" requiring a nonempty string consumer_group_name and a UUID string consumer_id
+      Then the observer finds an object schema for "<event>" requiring a nonempty string consumer_group_name and an event ID string consumer_id
       And that schema rejects additional properties
 
       Examples:

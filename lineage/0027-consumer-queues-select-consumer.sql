@@ -6,12 +6,12 @@
 -- 0023). The oldest last confirmation comes first. Each consumer's last assignment and
 -- confirmation come from the end of an index, so the cost does not grow with the queue
 -- history (RFC 0021).
-CREATE FUNCTION consumer_queues_select_consumer (group_name TEXT, excluded UUID[] DEFAULT '{}')
-  RETURNS UUID
+CREATE FUNCTION consumer_queues_select_consumer (group_name TEXT, excluded NUMERIC[] DEFAULT '{}')
+  RETURNS NUMERIC
   LANGUAGE plpgsql
   AS $$
 DECLARE
-  selected UUID;
+  selected NUMERIC;
 BEGIN
   CALL consumer_group_lock (group_name);
   SELECT

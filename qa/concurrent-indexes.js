@@ -58,7 +58,7 @@ async function scheduleAndBuild(client, indexer)
   assert.equal(await registrations(), idleBefore, 'an idle run appends no consumer events');
 
   await assert.rejects(schedule('qa_concurrent_n', 'create', 'CREATE INDEX CONCURRENTLY IF NOT EXISTS qa_concurrent_n ON qa_concurrent (n); DROP TABLE qa_concurrent'), /unexpected definition/, 'a second statement is rejected');
-  await assert.rejects(client.query("CALL log_insert_with_retry ('system derived behavior', 'qa_concurrent_n', 'concurrent index succeeded', '1.0', jsonb_build_object('name', 'qa_concurrent_n', 'scheduled_event_id', gen_random_uuid ()), NULL);"), /only the system appends/, 'only the system appends a result');
+  await assert.rejects(client.query("CALL log_insert_with_retry ('system derived behavior', 'qa_concurrent_n', 'concurrent index succeeded', '1.0', jsonb_build_object('name', 'qa_concurrent_n', 'scheduled_event_id', '999999999999999999'), NULL);"), /only the system appends/, 'only the system appends a result');
 
   // A build that succeeds, while writes continue.
   const created = await schedule('qa_concurrent_n', 'create', 'CREATE INDEX CONCURRENTLY IF NOT EXISTS qa_concurrent_n ON qa_concurrent (n)');

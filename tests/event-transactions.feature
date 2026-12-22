@@ -19,7 +19,7 @@ Feature: Event transactions and concurrent writes
   An observer starts a new statement for each visibility check.
   Concurrency steps coordinate connections explicitly and inspect lock waits through the test observer.
   They use bounded timeouts to detect a hang, not fixed sleeps to infer ordering.
-  ID comparisons use PostgreSQL UUID ordering and assume the server clock does not move backward.
+  ID comparisons use the order of the event IDs, which come from a sequence.
 
   Background:
     Given "contract registered" events have registered integer schemas for these event keys:
@@ -34,7 +34,7 @@ Feature: Event transactions and concurrent writes
     @qa:write-api @pgtap:log-procedures
     Scenario: Commit a successful standalone append before returning control
       When a writer calls log_insert_with_retry for "order", root "123", "created", version 1.0 with 1 in autocommit mode
-      Then the call succeeds and returns a UUIDv7 identifier
+      Then the call succeeds and returns an event ID
       And an observer can read the event after the call completes
 
     @qa:transactions
@@ -278,3 +278,14 @@ Feature: Event transactions and concurrent writes
         | consumers_register_with_retry   |
         | consumers_confirm_with_retry    |
         | consumers_unregister_with_retry |
+
+  Rule: An event ID is a NUMERIC from a sequence, with one text form
+
+    @pgtap:event-id-form
+    Scenario: The key accepts only the one text form, and each payload gives an ID as text
+      Given the log, the notification forms and the statistics of the events
+      When an append gives an ID with a trailing zero, NaN, Infinity, 0 or a negative number
+      Then the append fails on the key
+      And the text form of an ID above 2^53 keeps each digit
+      And each notification gives the ID as a JSON string
+      And an event with a high ID and an old time is not in the recent days of the statistics

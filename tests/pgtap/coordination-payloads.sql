@@ -5,7 +5,7 @@ SELECT
 SELECT
   results_eq ($$SELECT c.event FROM contract AS c WHERE c.aggregate = 'system consumer coordination' AND c.event IN ('consumer group subscription registered', 'consumer group subscription removed') AND c.schema -> 'required' @> '["consumer_group_name", "aggregate", "event", "version"]' AND c.schema -> 'additionalProperties' = 'false' AND (SELECT pg_catalog.bool_and(c.schema #> ARRAY['properties', p] = '{"type":"string","minLength":1}') FROM pg_catalog.unnest(ARRAY['consumer_group_name', 'aggregate', 'event', 'version']) AS p) ORDER BY c.event$$, ARRAY['consumer group subscription registered', 'consumer group subscription removed'], 'each subscription contract requires the four properties as nonempty strings, and rejects other properties');
 SELECT
-  results_eq ($$SELECT c.event FROM contract AS c WHERE c.aggregate = 'system consumer coordination' AND c.event IN ('consumer registered', 'consumer unregistered') AND c.schema -> 'required' @> '["consumer_group_name", "consumer_id"]' AND c.schema -> 'additionalProperties' = 'false' AND c.schema #> '{properties,consumer_group_name}' = '{"type":"string","minLength":1}' AND c.schema #>> '{properties,consumer_id,pattern}' = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' ORDER BY c.event$$, ARRAY['consumer registered', 'consumer unregistered'], 'each consumer contract requires a nonempty group name and a UUID consumer_id, and rejects other properties');
+  results_eq ($$SELECT c.event FROM contract AS c WHERE c.aggregate = 'system consumer coordination' AND c.event IN ('consumer registered', 'consumer unregistered') AND c.schema -> 'required' @> '["consumer_group_name", "consumer_id"]' AND c.schema -> 'additionalProperties' = 'false' AND c.schema #> '{properties,consumer_group_name}' = '{"type":"string","minLength":1}' AND c.schema #>> '{properties,consumer_id,pattern}' = '^(0|[1-9][0-9]*)(\.[0-9]*[1-9])?$' ORDER BY c.event$$, ARRAY['consumer registered', 'consumer unregistered'], 'each consumer contract requires a nonempty group name and an event ID as consumer_id, and rejects other properties');
 -- An invalid registration of a consumer
 SELECT
   throws_like ($$CALL consumers_register_with_retry('', NULL)$$, '%invalid contract%', 'an empty group name breaks the contract');
@@ -16,7 +16,7 @@ SELECT
 -- A registration while online
 DO $$
 DECLARE
-  registered UUID;
+  registered NUMERIC;
 BEGIN
   CALL consumers_register_with_retry ('qa again', registered);
   PERFORM
@@ -27,7 +27,7 @@ BEGIN
 END;
 $$;
 SELECT
-  results_eq ($$SELECT consumer_online = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.second')::UUID) AND pg_catalog.current_setting('qa.second')::UUID > pg_catalog.current_setting('qa.first')::UUID AND consumer_offline IS NULL FROM consumers WHERE consumer_group_name = 'qa again'$$, ARRAY[TRUE], 'a registration while online moves consumer_online to the time of the new event');
+  results_eq ($$SELECT consumer_online = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.second')::NUMERIC) AND pg_catalog.current_setting('qa.second')::NUMERIC > pg_catalog.current_setting('qa.first')::NUMERIC AND consumer_offline IS NULL FROM consumers WHERE consumer_group_name = 'qa again'$$, ARRAY[TRUE], 'a registration while online moves consumer_online to the time of the new event');
 -- The online check by the owner, which is not a superuser
 CALL consumers_register_with_retry (' QA Online ', NULL);
 SET LOCAL ROLE owner_log;
@@ -50,7 +50,7 @@ SELECT
 -- A repeated unregistration
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   CALL consumers_register_with_retry ('qa twice', appended);
   CALL consumers_unregister_with_retry ('qa twice', appended);
@@ -72,7 +72,7 @@ SELECT
 SELECT
   results_eq ($$SELECT consumer_online, consumer_offline FROM consumers WHERE consumer_group_name = 'qa twice'$$, $$SELECT consumer_online, consumer_offline FROM qa_before$$, 'the same consumer row remains with both timestamps unchanged');
 SELECT
-  results_eq ($$SELECT consumer_offline = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.offline')::UUID) FROM qa_before$$, ARRAY[TRUE], 'the consumer went offline at the first unregistration');
+  results_eq ($$SELECT consumer_offline = (SELECT l.recorded_at FROM log l WHERE l.event_id = pg_catalog.current_setting('qa.offline')::NUMERIC) FROM qa_before$$, ARRAY[TRUE], 'the consumer went offline at the first unregistration');
 -- Incomplete subscription payloads
 CALL log_insert_with_retry ('system consumer coordination', 'qa-billing', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-billing","aggregate":"order","event":"created","version":"1.0"}'::JSONB, NULL);
 SELECT
@@ -120,7 +120,7 @@ SELECT
     DO $do$
     DECLARE
       k RECORD;
-      appended UUID;
+      appended NUMERIC;
       registration JSONB;
     BEGIN
       FOR k IN SELECT * FROM qa_keys LOOP

@@ -15,7 +15,7 @@
 -- nothing. The decision is an event, so a replay does not read this again (ADR B02). PL/pgSQL,
 -- because the settings come later in the lineage, and a SQL function checks its body when it is
 -- created.
-CREATE FUNCTION consumer_group_recovery (group_name TEXT, queued_event_id UUID, OUT recovery_mode TEXT, OUT recovery_limit INTEGER)
+CREATE FUNCTION consumer_group_recovery (group_name TEXT, queued_event_id NUMERIC, OUT recovery_mode TEXT, OUT recovery_limit INTEGER)
 LANGUAGE plpgsql
 STABLE
 AS $$

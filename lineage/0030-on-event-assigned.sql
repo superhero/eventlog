@@ -19,13 +19,13 @@ BEGIN
   UPDATE
     consumer_queues AS queued
   SET
-    consumer_id = assignment.consumer_id::UUID,
+    consumer_id = assignment.consumer_id::NUMERIC,
     consumer_assigned_queued_event = NEW.recorded_at
   FROM
     ROWS FROM (pg_catalog.jsonb_array_elements_text(NEW.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(NEW.event_body -> 'consumer_ids')) AS assignment (consumer_group_name, consumer_id)
   WHERE
     queued.consumer_group_name = assignment.consumer_group_name
-    AND queued.event_id = (NEW.event_body ->> 'event_id')::UUID
+    AND queued.event_id = (NEW.event_body ->> 'event_id')::NUMERIC
     AND queued.consumer_confirmed_queued_event IS NULL
     AND queued.consumer_expired_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;

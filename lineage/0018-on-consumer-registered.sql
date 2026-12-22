@@ -8,7 +8,7 @@ CREATE FUNCTION on_consumer_registered ()
   LANGUAGE plpgsql
   AS $$
 BEGIN
-  IF (NEW.event_body ->> 'consumer_id')::UUID IS DISTINCT FROM NEW.connection_id THEN
+  IF (NEW.event_body ->> 'consumer_id')::NUMERIC IS DISTINCT FROM NEW.connection_id THEN
     RAISE EXCEPTION 'consumer % is not the connection that registers it', NEW.event_body ->> 'consumer_id'
       USING ERRCODE = 'insufficient_privilege', HINT = 'Register with consumers_register_with_retry, which names the caller''s connection.';
   END IF;

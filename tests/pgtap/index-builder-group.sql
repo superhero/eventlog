@@ -63,16 +63,16 @@ WHERE
   e.aggregate = 'qa-builder';
 DO $$
 DECLARE
-  foreign_id UUID :=
+  foreign_id NUMERIC :=
   (
     SELECT
       f.event_id
     FROM
       qa_foreign AS f
   );
-  queued UUID;
+  queued NUMERIC;
 BEGIN
-  CALL log_insert ('system consumer coordination', foreign_id::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', foreign_id, 'aggregate', 'qa-builder', 'consumer_group_names', '["index builder"]'::JSONB), queued);
+  CALL log_insert ('system consumer coordination', foreign_id::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (foreign_id), 'aggregate', 'qa-builder', 'consumer_group_names', '["index builder"]'::JSONB), queued);
 END;
 $$;
 SELECT

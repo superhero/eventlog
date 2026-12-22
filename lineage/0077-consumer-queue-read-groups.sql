@@ -7,14 +7,14 @@
 -- so the consumer does not take them twice. The caller's connection is its consumer ID, so
 -- it reads only its own state, like connections_current (ADR B05). That is why the consumer
 -- roles can call it, not reader_consumer_queue.
-CREATE FUNCTION consumer_queue_read_groups (event_id UUID)
+CREATE FUNCTION consumer_queue_read_groups (event_id NUMERIC)
   RETURNS JSONB
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
   AS $$
 DECLARE
-  consumer UUID := connections_current ();
+  consumer NUMERIC := connections_current ();
   GROUPS JSONB;
 BEGIN
   IF consumer IS NULL THEN

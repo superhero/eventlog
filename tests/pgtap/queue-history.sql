@@ -6,7 +6,7 @@ CALL log_insert_and_queue ('qa-history', '1', 'created', '1.0', '{"n":0}'::JSONB
 CALL log_insert ('system consumer coordination', 'qa-history-group', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-history-group","aggregate":"qa-history","event":"created","version":"1.0"}'::JSONB);
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   FOR n IN 1..101 LOOP
     CALL log_insert_and_queue ('qa-history', '1', 'created', '1.0', pg_catalog.jsonb_build_object('n', n), published);

@@ -10,7 +10,7 @@
 CREATE FUNCTION consumer_queue_read_unassigned (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, row_limit INTEGER DEFAULT 100)
   RETURNS TABLE
   (
-    event_id UUID,
+    event_id NUMERIC,
     aggregate TEXT,
     consumer_group_name TEXT,
     latency INTERVAL,

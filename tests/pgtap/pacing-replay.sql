@@ -20,27 +20,27 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000f4'])
+  pg_catalog.unnest(ARRAY['1000000000241', '1000000000242', '1000000000243', '1000000000244'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-replay","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-replay-paced', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-replay-paced","aggregate":"qa-replay","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-replay-due', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-replay-due","aggregate":"qa-replay","event":"created","version":"1.0"}'::JSONB);
-CALL consumers_register ('qa-replay-paced', '00000000-0000-0000-0000-0000000000f1');
-CALL consumers_register ('qa-replay-paced', '00000000-0000-0000-0000-0000000000f2');
-CALL consumers_register ('qa-replay-paced', '00000000-0000-0000-0000-0000000000f3');
-CALL consumers_register ('qa-replay-due', '00000000-0000-0000-0000-0000000000f4');
+CALL consumers_register ('qa-replay-paced', '1000000000241');
+CALL consumers_register ('qa-replay-paced', '1000000000242');
+CALL consumers_register ('qa-replay-paced', '1000000000243');
+CALL consumers_register ('qa-replay-due', '1000000000244');
 -- The history is every event after this ID. The session generates both, so they are in order.
 CREATE TEMPORARY TABLE qa_marker AS
 SELECT
-  pg_catalog.uuidv7 () AS event_id;
+  pg_catalog.nextval('log_event_id')::NUMERIC AS event_id;
 CREATE FUNCTION pg_temp.qa_marker ()
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -50,7 +50,7 @@ CREATE FUNCTION pg_temp.qa_marker ()
 $$;
 -- The published event with the given number in its body.
 CREATE FUNCTION pg_temp.qa_event (n INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -74,7 +74,7 @@ CALL log_insert_and_queue_due ('qa-replay', '1', 'created', '1.0', '{"n":5}'::JS
 CALL log_insert ('system consumer coordination', 'qa-replay', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-replay', 'aggregate', 'qa-replay', 'root', '1', 'event', 'created', 'version', '1.0', 'body', '{"n":6}'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() - INTERVAL '150 minutes'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'interval_seconds', 3600, 'deadline_seconds', 600));
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   FOR i IN 1..3 LOOP
     published := NULL;
@@ -86,14 +86,14 @@ $$;
 -- step assigns the due event 4. In the paced group, the step after the window assigns event 3.
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   CALL consumer_queues_step ('qa-replay-due', pg_catalog.now() + INTERVAL '2 minutes');
-  CALL consumers_confirm ('qa-replay-due', '00000000-0000-0000-0000-0000000000f4', pg_temp.qa_event (1), appended);
+  CALL consumers_confirm ('qa-replay-due', '1000000000244', pg_temp.qa_event (1), appended);
   appended := NULL;
-  CALL consumers_confirm ('qa-replay-due', '00000000-0000-0000-0000-0000000000f4', pg_temp.qa_event (2), appended);
+  CALL consumers_confirm ('qa-replay-due', '1000000000244', pg_temp.qa_event (2), appended);
   appended := NULL;
-  CALL consumers_confirm ('qa-replay-due', '00000000-0000-0000-0000-0000000000f4', pg_temp.qa_event (3), appended);
+  CALL consumers_confirm ('qa-replay-due', '1000000000244', pg_temp.qa_event (3), appended);
   CALL consumer_queues_step ('qa-replay-due', pg_catalog.now() + INTERVAL '2 minutes');
   CALL consumer_queues_step ('qa-replay-paced', pg_catalog.now() + INTERVAL '2 minutes');
   CALL consumer_queues_step ('qa-replay-paced', pg_catalog.now() + INTERVAL '61 minutes');

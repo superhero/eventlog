@@ -27,7 +27,7 @@ BEGIN
     )
   WHERE
     registered.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
-    AND registered.consumer_id = (NEW.event_body ->> 'consumer_id')::UUID
+    AND registered.consumer_id = (NEW.event_body ->> 'consumer_id')::NUMERIC
     AND registered.consumer_offline IS NULL;
   RETURN NULL;
 END;

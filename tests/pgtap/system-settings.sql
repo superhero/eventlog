@@ -55,7 +55,7 @@ SELECT
 -- The index builder keeps ACK_RECOVERY with no limit, also after a change of the default mode
 -- (RFC 0031, review round 7).
 SELECT
-  results_eq ($$SELECT r.recovery_mode, r.recovery_limit FROM consumer_group_recovery ('index builder', '00000000-0000-7000-8000-000000000000'::UUID) AS r$$, $$VALUES ('ACK_RECOVERY'::TEXT, NULL::INTEGER)$$, 'a change of recovery.default_mode does not change the recovery of the index builder');
+  results_eq ($$SELECT r.recovery_mode, r.recovery_limit FROM consumer_group_recovery ('index builder', '528914269453437118709760'::NUMERIC) AS r$$, $$VALUES ('ACK_RECOVERY'::TEXT, NULL::INTEGER)$$, 'a change of recovery.default_mode does not change the recovery of the index builder');
 -- The append writes the defaults into the body, so the projection reads only the body, and a
 -- replay gives the subscription the values of its registration (ADR B02, RFC 0058, review
 -- round 6).

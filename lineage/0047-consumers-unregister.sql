@@ -14,14 +14,14 @@
 -- self unregistration that committed while this call waited for the lock. Thus another
 -- isolation level fails with SQLSTATE 25000 before the lock, as a contract registration does
 -- (RFC 0044).
-CREATE PROCEDURE consumers_unregister (consumer_group_name TEXT, consumer_id UUID, INOUT event_id UUID DEFAULT NULL, actor_id UUID DEFAULT NULL)
+CREATE PROCEDURE consumers_unregister (consumer_group_name TEXT, consumer_id NUMERIC, INOUT event_id NUMERIC DEFAULT NULL, actor_id NUMERIC DEFAULT NULL)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
   group_name TEXT := normalize_lowercased_text (consumer_group_name);
-  unconfirmed UUID;
-  appended UUID;
+  unconfirmed NUMERIC;
+  appended NUMERIC;
   notice JSONB;
 BEGIN
   IF actor_id IS NOT NULL AND actor_id IS DISTINCT FROM consumers_unregister.consumer_id THEN
@@ -44,7 +44,7 @@ BEGIN
         USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
   END IF;
-  CALL log_insert ('system consumer coordination', group_name, 'consumer unregistered', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', consumers_unregister.consumer_id), event_id, COALESCE(actor_id, consumers_unregister.consumer_id));
+  CALL log_insert ('system consumer coordination', group_name, 'consumer unregistered', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (consumers_unregister.consumer_id)), event_id, COALESCE(actor_id, consumers_unregister.consumer_id));
   FOR unconfirmed IN
     SELECT
       q.event_id
@@ -59,7 +59,7 @@ BEGIN
       q.event_id
   LOOP
     appended := NULL;
-    CALL log_insert ('system consumer coordination', group_name, 'event released', '1.0', pg_catalog.jsonb_build_object('event_id', unconfirmed, 'consumer_group_name', group_name, 'consumer_id', consumers_unregister.consumer_id), appended, COALESCE(actor_id, consumers_unregister.consumer_id));
+    CALL log_insert ('system consumer coordination', group_name, 'event released', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (unconfirmed), 'consumer_group_name', group_name, 'consumer_id', event_id_text (consumers_unregister.consumer_id)), appended, COALESCE(actor_id, consumers_unregister.consumer_id));
   END LOOP;
   PERFORM
     consumer_queues_assign_waiting (ARRAY[group_name]);

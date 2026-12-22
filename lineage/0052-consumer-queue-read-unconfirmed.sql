@@ -5,13 +5,13 @@
 -- since the assignment, so the oldest assignment comes first and the index gives the
 -- order. Each filter is optional. Only the given filters are in the query, and sorting is
 -- off during the call, so an index gives the order (RFC 0033).
-CREATE FUNCTION consumer_queue_read_unconfirmed (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, consumer_filter UUID DEFAULT NULL, row_limit INTEGER DEFAULT 100)
+CREATE FUNCTION consumer_queue_read_unconfirmed (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, consumer_filter NUMERIC DEFAULT NULL, row_limit INTEGER DEFAULT 100)
   RETURNS TABLE
   (
-    event_id UUID,
+    event_id NUMERIC,
     aggregate TEXT,
     consumer_group_name TEXT,
-    consumer_id UUID,
+    consumer_id NUMERIC,
     consumer_assigned_queued_event TIMESTAMPTZ,
     latency INTERVAL,
     consumer_due_queued_event TIMESTAMPTZ,

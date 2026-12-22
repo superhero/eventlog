@@ -422,7 +422,7 @@ Feature: Contracts
       Given the writer registers {"type":"null"} for "order", "cleared"
       And the registration allocates version 1.0
       When the writer appends JSON null using "order", "cleared", version 1.0
-      Then the call succeeds and returns a UUIDv7 identifier
+      Then the call succeeds and returns an event ID
       And exactly one event row is stored under that identifier
       And its payload is the JSON value null rather than SQL NULL
       When the writer appends SQL NULL using the same contract key
@@ -476,7 +476,7 @@ Feature: Contracts
     @pgtap:log-procedures @qa:write-api
     Scenario: Store an event that matches every part of the contract
       When the writer appends the valid event using "order", "created", version 1.0
-      Then the call returns a UUIDv7 identifier
+      Then the call returns an event ID
       And exactly one event row is stored with that identifier
       And its aggregate is "order", its event is "created", and its version is 1
       And its payload equals the submitted JSON value

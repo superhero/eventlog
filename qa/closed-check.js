@@ -4,7 +4,7 @@
 export function withoutClosedCheck(name = 'consumer_queues_release_closed')
 {
   return `CREATE OR REPLACE FUNCTION ${name} (group_name TEXT)
-  RETURNS UUID[]
+  RETURNS NUMERIC[]
   LANGUAGE plpgsql
   AS $none$
 BEGIN

@@ -20,11 +20,11 @@ CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggre
 CREATE TEMPORARY TABLE qa_paced
 (
   n SERIAL,
-  event_id UUID
+  event_id NUMERIC
 );
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   FOR i IN 1..4 LOOP
     published := NULL;
@@ -35,7 +35,7 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION pg_temp.qa_event (item INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -57,7 +57,7 @@ CREATE FUNCTION pg_temp.qa_time (item INTEGER, event TEXT)
   WHERE
     e.aggregate = 'system consumer coordination'
     AND e.event = qa_time.event
-    AND (e.event_body ->> 'event_id')::UUID = pg_temp.qa_event (item)
+    AND (e.event_body ->> 'event_id')::NUMERIC = pg_temp.qa_event (item)
   ORDER BY
     e.event_id DESC
   LIMIT 1;
@@ -66,18 +66,18 @@ CALL log_insert ('system consumer coordination', 'qa-paced', 'consumer group pac
 SELECT
   results_eq ($$SELECT consumer_group_name, pace_events, pace_seconds, pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$VALUES ('qa-paced', 2, 60, '{}'::TIMESTAMPTZ[])$$, 'a paced group has a normalized row with its pace, and no times yet');
 -- Event 1 waits in both groups. Event 2 is queued with a consumer in the paced group only.
-CALL log_insert ('system consumer coordination', (pg_temp.qa_event (1))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (1), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB));
+CALL log_insert ('system consumer coordination', (pg_temp.qa_event (1))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (pg_temp.qa_event (1)), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB));
 SELECT
   results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$VALUES ('{}'::TIMESTAMPTZ[])$$, 'work that waits changes no window');
-CALL log_insert ('system consumer coordination', (pg_temp.qa_event (2))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (2), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a1",null]'::JSONB));
+CALL log_insert ('system consumer coordination', (pg_temp.qa_event (2))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (pg_temp.qa_event (2)), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["1000000000161",null]'::JSONB));
 SELECT
   results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued')]$$, 'event queued with a consumer adds the time of its event to the window');
-CALL log_insert ('system consumer coordination', (pg_temp.qa_event (1))::TEXT, 'event assigned', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (1), 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a2","00000000-0000-0000-0000-0000000000a2"]'::JSONB));
+CALL log_insert ('system consumer coordination', (pg_temp.qa_event (1))::TEXT, 'event assigned', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (pg_temp.qa_event (1)), 'consumer_group_names', '["qa-paced","qa-plain"]'::JSONB, 'consumer_ids', '["1000000000162","1000000000162"]'::JSONB));
 SELECT
   results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (2, 'event queued'), pg_temp.qa_time (1, 'event assigned')]$$, 'event assigned adds the time of its event to the window');
 SELECT
   is_empty ($$SELECT 1 FROM consumer_group_paces WHERE consumer_group_name = 'qa-plain'$$, 'a group that is not paced gets no row');
-CALL log_insert ('system consumer coordination', (pg_temp.qa_event (3))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', pg_temp.qa_event (3), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced"]'::JSONB, 'consumer_ids', '["00000000-0000-0000-0000-0000000000a3"]'::JSONB));
+CALL log_insert ('system consumer coordination', (pg_temp.qa_event (3))::TEXT, 'event queued', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (pg_temp.qa_event (3)), 'aggregate', 'qa-paced', 'consumer_group_names', '["qa-paced"]'::JSONB, 'consumer_ids', '["1000000000163"]'::JSONB));
 SELECT
   results_eq ($$SELECT pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT ARRAY[pg_temp.qa_time (1, 'event assigned'), pg_temp.qa_time (3, 'event queued')]$$, 'the window keeps only the last events times, oldest first');
 CALL log_insert ('system consumer coordination', 'qa-paced', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-paced","events":1,"seconds":10}'::JSONB);
@@ -86,7 +86,7 @@ SELECT
   results_eq ($$SELECT pace_events, pace_seconds, pace_assigned FROM consumer_group_paces WHERE consumer_group_name = 'qa-paced'$$, $$SELECT 3, 10, ARRAY[pg_temp.qa_time (3, 'event queued')]$$, 'a new pace replaces the old one, and keeps the newest times that fit it');
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   BEGIN
     CALL log_insert ('system consumer coordination', 'qa-rolled', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-rolled","events":1,"seconds":1}'::JSONB, appended);
@@ -118,32 +118,32 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000b3', '00000000-0000-0000-0000-0000000000b4', '00000000-0000-0000-0000-0000000000b5'])
+  pg_catalog.unnest(ARRAY['1000000000177', '1000000000178', '1000000000179', '1000000000180', '1000000000181'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-window","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-window', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-window","aggregate":"qa-window","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-window', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-window","events":2,"seconds":60}'::JSONB);
-CALL consumers_register ('qa-window', '00000000-0000-0000-0000-0000000000b1');
-CALL consumers_register ('qa-window', '00000000-0000-0000-0000-0000000000b2');
-CALL consumers_register ('qa-window', '00000000-0000-0000-0000-0000000000b3');
-CALL consumers_register ('qa-window', '00000000-0000-0000-0000-0000000000b4');
-CALL consumers_register ('qa-window', '00000000-0000-0000-0000-0000000000b5');
+CALL consumers_register ('qa-window', '1000000000177');
+CALL consumers_register ('qa-window', '1000000000178');
+CALL consumers_register ('qa-window', '1000000000179');
+CALL consumers_register ('qa-window', '1000000000180');
+CALL consumers_register ('qa-window', '1000000000181');
 CREATE TEMPORARY TABLE qa_window
 (
   n SERIAL,
-  event_id UUID
+  event_id NUMERIC
 );
 CREATE PROCEDURE pg_temp.qa_publish (count INTEGER)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   FOR i IN 1..count LOOP
     published := NULL;
@@ -154,7 +154,7 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION pg_temp.qa_owner (item INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -167,7 +167,7 @@ CREATE FUNCTION pg_temp.qa_owner (item INTEGER)
     AND q.consumer_group_name = 'qa-window';
 $$;
 CREATE FUNCTION pg_temp.qa_window_event (item INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -181,28 +181,28 @@ CALL pg_temp.qa_publish (3);
 SELECT
   results_eq ($$SELECT pg_temp.qa_owner (n) IS NOT NULL FROM qa_window ORDER BY n$$, $$VALUES (TRUE), (TRUE), (FALSE)$$, 'a quiet paced group gets its first events at once, and the third waits while three consumers are free');
 SELECT
-  is_empty ($$SELECT 1 FROM log WHERE event = 'event queued' AND event_body ? 'consumer_ids' AND (event_body ->> 'event_id')::UUID = (SELECT event_id FROM qa_window WHERE n = 3)$$, 'a publication counts its own choice, so the third event queued lists no consumer');
+  is_empty ($$SELECT 1 FROM log WHERE event = 'event queued' AND event_body ? 'consumer_ids' AND (event_body ->> 'event_id')::NUMERIC = (SELECT event_id FROM qa_window WHERE n = 3)$$, 'a publication counts its own choice, so the third event queued lists no consumer');
 CALL consumer_queues_step ('qa-window', pg_catalog.clock_timestamp());
 SELECT
-  results_eq ($$SELECT pg_temp.qa_owner (3)$$, ARRAY[NULL]::UUID[], 'a step inside the window assigns nothing');
+  results_eq ($$SELECT pg_temp.qa_owner (3)$$, ARRAY[NULL]::NUMERIC[], 'a step inside the window assigns nothing');
 CALL consumer_queues_step ('QA-Window ', pg_catalog.clock_timestamp() + INTERVAL '61 seconds');
 SELECT
   results_eq ($$SELECT pg_temp.qa_owner (3) IS NOT NULL$$, ARRAY[TRUE], 'a step after the window assigns the waiting work');
 SELECT
-  results_eq ($$SELECT COUNT(*)::INTEGER FROM log WHERE event = 'event assigned' AND (event_body ->> 'event_id')::UUID = (SELECT event_id FROM qa_window WHERE n = 3)$$, ARRAY[1], 'the step records its choice as event assigned');
+  results_eq ($$SELECT COUNT(*)::INTEGER FROM log WHERE event = 'event assigned' AND (event_body ->> 'event_id')::NUMERIC = (SELECT event_id FROM qa_window WHERE n = 3)$$, ARRAY[1], 'the step records its choice as event assigned');
 -- b1 holds event 1. Its release does not free the window.
-CALL consumers_unregister ('qa-window', '00000000-0000-0000-0000-0000000000b1');
+CALL consumers_unregister ('qa-window', '1000000000177');
 SELECT
-  results_eq ($$SELECT pg_temp.qa_owner (1)$$, ARRAY[NULL]::UUID[], 'a released assignment stays in the window, so the released work waits');
+  results_eq ($$SELECT pg_temp.qa_owner (1)$$, ARRAY[NULL]::NUMERIC[], 'a released assignment stays in the window, so the released work waits');
 CALL consumer_queues_step ('qa-window', pg_catalog.clock_timestamp() + INTERVAL '61 seconds');
 SELECT
   results_eq ($$SELECT pg_temp.qa_owner (1) IS NOT NULL$$, ARRAY[TRUE], 'the released work is assigned after the window');
 -- b2 and b3 confirm, so three consumers are free, and three events wait.
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
-  CALL consumers_confirm ('qa-window', '00000000-0000-0000-0000-0000000000b2', pg_temp.qa_window_event (2), appended);
+  CALL consumers_confirm ('qa-window', '1000000000178', pg_temp.qa_window_event (2), appended);
   appended := NULL;
   CALL consumers_confirm ('qa-window', pg_temp.qa_owner (3), pg_temp.qa_window_event (3), appended);
 END;

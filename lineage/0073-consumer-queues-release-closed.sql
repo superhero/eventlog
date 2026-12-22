@@ -20,13 +20,13 @@
 -- skips it, and does not wait, so the two cannot deadlock. Its work in this group is
 -- released at a later assignment, after the closure is committed.
 CREATE FUNCTION consumer_queues_release_closed (group_name TEXT)
-  RETURNS UUID[]
+  RETURNS NUMERIC[]
   LANGUAGE plpgsql
   AS $$
 DECLARE
-  closed UUID[];
-  closing UUID;
-  appended UUID;
+  closed NUMERIC[];
+  closing NUMERIC;
+  appended NUMERIC;
   item RECORD;
   recovery RECORD;
 BEGIN
@@ -85,7 +85,7 @@ BEGIN
       ) THEN
         appended := NULL;
         BEGIN
-          CALL log_insert ('system connection', closing::TEXT, 'connection closed', '1.0', pg_catalog.jsonb_build_object('connection_id', closing), appended);
+          CALL log_insert ('system connection', closing::TEXT, 'connection closed', '1.0', pg_catalog.jsonb_build_object('connection_id', event_id_text (closing)), appended);
         EXCEPTION
           WHEN unique_violation THEN
             RAISE EXCEPTION 'another transaction recorded the closure of connection % after the snapshot of this transaction', closing
@@ -125,7 +125,7 @@ BEGIN
           'event recovered'
         ELSE
           'event dead-lettered'
-        END, '1.0', pg_catalog.jsonb_build_object('event_id', item.event_id, 'consumer_group_name', group_name, 'consumer_id', item.consumer_id), appended);
+        END, '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (item.event_id), 'consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id)), appended);
     END LOOP;
   END IF;
   -- Unconfirmed work goes back to the group until its limit, except with NO_RECOVERY. After
@@ -154,7 +154,7 @@ BEGIN
         'event recovered'
       ELSE
         'event dead-lettered'
-      END, '1.0', pg_catalog.jsonb_build_object('event_id', item.event_id, 'consumer_group_name', group_name, 'consumer_id', item.consumer_id), appended);
+      END, '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (item.event_id), 'consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id)), appended);
   END LOOP;
   RETURN closed;
 END;

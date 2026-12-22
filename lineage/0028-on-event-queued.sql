@@ -23,9 +23,9 @@ BEGIN
   INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_due_queued_event, consumer_deadline_queued_event)
   SELECT
     queued.consumer_group_name,
-    (NEW.event_body ->> 'event_id')::UUID,
+    (NEW.event_body ->> 'event_id')::NUMERIC,
     NEW.event_body ->> 'aggregate',
-    queued.consumer_id::UUID,
+    queued.consumer_id::NUMERIC,
     CASE WHEN queued.consumer_id IS NOT NULL THEN
       NEW.recorded_at
     END,

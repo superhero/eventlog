@@ -15,8 +15,8 @@ BEGIN
     consumer_assigned_queued_event = NULL
   WHERE
     queued.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
-    AND queued.event_id = (NEW.event_body ->> 'event_id')::UUID
-    AND queued.consumer_id = (NEW.event_body ->> 'consumer_id')::UUID
+    AND queued.event_id = (NEW.event_body ->> 'event_id')::NUMERIC
+    AND queued.consumer_id = (NEW.event_body ->> 'consumer_id')::NUMERIC
     AND queued.consumer_confirmed_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;
   IF NOT FOUND THEN

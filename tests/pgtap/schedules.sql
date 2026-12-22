@@ -37,28 +37,28 @@ CREATE FUNCTION pg_temp.qa_utc (value TIMESTAMPTZ)
     pg_catalog.to_char(pg_catalog.timezone('UTC', value), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
 $$;
 -- The published runs of a schedule, oldest first.
-CREATE FUNCTION pg_temp.qa_runs (registration UUID)
+CREATE FUNCTION pg_temp.qa_runs (registration NUMERIC)
   RETURNS TABLE
   (
-    event_id UUID,
+    event_id NUMERIC,
     due_at TEXT
   )
   LANGUAGE sql
   AS $$
   SELECT
-    (e.event_body ->> 'event_id')::UUID,
+    (e.event_body ->> 'event_id')::NUMERIC,
     e.event_body ->> 'due_at'
   FROM
     log AS e
   WHERE
     e.aggregate = 'system consumer coordination'
     AND e.event = 'schedule run'
-    AND (e.event_body ->> 'schedule_event_id')::UUID = registration
+    AND (e.event_body ->> 'schedule_event_id')::NUMERIC = registration
   ORDER BY
     e.event_id;
 $$;
 CREATE FUNCTION pg_temp.qa_registration (schedule_name TEXT)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -82,18 +82,18 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000e1'])
+  pg_catalog.unnest(ARRAY['1000000000225'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-schedule","event":"created","schema":{"type":"object","required":["kind"]}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-schedule","event":"unused","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-schedule', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-schedule","aggregate":"qa-schedule","event":"created","version":"1.0"}'::JSONB);
-CALL consumers_register ('qa-schedule', '00000000-0000-0000-0000-0000000000e1');
+CALL consumers_register ('qa-schedule', '1000000000225');
 CREATE TEMPORARY TABLE qa_jobs AS
 SELECT
   COUNT(*)::INTEGER AS count
@@ -107,7 +107,7 @@ CREATE TEMPORARY TABLE qa_daily AS
 SELECT
   pg_temp.qa_registration ('qa-daily') AS schedule_event_id;
 CREATE FUNCTION pg_temp.qa_daily ()
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -126,9 +126,9 @@ SELECT
 -- The first run.
 CREATE TEMPORARY TABLE qa_first AS
 SELECT
-  NULL::UUID AS event_id;
+  NULL::NUMERIC AS event_id;
 CREATE FUNCTION pg_temp.qa_first ()
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -138,7 +138,7 @@ CREATE FUNCTION pg_temp.qa_first ()
 $$;
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   CALL schedules_run ('QA-Daily', pg_catalog.now(), published);
   UPDATE
@@ -150,7 +150,7 @@ $$;
 SELECT
   results_eq ($$SELECT aggregate, event, version, event_body FROM log WHERE event_id = (SELECT event_id FROM qa_first)$$, $$VALUES ('qa-schedule', 'created', '1.0', '{"kind":"daily"}'::JSONB)$$, 'a run publishes the stored event');
 SELECT
-  results_eq ($$SELECT event_body ->> 'due_at', event_body ->> 'deadline_at', event_body -> 'consumer_group_names' FROM log WHERE event = 'event queued' AND (event_body ->> 'event_id')::UUID = (SELECT event_id FROM qa_first)$$, $$VALUES (pg_temp.qa_utc (pg_catalog.now() - INTERVAL '150 minutes'), pg_temp.qa_utc (pg_catalog.now() - INTERVAL '140 minutes'), '["qa-schedule"]'::JSONB)$$, 'the run is queued at its due time, with the deadline after it');
+  results_eq ($$SELECT event_body ->> 'due_at', event_body ->> 'deadline_at', event_body -> 'consumer_group_names' FROM log WHERE event = 'event queued' AND (event_body ->> 'event_id')::NUMERIC = (SELECT event_id FROM qa_first)$$, $$VALUES (pg_temp.qa_utc (pg_catalog.now() - INTERVAL '150 minutes'), pg_temp.qa_utc (pg_catalog.now() - INTERVAL '140 minutes'), '["qa-schedule"]'::JSONB)$$, 'the run is queued at its due time, with the deadline after it');
 SELECT
   results_eq ($$SELECT * FROM pg_temp.qa_runs (pg_temp.qa_registration ('qa-daily'))$$, $$SELECT event_id, pg_temp.qa_utc (pg_catalog.now() - INTERVAL '150 minutes') FROM qa_first$$, 'schedule run names the schedule, the published event and its due time');
 SELECT
@@ -158,7 +158,7 @@ SELECT
 -- The missed runs, one in each call.
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   FOR i IN 1..3 LOOP
     published := NULL;
@@ -175,18 +175,18 @@ SELECT
   results_eq ($$SELECT COUNT(*)::INTEGER, COUNT(q.consumer_expired_queued_event)::INTEGER FROM pg_temp.qa_runs (pg_temp.qa_registration ('qa-daily')) AS r JOIN consumer_queues AS q USING (event_id)$$, $$VALUES (3, 3)$$, 'the step expires the runs whose deadline has passed');
 -- A replay applies stored runs: a run that is not the next one fails.
 SELECT
-  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', pg_temp.qa_registration ('qa-daily'), 'event_id', pg_temp.qa_first (), 'due_at', pg_temp.qa_utc (pg_catalog.now() - INTERVAL '150 minutes')))$$, '55000', NULL, 'a run is applied only once');
+  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', event_id_text (pg_temp.qa_registration ('qa-daily')), 'event_id', event_id_text (pg_temp.qa_first ()), 'due_at', pg_temp.qa_utc (pg_catalog.now() - INTERVAL '150 minutes')))$$, '55000', NULL, 'a run is applied only once');
 SELECT
-  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', pg_temp.qa_registration ('qa-daily'), 'event_id', pg_temp.qa_registration ('qa-daily'), 'due_at', pg_temp.qa_utc (pg_catalog.now() + INTERVAL '30 minutes')))$$, '55000', NULL, 'a run must name the published event of the schedule');
+  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', event_id_text (pg_temp.qa_registration ('qa-daily')), 'event_id', event_id_text (pg_temp.qa_registration ('qa-daily')), 'due_at', pg_temp.qa_utc (pg_catalog.now() + INTERVAL '30 minutes')))$$, '55000', NULL, 'a run must name the published event of the schedule');
 -- A schedule without a deadline, due later.
 CALL log_insert ('system consumer coordination', 'qa-hourly', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-hourly', 'aggregate', 'qa-schedule', 'root', '1', 'event', 'created', 'version', '1.0', 'body', '{"kind":"hourly"}'::JSONB, 'due_at', pg_temp.qa_utc (pg_catalog.now() + INTERVAL '1 hour'), 'interval_seconds', 60));
 CREATE TEMPORARY TABLE qa_hourly AS
 SELECT
-  NULL::UUID AS early,
-  NULL::UUID AS late;
+  NULL::NUMERIC AS early,
+  NULL::NUMERIC AS late;
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   CALL schedules_run ('qa-hourly', pg_catalog.now(), published);
   UPDATE
@@ -204,17 +204,17 @@ $$;
 SELECT
   results_eq ($$SELECT early IS NULL, late IS NOT NULL FROM qa_hourly$$, $$VALUES (TRUE, TRUE)$$, 'a schedule runs only once its due time has passed');
 SELECT
-  results_eq ($$SELECT event_body ? 'deadline_at' FROM log WHERE event = 'event queued' AND (event_body ->> 'event_id')::UUID = (SELECT late FROM qa_hourly)$$, ARRAY[FALSE], 'a run of a schedule without a deadline has no deadline');
+  results_eq ($$SELECT event_body ? 'deadline_at' FROM log WHERE event = 'event queued' AND (event_body ->> 'event_id')::NUMERIC = (SELECT late FROM qa_hourly)$$, ARRAY[FALSE], 'a run of a schedule without a deadline has no deadline');
 CALL consumer_queues_step ('qa-schedule', pg_catalog.now() + INTERVAL '61 minutes');
 SELECT
-  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE event_id = (SELECT late FROM qa_hourly)$$, ARRAY['00000000-0000-0000-0000-0000000000e1'::UUID], 'the step assigns the run after its due time');
+  results_eq ($$SELECT consumer_id FROM consumer_queues WHERE event_id = (SELECT late FROM qa_hourly)$$, ARRAY['1000000000225'::NUMERIC], 'the step assigns the run after its due time');
 -- Removal stops the runs, and keeps the published ones.
 CALL log_insert ('system consumer coordination', 'qa-hourly', 'schedule removed', '1.0', '{"schedule_name":" QA-Hourly"}'::JSONB);
 SELECT
   is_empty ($$SELECT FROM schedules WHERE schedule_name = 'qa-hourly'$$, 'schedule removed deletes the schedule');
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   CALL schedules_run ('qa-hourly', pg_catalog.now() + INTERVAL '1 day', published);
   IF published IS NOT NULL THEN
@@ -231,7 +231,7 @@ CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule registere
 SELECT
   results_eq ($$SELECT event_body, schedule_next_due_at, schedule_interval_seconds, schedule_deadline_seconds, schedule_event_id <> (SELECT schedule_event_id FROM qa_daily) FROM schedules WHERE schedule_name = 'qa-daily'$$, $$VALUES ('{"kind":"weekly"}'::JSONB, pg_catalog.now() + INTERVAL '1 day', 604800, NULL::INTEGER, TRUE)$$, 'a second registration replaces the schedule');
 SELECT
-  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', pg_temp.qa_daily (), 'event_id', pg_temp.qa_first (), 'due_at', pg_temp.qa_utc (pg_catalog.now() + INTERVAL '30 minutes')))$$, '55000', NULL, 'a run of a replaced registration fails');
+  throws_ok ($$CALL log_insert ('system consumer coordination', 'qa-daily', 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', event_id_text (pg_temp.qa_daily ()), 'event_id', event_id_text (pg_temp.qa_first ()), 'due_at', pg_temp.qa_utc (pg_catalog.now() + INTERVAL '30 minutes')))$$, '55000', NULL, 'a run of a replaced registration fails');
 -- What a registration rejects.
 SELECT
   throws_like ($$CALL log_insert ('system consumer coordination', 'qa-bad', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-bad', 'aggregate', 'qa-schedule', 'root', '1', 'event', 'created', 'version', '9.0', 'body', '{"kind":"x"}'::JSONB, 'due_at', pg_temp.qa_utc (pg_catalog.now()), 'interval_seconds', 60))$$, '%no contract for qa-schedule/created/9.0%', 'a schedule needs a registered contract version');
@@ -264,8 +264,8 @@ SELECT
 SELECT
   IS (pg_temp.qa_as ('qa_schedule_scheduler', $$CALL log_insert_with_retry ('system consumer coordination', 'qa-publisher', 'schedule removed', '1.0', '{"schedule_name":"qa-publisher"}'::JSONB, NULL)$$), NULL, 'a publisher with scheduler_log removes a schedule');
 SELECT
-  ok (NOT has_function_privilege('publisher_log', 'schedules_run(TEXT,TIMESTAMPTZ,UUID)', 'EXECUTE')
-    AND NOT has_function_privilege('writer_log', 'schedules_run(TEXT,TIMESTAMPTZ,UUID)', 'EXECUTE')
+  ok (NOT has_function_privilege('publisher_log', 'schedules_run(TEXT,TIMESTAMPTZ,NUMERIC)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'schedules_run(TEXT,TIMESTAMPTZ,NUMERIC)', 'EXECUTE')
     AND NOT has_function_privilege('publisher_log', 'schedule_lock(TEXT)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'on_schedule_registered(log)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'on_schedule_run(log)', 'EXECUTE'),

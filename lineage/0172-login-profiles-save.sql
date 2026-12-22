@@ -2,7 +2,7 @@
 -- name: login_profiles_save
 -- The login is the session user, so a login saves only its own profile. The root is the
 -- login. log_insert_with_retry refuses the aggregate, so only this procedure appends it.
-CREATE PROCEDURE login_profiles_save (name TEXT, title TEXT, email TEXT, INOUT event_id UUID DEFAULT NULL)
+CREATE PROCEDURE login_profiles_save (name TEXT, title TEXT, email TEXT, INOUT event_id NUMERIC DEFAULT NULL)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$

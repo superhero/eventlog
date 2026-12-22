@@ -46,7 +46,7 @@ SELECT
 SELECT
   throws_ok ($$CALL log_insert_and_queue_with_retry('qa acl', '123', 'created', '1.0', '123'::JSONB, NULL)$$, '42501', NULL, 'a user without a role cannot publish');
 SELECT
-  throws_ok ($$SELECT * FROM event_read('00000000-0000-0000-0000-000000000000')$$, '42501', NULL, 'a user without a role cannot read');
+  throws_ok ($$SELECT * FROM event_read('1000000000000')$$, '42501', NULL, 'a user without a role cannot read');
 RESET ROLE;
 SELECT
   results_eq ($$SELECT (SELECT pg_catalog.count(*) FROM contract WHERE aggregate = 'qa acl'), (SELECT pg_catalog.count(*) FROM log WHERE aggregate = 'qa acl' OR event_body ->> 'aggregate' = 'qa acl')$$, $$VALUES (1::BIGINT, 1::BIGINT)$$, 'the denied calls add no contract row and no event row');
@@ -56,7 +56,7 @@ SELECT
   lives_ok ($$
     DO $do$
     DECLARE
-      appended UUID;
+      appended NUMERIC;
     BEGIN
       CALL log_insert_with_retry('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa acl","event":"amended","schema":{"type":"string"}}'::JSONB, appended);
       PERFORM pg_catalog.set_config('qa.registered', appended::TEXT, TRUE);
@@ -67,15 +67,15 @@ SELECT
     END;
     $do$ $$, 'a user with the three roles registers, appends and publishes');
 SELECT
-  results_eq ($$SELECT event_body ->> 'version' FROM event_read(pg_catalog.current_setting('qa.registered')::UUID)$$, ARRAY['1.0'], 'the user reads the registration with its allocated version');
+  results_eq ($$SELECT event_body ->> 'version' FROM event_read(pg_catalog.current_setting('qa.registered')::NUMERIC)$$, ARRAY['1.0'], 'the user reads the registration with its allocated version');
 SELECT
-  results_eq ($$SELECT event_body FROM event_read(pg_catalog.current_setting('qa.appended')::UUID) UNION ALL SELECT event_body FROM event_read(pg_catalog.current_setting('qa.published')::UUID)$$, ARRAY['"changed"'::JSONB, '"published"'::JSONB], 'the user reads the appended and the published event');
+  results_eq ($$SELECT event_body FROM event_read(pg_catalog.current_setting('qa.appended')::NUMERIC) UNION ALL SELECT event_body FROM event_read(pg_catalog.current_setting('qa.published')::NUMERIC)$$, ARRAY['"changed"'::JSONB, '"published"'::JSONB], 'the user reads the appended and the published event');
 RESET ROLE;
 SELECT
-  ok (pg_catalog.uuid_extract_version (pg_catalog.current_setting('qa.registered')::UUID) = 7
-    AND pg_catalog.uuid_extract_version (pg_catalog.current_setting('qa.appended')::UUID) = 7
-    AND pg_catalog.uuid_extract_version (pg_catalog.current_setting('qa.published')::UUID) = 7,
-    'each call returns a UUIDv7 identifier');
+  ok (pg_catalog.current_setting('qa.registered') ~ '^[1-9][0-9]*$'
+    AND pg_catalog.current_setting('qa.appended') ~ '^[1-9][0-9]*$'
+    AND pg_catalog.current_setting('qa.published') ~ '^[1-9][0-9]*$',
+    'each call returns an event ID in its one text form');
 SELECT
   ok
   (
@@ -164,7 +164,7 @@ SELECT
 SELECT
   lives_ok ($$CALL log_insert_with_retry('qa acl', '123', 'amended', '1.0', '"again"'::JSONB, NULL)$$, 'the user can still append');
 SELECT
-  results_eq ($$SELECT pg_catalog.count(*) FROM event_read(pg_catalog.current_setting('qa.appended')::UUID)$$, ARRAY[1::BIGINT], 'the user can still read');
+  results_eq ($$SELECT pg_catalog.count(*) FROM event_read(pg_catalog.current_setting('qa.appended')::NUMERIC)$$, ARRAY[1::BIGINT], 'the user can still read');
 RESET ROLE;
 REVOKE writer_log FROM acl_combined;
 REVOKE reader_log FROM acl_combined;

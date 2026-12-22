@@ -13,16 +13,16 @@
 -- sorts by one column, in either direction, with the event ID as the second key (RFC 0053).
 -- An index gives the order of the dead-lettered time in both directions. Each other column
 -- turns sorting on, and sorts the rows in memory.
-CREATE FUNCTION consumer_queue_read_dead_letters (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, consumer_filter UUID DEFAULT NULL, row_limit INTEGER DEFAULT 100, handled_filter BOOLEAN DEFAULT FALSE, sort_column TEXT DEFAULT 'dead lettered', descending BOOLEAN DEFAULT FALSE)
+CREATE FUNCTION consumer_queue_read_dead_letters (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, consumer_filter NUMERIC DEFAULT NULL, row_limit INTEGER DEFAULT 100, handled_filter BOOLEAN DEFAULT FALSE, sort_column TEXT DEFAULT 'dead lettered', descending BOOLEAN DEFAULT FALSE)
   RETURNS TABLE
   (
-    event_id UUID,
+    event_id NUMERIC,
     aggregate TEXT,
     root TEXT,
     event TEXT,
     recorded TIMESTAMPTZ,
     consumer_group_name TEXT,
-    consumer_id UUID,
+    consumer_id NUMERIC,
     consumer_assigned_queued_event TIMESTAMPTZ,
     consumer_confirmed_queued_event TIMESTAMPTZ,
     consumer_dead_lettered_queued_event TIMESTAMPTZ,

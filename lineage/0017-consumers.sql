@@ -4,7 +4,7 @@
 CREATE TABLE consumers
 (
   consumer_group_name TEXT NOT NULL,
-  consumer_id UUID NOT NULL,
+  consumer_id NUMERIC NOT NULL,
   consumer_online TIMESTAMPTZ NOT NULL,
   consumer_offline TIMESTAMPTZ,
   -- Offline, but still holds confirmed work that is not finished. The closed-connection check

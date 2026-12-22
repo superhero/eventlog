@@ -3,7 +3,7 @@
 -- A consumer is online while it is registered and the connection, which is the consumer, is open. The
 -- answer is live state, so it is never stored, and a replay does not ask it (RFC 0024). The
 -- function of the administrator gives the start time of the connection (RFC 0049).
-CREATE FUNCTION consumers_is_online (consumer_group_name TEXT, consumer_id UUID)
+CREATE FUNCTION consumers_is_online (consumer_group_name TEXT, consumer_id NUMERIC)
   RETURNS BOOLEAN
   LANGUAGE sql
   STABLE

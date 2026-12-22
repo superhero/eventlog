@@ -7,7 +7,7 @@
 -- timeout, the publication runs again after a short pause, in up to three attempts in total,
 -- before the error is raised. A serialization failure needs a new transaction, so it is
 -- raised at once.
-CREATE PROCEDURE log_insert_and_queue_due_with_retry (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, due_at TIMESTAMPTZ, deadline_at TIMESTAMPTZ, OUT event_id UUID)
+CREATE PROCEDURE log_insert_and_queue_due_with_retry (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, due_at TIMESTAMPTZ, deadline_at TIMESTAMPTZ, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$

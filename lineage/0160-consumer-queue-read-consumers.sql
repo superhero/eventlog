@@ -11,7 +11,7 @@ CREATE FUNCTION consumer_queue_read_consumers (group_filter TEXT DEFAULT NULL, r
   RETURNS TABLE
   (
     consumer_group_name TEXT,
-    consumer_id UUID,
+    consumer_id NUMERIC,
     consumer_online TIMESTAMPTZ,
     pg_session_user pg_catalog.NAME
   )

@@ -49,15 +49,15 @@ SELECT
 SELECT
   ok (has_function_privilege('writer_log', 'connections_current()', 'EXECUTE')
     AND has_function_privilege('publisher_log', 'connections_current()', 'EXECUTE')
-    AND has_function_privilege('writer_log', 'connections_identify(UUID)', 'EXECUTE')
-    AND has_function_privilege('publisher_log', 'connections_identify(UUID)', 'EXECUTE')
+    AND has_function_privilege('writer_log', 'connections_identify(NUMERIC)', 'EXECUTE')
+    AND has_function_privilege('publisher_log', 'connections_identify(NUMERIC)', 'EXECUTE')
     AND NOT has_table_privilege('writer_log', 'connections', 'SELECT'),
     'a client reaches only its own connection; the table is private');
 SELECT
   lives_ok ($test$DO $do$
 DECLARE
-  first_id UUID;
-  second_id UUID;
+  first_id NUMERIC;
+  second_id NUMERIC;
 BEGIN
   CALL connections_identify (first_id);
   CALL connections_identify (second_id);
