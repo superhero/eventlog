@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings } from './environment.js';
 
@@ -22,7 +22,7 @@ const fingerprint = file => createHash('sha256').update(readFileSync(file)).dige
 // The settings are part of the structure: build/config.build.json holds the values that the setup
 // wrote (RFC 0058). Seeded databases are kept between runs (SOP 0006). Roles belong to the cluster, so each
 // structure has its own cluster, in a volume named after it.
-const cacheVolume = `eventlog-bench-${createHash('sha256').update(structure.map(file => `${file}:${fingerprint(file)}`).join('\n')).digest('hex').slice(0, 12)}`;
+const cacheVolume = cacheVolumeName(createHash('sha256').update(structure.map(file => `${file}:${fingerprint(file)}`).join('\n')).digest('hex').slice(0, 12), options.cache);
 // make bench-clean keeps the volume of the current structure.
 if (options.printVolume)
 {

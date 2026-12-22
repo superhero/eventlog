@@ -53,6 +53,7 @@ Feature: The plan of each make target
       | bench             | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench             | CPU=2                                   | --cpu 2                                      |
       | bench             | MEMORY=4                                | --memory 4                                   |
+      | bench             | BENCH_CACHE=cpu-6_14                    | --cache cpu-6_14                             |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
@@ -114,6 +115,7 @@ Feature: The plan of each make target
       | bench         |                                | --cgroup-parent    |
       | bench         |                                | --cpu              |
       | bench         |                                | --memory           |
+      | bench         |                                | --cache            |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --mode             |

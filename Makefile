@@ -168,7 +168,8 @@ bench: qa-build
 		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
 		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
 		$(if $(AUTOANALYZE_OFFSET_MS),--autoanalyze-offset-ms $(AUTOANALYZE_OFFSET_MS)) \
-		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY)) \
+		$(if $(BENCH_CACHE),--cache $(BENCH_CACHE))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -191,7 +192,8 @@ bench-clean: qa-build
 	keep=$$(npm run --silent qa:capacity -- --print-volume); \
 	for volume in $$(docker volume ls -q --filter name=$(BENCH_VOLUMES)); do \
 	  case "$$volume" in "$(BENCH_VOLUMES)"*) ;; *) continue ;; esac; \
-	  if [ "$(ALL)" = 1 ] || [ "$$volume" != "$$keep" ]; then docker volume rm $$volume; fi; \
+	  case "$$volume" in "$$keep"|"$$keep"-*) [ "$(ALL)" = 1 ] || continue ;; esac; \
+	  docker volume rm $$volume; \
 	done
 
 up: all
@@ -454,6 +456,7 @@ PERFORMANCE
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
                          [AUTOANALYZE_OFFSET_MS=n]
                          [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
+                         [BENCH_CACHE=name]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -489,6 +492,9 @@ PERFORMANCE
       cpu_quota_saturated only with a quota.
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
+      BENCH_CACHE=name (a-z, 0-9, _, . and -) gives the run its own volume,
+      eventlog-bench-<hash>-<name>, so runs at the same time never share a
+      database, for example BENCH_CACHE=cpu-6_14 with CPUSET=6,14.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
                      [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
@@ -690,7 +696,8 @@ PERFORMANCE
       Deletes the kept benchmark databases of other structures (the
       eventlog-bench-* volumes, or the volumes whose names start with
       BENCH_VOLUMES, which must not be empty). The volume of the current
-      structure stays, because the next run uses it. ALL=1 deletes that one too.
+      structure stays, with each BENCH_CACHE suffix, because the next run uses
+      it. ALL=1 deletes those too. Docker does not delete a volume in use.
       When: a comparison is done, or the disk is full. Each structure that
       was measured has its own volume, and a 10,000,000-row seed takes about 6 GB.
 

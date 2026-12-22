@@ -12,7 +12,7 @@ export function capacityOptions(args)
   const { values } = parseArgs({ args, options: {
     profile: { type: 'string', default: 'smoke' },
     seconds: { type: 'string' }, writers: { type: 'string' }, repetitions: { type: 'string' },
-    output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
+    output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' }, cache: { type: 'string' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
     explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
@@ -46,6 +46,8 @@ export function capacityOptions(args)
   // window and the delivery would not measure the pace (RFC 0035).
   if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
+  // BENCH_CACHE gives a run its own volume, so runs at the same time never share a database.
+  if (values.cache !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,39}$/u.test(values.cache)) throw new Error('cache must be 1 to 40 characters: a-z, 0-9, _, . and -, first a letter or a digit');
   const seconds = number('seconds', smoke ? 1 : 5, 0.2, 15);
   // A set time for one ANALYZE of the queue, in ms from the start of the window. Only with
   // no-autovacuum, so that no other analyze occurs in the window (RFC 0036, OL3).
@@ -60,7 +62,7 @@ export function capacityOptions(args)
   const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
   return { profile: values.profile, seconds, writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null,
+    cache: values.cache ?? null, plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null,
     autoanalyzeOffsetMs: offset === undefined ? null : Number(offset), limits };
 }
 
@@ -69,6 +71,13 @@ export function analyzeOffset(options)
 {
   if (options.probe === 'analyze-at-1s') return 1000;
   return options.autoanalyzeOffsetMs ?? null;
+}
+
+// The name of the cache volume of a structure: the hash, and the suffix of BENCH_CACHE if it is
+// set. Each name gives its own PostgreSQL data directory.
+export function cacheVolumeName(hash, cache = null)
+{
+  return `eventlog-bench-${hash}${cache ? `-${cache}` : ''}`;
 }
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for

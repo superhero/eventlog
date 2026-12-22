@@ -143,9 +143,12 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    the host alone. Directly after the start of its service, the adapter reads the QA services
    of the host again. When two runs started at the same time and break this rule, each run
    removes its own service and fails.
-3. **Run one `bench` (capacity) run only.** Each seed has one PostgreSQL data directory, the
-   volume `eventlog-bench-<hash>`. The adapter refuses a `bench` run while a running container
-   mounts an `eventlog-bench-*` volume, or while another `bench` run is live. Do not run
+3. **Give each `bench` (capacity) run its own database.** Never share one. The volume
+   `eventlog-bench-<hash>` holds the PostgreSQL data directory of the seeds. `BENCH_CACHE`
+   gives a run its own volume, `eventlog-bench-<hash>-<name>`. The adapter gives each `bench`
+   run with `--cpuset` the name `cpu-<pair>`, for example `cpu-6_14`. It refuses a `bench` run
+   while a running container mounts the same volume, or while another `bench` run with the
+   same `BENCH_CACHE` is live. The first run on a pair builds its seeds. Do not run
    `make bench-clean` while a `bench` run is live.
 4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
    bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A

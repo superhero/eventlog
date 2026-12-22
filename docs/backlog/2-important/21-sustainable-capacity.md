@@ -46,8 +46,8 @@ Notes:
   3. The environment: the CPU list of the generator, S1, S3 and S4, and the refusal of a cache
      volume in use (`qa/environment.js`, `qa/database-container.js`).
   4. The open-loop path in `qa/capacity.js`, the options, and the make variables `RATES`,
-     `HOLD`, `WARM`, `CONTROL`, `QUEUE` and `BENCH_CACHE`. Then `--runner-cpuset` in the local
-     adapter, and the smoke.
+     `HOLD`, `WARM`, `CONTROL` and `QUEUE` (`BENCH_CACHE` exists). Then `--runner-cpuset` in the
+     local adapter, and the smoke.
   5. The pilot, and its record with the proposed values.
   6. The values, committed before the measured run.
   7. The measured run and its record.

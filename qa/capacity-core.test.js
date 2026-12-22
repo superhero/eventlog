@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -27,6 +27,9 @@ test('reject unbounded workloads and unknown CLI options before creating a datab
   assert.deepEqual(capacityOptions(['--variant', 'check,no-aggregates']).variants, ['check', 'no-aggregates']);
   assert.equal(capacityOptions([]).printVolume, false);
   assert.equal(capacityOptions(['--print-volume']).printVolume, true);
+  assert.equal(capacityOptions([]).cache, null);
+  assert.equal(capacityOptions(['--cache', 'cpu-6_14']).cache, 'cpu-6_14');
+  for (const cache of ['', 'CPU', '-a', '.a', 'a/b', 'a b', 'x'.repeat(41)]) assert.throws(() => capacityOptions([`--cache=${cache}`]), /cache must be/u);
   assert.deepEqual(workloads('history', ['ongoing-read-history-1000000']).map(test => test.name), ['ongoing-read-history-1000000']);
 });
 
@@ -609,4 +612,12 @@ test('a rerun does not make a metric valid, and a cell with one side or with pla
   const plans = compareReports({ measurements: [validityLoad(['generator_limited'])] }, { measurements: [{ workload: { name: 'publish-fanout' }, variant: 'check', writers: 0, repetition: 1, flags: [] }] });
   assert.equal(plans.cells[0].plans_only, true);
   assert.deepEqual([plans.cells[0].not_valid, plans.not_valid], [[], []]);
+});
+
+test('the cache volume has no suffix by default, and the suffix of BENCH_CACHE with it', () =>
+{
+  assert.equal(cacheVolumeName('0123456789ab'), 'eventlog-bench-0123456789ab');
+  assert.equal(cacheVolumeName('0123456789ab', null), 'eventlog-bench-0123456789ab');
+  assert.equal(cacheVolumeName('0123456789ab', 'cpu-6_14'), 'eventlog-bench-0123456789ab-cpu-6_14');
+  assert.notEqual(cacheVolumeName('0123456789ab', 'cpu-6_14'), cacheVolumeName('0123456789ab', 'cpu-7_15'));
 });
