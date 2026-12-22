@@ -14,9 +14,7 @@ at the end of `log_pkey`.
 - **Next step:** Run `make bench-micro STEP=idempotent CPUSET=4,12 CGROUP_PARENT=bench.slice`
   on sds-01 with the CPUs reserved, at a commit with the scalar subquery of the probe, after
   the full micro run.
-- **Started:** 2026-12-22. The probe reads the event name with a scalar subquery (RFC 0057,
-  "Plan of the idempotent probe"). A run on the workstation showed no step in 40 rounds, with
-  a control that is not valid.
+- **Started:** 2026-12-22
 - **Done when:** RFC 0057 records the decision, and if a change is built, a run of the step
   `idempotent` on reserved CPUs with a valid control shows the hit with no step in its rounds.
 - **Estimate:**
@@ -32,3 +30,14 @@ at the end of `log_pkey`.
 | Storage  | none             | below 1 GiB   | unknown      |
 | Time     | 45 minutes       | 4 minutes     | unknown      |
 | I/O      | none             | unknown       | unknown      |
+
+- The probe reads the event name with a scalar subquery (RFC 0057, "Plan of the idempotent
+  probe"). A run on the workstation showed no step in 40 rounds, with a control that is not
+  valid.
+- With the default `plan_cache_mode` and a root of 60,000 events in another aggregate, the new
+  probe kept custom plans (a generic cost of 1,663, against 108 for the custom plan). Thus it
+  is planned again in each call. With no large root, it changed to generic plans after 5
+  calls. The result is correct and the execution is fast.
+- Decision point: accept a new plan in each call, or measure
+  `SET plan_cache_mode = force_generic_plan` on the function with a large root in another
+  aggregate.

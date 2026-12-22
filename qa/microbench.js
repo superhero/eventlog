@@ -4214,7 +4214,7 @@ ${measure}$micro$;`);
     // rounds after the last round.
     const partition = (await client.query("SELECT\n  c.oid::REGCLASS::TEXT AS name\nFROM\n  pg_catalog.pg_inherits AS i\n  JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid\nWHERE\n  i.inhparent = 'aggregates'::REGCLASS\n  AND pg_catalog.pg_get_expr(c.relpartbound, c.oid)\n  LIKE '%qa-idem-bench%';")).rows[0]?.name ?? null;
     const tableStats = async () => (await client.query("SELECT\n  s.relname,\n  s.autovacuum_count,\n  s.autoanalyze_count,\n  s.n_dead_tup,\n  s.n_live_tup\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relid IN ('log'::REGCLASS, $1::REGCLASS);", [partition ?? 'log'])).rows;
-    // The probe query is the body of the lineage function, with the aggregate and the event as
+    // The probe query is the body of the kernel function, with the aggregate and the event as
     // literals, so a change of the function changes the plan here too. Each parameter must be in
     // the body one time, or the step stops.
     const probeSource = (await client.query("SELECT\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'aggregate_root_event_id(TEXT,TEXT,TEXT)'::REGPROCEDURE;")).rows[0].prosrc;

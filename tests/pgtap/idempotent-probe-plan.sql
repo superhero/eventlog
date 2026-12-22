@@ -1,11 +1,12 @@
 BEGIN;
 SELECT
-  plan (5);
+  plan (6);
 -- The plan of the idempotent probe (RFC 0057, "Plan of the idempotent probe"). After five calls,
--- the plan cache of a session can keep a generic plan, which does not know the aggregate. One
--- root with many events in another aggregate then gave a merge join that read the log from its
--- start. The probe reads the event name with a scalar subquery, so the log is read only by its
--- key. The seed: 60,000 events on one root of one aggregate, and a few events of another.
+-- the plan cache of a session can keep a generic plan, which does not know the aggregate. With
+-- one large root in another aggregate, the join of the old probe then read the log with no
+-- index condition. The probe reads the event name with a scalar subquery, so the plan has no
+-- join, and the log is read only by its key. The seed: 60,000 events on one root of one
+-- aggregate, and a few events of another.
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe-big","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"once","idempotent":true,"schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"plain","schema":{"type":"object"}}'::JSONB);
@@ -43,7 +44,7 @@ $$;
 ANALYZE log;
 ANALYZE aggregates;
 SET LOCAL plan_cache_mode = force_generic_plan;
--- The body of the lineage function, as a prepared statement, so its generic plan can be read.
+-- The body of the kernel function, as a prepared statement, so its generic plan can be read.
 DO $$
 DECLARE
   body TEXT;
@@ -69,26 +70,38 @@ BEGIN
 END;
 $$;
 SELECT
-  IS (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.**."Node Type" ? (@ == "Merge Join")'),
-    FALSE,
-    'the generic plan of the probe has no merge join');
+  IS (pg_catalog.jsonb_path_query_array(pg_temp.qa_probe_plan (), '$.**."Node Type" ? (@ like_regex "Join|Nested Loop")'),
+    '[]'::JSONB,
+    'the generic plan of the probe has no join');
 SELECT
-  IS (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.** ? (@."Relation Name" == "log" && !exists(@."Index Cond"))'),
-    FALSE,
-    'the generic plan reads the log only by an index condition');
--- Seven calls of the function with the generic plan. Each gives the first event with the name
--- in the root, or NULL.
+  IS (pg_catalog.jsonb_path_query_array(pg_temp.qa_probe_plan (), '$.** ? (@."Relation Name" == "log" && !exists(@."Index Cond"))'),
+    '[]'::JSONB,
+    'the generic plan has no read of the log without an index condition');
+SELECT
+  ok (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.** ? (@."Relation Name" == "log" && exists(@."Index Cond"))'),
+    'the generic plan reads the log by an index condition');
+-- Seven calls of the function with the generic plan. Each must give the first event with the
+-- name in the root. A NULL is not equal, so it is not counted.
 SELECT
   IS
   (
     (
       SELECT
-        pg_catalog.count(DISTINCT aggregate_root_event_id ('qa-probe', 'hit', 'once'))
+        pg_catalog.count(*) FILTER
+        (
+          WHERE aggregate_root_event_id ('qa-probe', 'hit', 'once') =
+          (
+            SELECT
+            l.event_id FROM log AS l WHERE l.aggregate = 'qa-probe'
+            AND l.root = 'hit'
+            AND l.event = 'once'
+          )
+        )
       FROM
         pg_catalog.generate_series(1, 7)
     ),
-      1::BIGINT,
-      'seven calls for a hit give one event'
+      7::BIGINT,
+      'seven calls for a hit each give the event of the root'
   );
 SELECT
   IS
