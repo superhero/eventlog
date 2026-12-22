@@ -190,4 +190,14 @@ The same conditions as cycle 1. The cycle took 81 minutes of runs.
 | 22    | `event-id`, rerun | 1,291 s | 1.032 for the single append (not valid in 2 runs)                    | no valid comparison for the single append                                                                      | yes, 324,078 events   | none             |
 
 - `event-id-reads` runs once more, for the two statistics reads at 10 million events.
-- Next: entry 25, `watcher-loop`, alone (about 105 minutes).
+- The cycle ended after the rerun of `event-id`.
+
+### Cycle 5 (2026-12-22, entry 25)
+
+The same conditions as cycle 1. The cycle took 101 minutes of runs.
+
+| Entry | Step           | Runtime | Control (rule)                                 | Main result (median)                                                                                          | Memory limit | Q of 1.5 or more |
+| ----- | -------------- | ------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------ | ---------------- |
+| 25    | `watcher-loop` | 6,052 s | share 0.000 % and -0.001 % of one core (valid) | share of one core at 100 and 1000 consumers: job each second 0.62 % and 0.68 %, loop at 1 s 0.05 % and 0.09 % | no           | none             |
+
+- Next: entry 26, `dead-letter-sort --sizes 1`, with the rerun of `event-id-reads`.
