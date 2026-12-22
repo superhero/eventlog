@@ -388,7 +388,7 @@ test('a forced collector reads only with its own means, or throws', async () =>
 const cpuTree = cpus => cgroupTree(Object.fromEntries(Object.keys(cpus).map(cpu => [`cpu${cpu}`, {}]).concat(Object.entries(cpus).flatMap(([cpu, values]) => [
   [`cpu${cpu}/acpi_cppc`, values.ref === undefined ? {} : { feedback_ctrs: `ref:${values.ref} del:${values.del}\n`, highest_perf: '49\n', reference_perf: `${values.reference ?? 36}\n`, nominal_perf: '36\n' }],
   [`cpu${cpu}/cpufreq`, { base_frequency: '3600000\n' }],
-  [`cpu${cpu}/topology`, { thread_siblings_list: `${values.siblings}\n` }],
+  [`cpu${cpu}/topology`, { thread_siblings_list: `${values.siblings}\n`, ...values.coreId !== undefined && { core_id: `${values.coreId}\n`, physical_package_id: '0\n' } }],
   [`cpu${cpu}/thermal_throttle`, { core_throttle_count: `${values.core}\n`, core_throttle_total_time_ms: `${values.core * 10}\n`, package_throttle_count: `${values.package}\n`, package_throttle_total_time_ms: '0\n' }],
 ]))));
 // A /proc/stat text with the busy ticks of each CPU: user, nice, system, idle, iowait, irq,
@@ -441,13 +441,37 @@ test('the span counters give the mean frequency, the throttle counts, the other 
   }
 });
 
+test('the core throttle counts count each core once, also with two threads of one core', () =>
+{
+  // CPUs 4 and 12 are the two threads of core 4, as on sds-01: each shows the same event of the
+  // core. CPU 5 is another core.
+  const tree = counts => cpuTree({ 4: { ref: '1', del: '1', core: counts[0], package: 0, siblings: '4,12', coreId: 4 }, 12: { ref: '1', del: '1', core: counts[1], package: 0, siblings: '4,12', coreId: 4 }, 5: { ref: '1', del: '1', core: counts[2], package: 0, siblings: '5,13', coreId: 5 } });
+  const trees = [tree([0, 0, 0]), tree([1, 1, 2])];
+  try
+  {
+    const [first, last] = trees.map(root => spanCounters([4, 5, 12], { cpuFiles: root, stat: () => procStat({ 4: 0, 5: 0, 12: 0 }) }));
+    assert.equal(last.cpus[4].core, '0:4');
+    const facts = spanDelta(first, last);
+    assert.deepEqual([facts.cpus[4].core_throttle_count, facts.cpus[12].core_throttle_count], [1, 1]);
+    // Core 4 once (1), and core 5 (2): 3, not 4. The times also count each core once.
+    assert.deepEqual([facts.core_throttle_count, facts.core_throttle_ms], [3, 30]);
+    // Without the topology, each CPU counts as its own core.
+    const unknown = { ...last, cpus: Object.fromEntries(Object.entries(last.cpus).map(([cpu, values]) => [cpu, { ...values, core: null }])) };
+    assert.equal(spanDelta(first, unknown).core_throttle_count, 4);
+  }
+  finally
+  {
+    for (const root of trees) rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('without the CPU files or the slice, a span counter is null', () =>
 {
   const empty = cgroupTree({});
   try
   {
     const record = spanCounters([7], { cgroupParent: 'bench.slice', root: empty, cpuFiles: empty, stat: () => null });
-    assert.deepEqual(record.cpus[7], { ref: null, del: null, base_frequency_khz: null, reference_perf: null, nominal_perf: null, core_throttle_count: null, core_throttle_ms: null, package_throttle_count: null, package_throttle_ms: null, busy_ticks: null });
+    assert.deepEqual(record.cpus[7], { ref: null, del: null, base_frequency_khz: null, reference_perf: null, nominal_perf: null, core_throttle_count: null, core_throttle_ms: null, package_throttle_count: null, package_throttle_ms: null, busy_ticks: null, core: null });
     assert.equal(record.slice_usage_usec, null);
     const facts = spanDelta(record, record, 0);
     assert.deepEqual([facts.mean_frequency_khz, facts.busy_usec, facts.other_work_usec, facts.neighbor_usec], [null, null, null, null]);

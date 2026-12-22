@@ -167,7 +167,7 @@ export function spanCounters(cpus, { cgroupParent = null, root = cgroupRoot(), c
         reference_perf: whole(file(cpu, 'acpi_cppc/reference_perf')), nominal_perf: whole(file(cpu, 'acpi_cppc/nominal_perf')),
         core_throttle_count: whole(file(cpu, 'thermal_throttle/core_throttle_count')), core_throttle_ms: whole(file(cpu, 'thermal_throttle/core_throttle_total_time_ms')),
         package_throttle_count: whole(file(cpu, 'thermal_throttle/package_throttle_count')), package_throttle_ms: whole(file(cpu, 'thermal_throttle/package_throttle_total_time_ms')),
-        busy_ticks: ticks[`cpu${cpu}`]?.busy ?? null }];
+        busy_ticks: ticks[`cpu${cpu}`]?.busy ?? null, core: [file(cpu, 'topology/physical_package_id'), file(cpu, 'topology/core_id')].includes(null) ? null : `${file(cpu, 'topology/physical_package_id')}:${file(cpu, 'topology/core_id')}` }];
     })),
     slice_usage_usec: slice ? Number(slice[1]) : null,
   };
@@ -186,7 +186,7 @@ export function spanChanges(before, after)
     {
       const first = before.cpus?.[cpu] ?? {};
       return [cpu, { ref: large(first.ref, last.ref), del: large(first.del, last.del), base_frequency_khz: last.base_frequency_khz,
-        reference_perf: last.reference_perf ?? null, nominal_perf: last.nominal_perf ?? null,
+        reference_perf: last.reference_perf ?? null, nominal_perf: last.nominal_perf ?? null, core: last.core ?? null,
         ...Object.fromEntries(['core_throttle_count', 'core_throttle_ms', 'package_throttle_count', 'package_throttle_ms', 'busy_ticks'].map(key => [key, delta(first[key], last[key])])) }];
     })),
     slice_usage_usec: delta(before.slice_usage_usec, after.slice_usage_usec),
@@ -198,8 +198,11 @@ export function spanChanges(before, after)
 // reference_perf and base_frequency is the frequency of nominal_perf, so the frequency is null
 // when the two levels are known and differ. The other work
 // on the run cores is their busy time less the CPU time of the database. The CPU time of the
-// neighbors is the CPU time of the slice less that of the database. The package counts are the
-// same for each CPU of a package, so the largest one is given. A value that is not known is null.
+// neighbors is the CPU time of the slice less that of the database. The two threads of one core
+// give the same core throttle count, so the core counts of the span are the sum over the cores,
+// with the largest value of the threads of each core (RFC 0072, "Stage 1 record"). A CPU with no
+// known core counts as its own core. The package counts are the same for each CPU of a package,
+// so the largest one is given. A value that is not known is null.
 export function spanFacts(changes, databaseUsec = null, ticksPerSecond = 100)
 {
   if (!changes.length || changes.some(change => !change)) return null;
@@ -223,11 +226,13 @@ export function spanFacts(changes, databaseUsec = null, ticksPerSecond = 100)
   const weighted = sum(cpus.map(cpu => field(cpu, 'ref') === null || field(cpu, 'del') === null || base(cpu) === null ? null : base(cpu) * field(cpu, 'del')));
   const largest = key => cpus.some(cpu => facts[cpu][key] === null) ? null : Math.max(...cpus.map(cpu => facts[cpu][key]));
   const busy = sum(cpus.map(cpu => facts[cpu].busy_usec));
+  const cores = Object.values(Object.groupBy(cpus, cpu => changes.at(-1).cpus[cpu].core ?? `cpu${cpu}`));
+  const eachCore = key => cores.some(group => group.some(cpu => facts[cpu][key] === null)) ? null : sum(cores.map(group => Math.max(...group.map(cpu => facts[cpu][key]))));
   const slice = sum(changes.map(change => change.slice_usage_usec));
   const known = typeof databaseUsec === 'number';
   return {
     ms: sum(changes.map(change => change.ms)), parts: changes.length, mean_frequency_khz: weighted === null || !refs ? null : weighted / refs,
-    core_throttle_count: sum(cpus.map(cpu => facts[cpu].core_throttle_count)), core_throttle_ms: sum(cpus.map(cpu => facts[cpu].core_throttle_ms)),
+    core_throttle_count: eachCore('core_throttle_count'), core_throttle_ms: eachCore('core_throttle_ms'),
     package_throttle_count: largest('package_throttle_count'), package_throttle_ms: largest('package_throttle_ms'),
     busy_usec: busy, database_usec: known ? databaseUsec : null, other_work_usec: busy === null || !known ? null : busy - databaseUsec,
     neighbor_usec: slice === null || !known ? null : slice - databaseUsec, cpus: facts,
