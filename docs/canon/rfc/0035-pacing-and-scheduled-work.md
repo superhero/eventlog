@@ -1644,8 +1644,8 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
 - **Load of the host:** in the run, the repeats 2 and 3 of 1000x1 started at a load of 7.91
   and 8.34, and repeat 1 of 10000x10 at 6.95. The others started at 0.24 to 1.47. In the
   smoke, the load rose from 0.31 to 7.87 in repeat 2, and was 9.22 at the end. The cause is
-  probably another stage of this session on sds-01 (the micro runs of the items of the
-  idempotent hit ratio and the full micro run); it is not proven. The times did not change:
+  not known. No other benchmark stage ran on sds-01 in the time of the run: the next one
+  started after it ended. The times did not change:
   10000x10 took 130.29 s at a load of 6.95, and 130.46 s and 130.40 s at a low load; 1000x1
   took 111.5 s at 0.3, and 111.4 s and 111.3 s at the high loads.
 - **Smoke:** `due-drain-pacer-smoke-2`, 1000x1, 3 repeats, median 111.5 s, valid, exit 0.
