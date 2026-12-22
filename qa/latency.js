@@ -4,11 +4,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { cpus, loadavg, totalmem } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
+import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, lateAt, lateCalls, longCall, longEvents, serverEvents, windowClass } from './latency-core.js';
+import { serverLog } from './server-log.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
 // the Ajv and Avro engines under the same workloads (tests/schema-validation-latency.feature).
@@ -103,7 +106,7 @@ const percentile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length 
 const median = values => percentile([...values].sort((a, b) => a - b), 0.5);
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-let container, admin;
+let container, admin, readCounters;
 const uri = database =>
 {
   const address = new URL(container.getConnectionUri());
@@ -150,6 +153,9 @@ async function prepareTemplates()
   await admin.query("CREATE ROLE bench_writer LOGIN PASSWORD 'qa-only' IN ROLE writer_log;");
   // The observer reads the log and the locks, and has no other permission.
   await admin.query("CREATE ROLE bench_observer LOGIN PASSWORD 'qa-only';");
+  // The sampler of the cause search reads the state and the wait event of each backend, which
+  // needs pg_read_all_stats (item 17). It reads no table.
+  await admin.query("CREATE ROLE bench_sampler LOGIN PASSWORD 'qa-only' IN ROLE pg_read_all_stats;");
   for (const [engine, schema, format, flat] of [['ajv', NESTED_JSON, 'json-schema', true], ['avro', NESTED_AVRO, 'avro', false]])
   {
     await admin.query(`CREATE DATABASE bench_${engine} TEMPLATE bench_base STRATEGY FILE_COPY;`);
@@ -183,6 +189,25 @@ async function makeUncached(client)
   await client.query(definition.replace(lookup, `globalThis.cachedSchemaValidators.delete(key);\n${lookup}`));
 }
 
+// The counters before the window and after the drain, for the cause search (item 17): the
+// database cgroup, the host (with no span, RFC 0072) and the checkpointer.
+const CHECKPOINTER = "SELECT\n  num_timed,\n  num_requested,\n  num_done,\n  write_time,\n  sync_time,\n  buffers_written\nFROM\n  pg_catalog.pg_stat_checkpointer;";
+async function windowCounters(client)
+{
+  const { rows: [checkpointer] } = await client.query(CHECKPOINTER);
+  return { database: await readCounters(), host: hostCounters(limits, { span: false }), checkpointer };
+}
+// The change of each number from before to after, or null when one value is not a number.
+const changes = (before, after) => Object.fromEntries(Object.keys(after ?? {}).filter(key => typeof after[key] === 'number' || typeof before?.[key] === 'number').map(key => [key, typeof after[key] === 'number' && typeof before?.[key] === 'number' ? after[key] - before[key] : null]));
+function windowChanges(before, after)
+{
+  const pressure = Object.fromEntries(['cpu', 'io', 'memory'].map(kind => [kind, changes(before.host.pressure?.[kind], after.host.pressure?.[kind])]));
+  return { database: changes(before.database, after.database), host_pressure: pressure, checkpointer: changes(before.checkpointer, after.checkpointer) };
+}
+// The state, the wait event, the blocking backends and the locks of each backend of the
+// database copy, read by the sampler while a call is late.
+const SAMPLE = "SELECT\n  a.pid,\n  a.backend_type,\n  a.state,\n  a.wait_event_type,\n  a.wait_event,\n  pg_catalog.pg_blocking_pids(a.pid) AS blocking_pids,\n  (\n    SELECT\n      pg_catalog.json_agg(pg_catalog.json_build_object('locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, 'waitstart', l.waitstart, 'relation', l.relation, 'objid', l.objid, 'transactionid', l.transactionid))\n    FROM\n      pg_catalog.pg_locks AS l\n    WHERE\n      l.pid = a.pid\n  ) AS locks\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  (a.pid = ANY ($1::INTEGER[])\n    OR a.datname = pg_catalog.current_database())\n  AND a.pid <> pg_catalog.pg_backend_pid();";
+
 let copies = 0;
 // Every checked measurement, so a failed run still reports the measurements before it.
 const completed = [];
@@ -194,11 +219,12 @@ async function measure({ template, condition, design, event, payload, engine })
   // The setup client owns the database copy. The observer has only its read permissions.
   const setup = opened(new pg.Client({ connectionString: uri(database) }));
   const observer = opened(new pg.Client({ connectionString: loginUri(database, 'bench_observer') }));
+  const sampler = opened(new pg.Client({ connectionString: loginUri(database, 'bench_sampler') }));
   const writers = [];
   let holder;
   try
   {
-    await deadline(Promise.all([setup.connect(), observer.connect()]), PREPARATION_MS, 'setup and observer connections');
+    await deadline(Promise.all([setup.connect(), observer.connect(), sampler.connect()]), PREPARATION_MS, 'setup, observer and sampler connections');
     if (design === 'uncached') await deadline(makeUncached(setup), PREPARATION_MS, 'uncached design');
     await deadline(setup.query('ANALYZE;'), PREPARATION_MS, 'statistics');
     const aggregates = aggregatesOf(condition);
@@ -243,8 +269,35 @@ async function measure({ template, condition, design, event, payload, engine })
     }
     const results = writers.map(() => ({ latencies: [], delays: [], ids: [], drained: 0, late: 0, failed: 0, canceled: 0, errors: [], pending: false }));
     let sequence = 1;
+    const countersBefore = await deadline(windowCounters(sampler), PREPARATION_MS, 'counters before the window');
+    // Each call of the window, with its times in ms from the start (qa/latency-core.js).
+    const calls = [];
+    const samples = [];
+    const pids = writers.map(writer => writer.processID);
+    let sampling = null;
+    let samplerErrors = 0;
+    const loopDelay = monitorEventLoopDelay({ resolution: 1 });
+    loopDelay.enable();
+    const startedAt = new Date().toISOString();
     const cpuStart = process.cpuUsage();
     const start = performance.now();
+    // While a call is late, the sampler reads the backends each 10 ms, at most 100 times. A
+    // window with no late call gets only the timer.
+    const timer = setInterval(() =>
+    {
+      const now = performance.now() - start;
+      if (sampling || samples.length >= MAX_SAMPLES || !calls.some(entry => entry.ended === null && lateAt(entry, now, condition.hold || null))) return;
+      sampling = sampler.query(SAMPLE, [pids]).then(({ rows }) =>
+      {
+        samples.push({ at_ms: now, read_ms: performance.now() - start - now, backends: rows.map(row => ({ ...row, writer: pids.includes(row.pid) ? pids.indexOf(row.pid) : null })) });
+      }, () =>
+      {
+        samplerErrors++;
+      }).finally(() =>
+      {
+        sampling = null;
+      });
+    }, SAMPLE_INTERVAL_MS);
     const windowEnd = start + WINDOW_MS;
     const drainEnd = windowEnd + DRAIN_MS;
     let lockHold = null;
@@ -273,11 +326,14 @@ async function measure({ template, condition, design, event, payload, engine })
         if (last !== null) result.delays.push(submitted - last);
         const body = payload(sequence++);
         result.pending = true;
+        const entry = { writer: index, submitted: submitted - start, ended: null, error: null };
+        calls.push(entry);
         try
         {
           const { rows: [{ event_id: id }] } = await append(writer, writer.aggregate, body);
           result.pending = false;
           const completed = performance.now();
+          entry.ended = completed - start;
           if (completed <= windowEnd)
           {
             result.latencies.push(completed - submitted); result.ids.push(id);
@@ -295,6 +351,8 @@ async function measure({ template, condition, design, event, payload, engine })
         catch (error)
         {
           result.pending = false;
+          entry.ended = performance.now() - start;
+          entry.error = error.code ?? error.message;
           // 57014: the statement timeout canceled the call.
           if (error.code === '57014') result.canceled++;
           else result.failed++;
@@ -306,12 +364,20 @@ async function measure({ template, condition, design, event, payload, engine })
     await Promise.race([Promise.allSettled(loops), new Promise(done => setTimeout(done, Math.max(0, drainEnd - performance.now())))]);
     const cpu = process.cpuUsage(cpuStart);
     const cpuElapsed = performance.now() - start;
+    clearInterval(timer);
+    await sampling;
+    loopDelay.disable();
     const unfinished = results.filter(result => result.pending).length;
     // An unfinished call ends with its connection, before the checks.
     if (unfinished) await Promise.allSettled(writers.map(close));
     await Promise.allSettled(loops);
     await release;
     if (releaseError) throw releaseError;
+    const countersAfter = await deadline(windowCounters(sampler), PREPARATION_MS, 'counters after the drain');
+    // The cause search (item 17): the late and failed calls, the class of the window, and the
+    // long events with their blockers. An unfinished call counts to the end of the drain.
+    const search = { shared: condition.shared, release: lockHold, end: WINDOW_MS + DRAIN_MS };
+    const recorded = calls.filter(entry => entry.error !== null || entry.ended === null || lateCalls([entry], search).length);
     const elapsed = (Math.min(performance.now(), windowEnd) - start) / 1000;
     // Every reported successful append has exactly one committed event in its aggregate.
     for (const [index, result] of results.entries())
@@ -346,13 +412,19 @@ async function measure({ template, condition, design, event, payload, engine })
       lock_hold_ms: lockHold,
       lock_waiters: waited,
       zero_writer: results.some(result => result.latencies.length === 0),
+      started_at: startedAt,
+      late_calls: recorded,
+      window_class: windowClass(calls, samples, search),
+      long_events: longEvents(calls, samples, search).map(({ writer, submitted, ended, error, class: cls, blocker }) => ({ writer, submitted, ended, error, class: cls, blocker })),
+      sampler: { samples: samples.length, errors: samplerErrors, pids, records: samples },
+      window_changes: { ...windowChanges(countersBefore, countersAfter), event_loop_delay_max_ms: loopDelay.max / 1e6 },
       // The raw samples, in milliseconds, for each writer.
       raw: { latencies_ms: results.map(result => round(result.latencies)), client_delays_ms: results.map(result => round(result.delays)) },
     };
   }
   finally
   {
-    await Promise.allSettled([holder, ...writers, observer, setup].filter(Boolean).map(close));
+    await Promise.allSettled([holder, ...writers, observer, sampler, setup].filter(Boolean).map(close));
     if (!canceled) await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE);`);
   }
 }
@@ -468,6 +540,22 @@ const versions = async () =>
 };
 
 const startedAt = performance.now();
+// The cancel lines of the server log with their CONTEXT and STATEMENT lines, and the last 200
+// checkpoint lines, for the cause search (item 17). Each read keeps its last 200 lines. A wait
+// below deadlock_timeout (1 s) writes no lock line.
+const serverRecord = async () =>
+{
+  try
+  {
+    const { cancels } = serverEvents(await serverLog(container, /canceling statement|lock timeout|deadlock detected|CONTEXT:|STATEMENT:|DETAIL:|^\t/u));
+    const { checkpoints } = serverEvents(await serverLog(container, /checkpoint (starting|complete)/u));
+    return { cancels, checkpoints };
+  }
+  catch (error)
+  {
+    return { error: error.message };
+  }
+};
 // The environment block and its reader stay outside the try, so a failed run keeps them.
 let report, checks, environmentBlock, environment;
 // The raw samples make the report large, so it has no indentation.
@@ -496,7 +584,7 @@ try
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
   // stops before a measurement. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
-  const readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
+  readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
   environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
   const environmentStart = await environment();
   environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
@@ -514,6 +602,8 @@ try
     machine: { cpus: cpus().length, memory_gib: Math.round(totalmem() / 2 ** 30), load_start: loadavg() },
     validity_limits: LIMITS,
     workload: { window_ms: WINDOW_MS, drain_ms: DRAIN_MS, warmup_ms: WARMUP_MS, writer_statement_timeout_ms: 1000, writer_lock_timeout_ms: 750, conditions: CONDITIONS, pairs: PAIRS, engine_rounds: ROUNDS },
+    // The limits of the cause search (item 17, RFC 0061), recorded before the first window.
+    cause_search: { late_ms: LATE_MS, held_late_ms: HELD_LATE_MS, long_ms: LONG_MS, pass_margin_ms: PASS_MARGIN_MS, sample_interval_ms: SAMPLE_INTERVAL_MS, max_samples: MAX_SAMPLES },
   };
   report.whole_writes = await deadline(wholeWrites(), LATENCY_FEATURE_MS, 'the whole-write rule');
   report.engines = await engines();
@@ -525,6 +615,7 @@ try
   report.machine.load_end = loadavg();
   report.duration_s = (performance.now() - startedAt) / 1000;
   await finishEnvironment(limits, report.environment, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
+  report.server_log = await serverRecord();
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
@@ -545,6 +636,7 @@ catch (error)
     report ??= { database_limits: limits, environment: environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label } };
     if (!report.environment.problems) await finishEnvironment(limits, report.environment, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
     Object.assign(report, { error: error.message, completed_measurements: completed, duration_s: (performance.now() - startedAt) / 1000 });
+    if (container) report.server_log = await serverRecord();
     save();
     console.error(`Partial report: ${output}`);
   }

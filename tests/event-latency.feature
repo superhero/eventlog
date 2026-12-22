@@ -63,6 +63,12 @@ Feature: Event write latency and throughput
       And insufficient latency samples do not invalidate an otherwise valid throughput comparison
       And client submission delay measures time from processing one call result to submitting the next call on that connection
       And each measurement records client submission delays and load-generator worker CPU use
+      And each measurement records its start time, and the writer, submit time, end time, and SQLSTATE of each late or failed call
+      And a call is late when it is open for more than 20 milliseconds, or 100 milliseconds after the lock release for a call submitted before it
+      And while a call is late, a sampler with pg_read_all_stats reads each backend's state, wait event, blocking backends, and locks every 10 milliseconds, at most 100 times per window
+      And each measurement records its sample count, its window class, and its long events with the backend that blocks them
+      And each measurement records the database, host pressure, and checkpointer counter changes from before the window to after the drain, and the largest event loop delay
+      And the report records the cancel lines of the server log with their context, and the checkpoint lines, also after a failure
       And exceeding either client capacity limit marks the comparison inconclusive because the client can limit throughput
       And a failed warm-up or an unprimed cached writer prevents measurement and fails the run
 
