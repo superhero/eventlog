@@ -336,7 +336,7 @@ export const lifecycleEventsQuery = `SELECT
   e.event_id::TEXT AS id,
   e.event,
   (pg_catalog.date_part('epoch', pg_catalog.uuid_extract_timestamp (e.event_id)) * 1000)::FLOAT8 AS at_ms,
-  e.event_body ->> 'event_id' AS queued_event_id,
+  (e.event_body ->> 'event_id')::UUID::TEXT AS queued_event_id,
   g.consumer_group_name,
   g.consumer_id
 FROM
@@ -344,7 +344,7 @@ FROM
   CROSS JOIN LATERAL (
     SELECT
       normalize_lowercased_text (a.name) AS consumer_group_name,
-      a.consumer_id
+      a.consumer_id::UUID::TEXT AS consumer_id
     FROM
       ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
     WHERE
@@ -353,7 +353,7 @@ FROM
     UNION ALL
     SELECT
       normalize_lowercased_text (e.event_body ->> 'consumer_group_name'),
-      e.event_body ->> 'consumer_id'
+      (e.event_body ->> 'consumer_id')::UUID::TEXT
     WHERE
       e.event NOT IN ('event queued', 'event assigned')) AS g
 WHERE
@@ -413,15 +413,25 @@ export function lifecycleAttempts(rows)
 // count, the rate and the peak of each stage in one window of `seconds`, the counts of all three
 // stages at the peak of each, the intervals of each attempt, and the attempts that did not
 // complete. A stage event counts when its time is in the period, also when its attempt is not
-// complete. An interval needs both events in one attempt, and belongs to the period of its later
-// event. With `timeline`, one row for each millisecond that has an event: the rolling count of
-// each stage in [t, t + seconds).
+// complete, and also when it is unpaired. An interval needs both events in one attempt, and
+// belongs to the period of its later event. spanning_start counts the intervals whose first
+// event is before `from`, and spanning_end those whose first event is in the period and whose
+// later event is at or after `to`. not_confirmed and not_finalized count the attempts that
+// started in the period and have no such event in the read. Thus, for the assignments of the
+// period: count = samples - spanning_start + spanning_end + not_confirmed (or not_finalized).
+// Peaks are absolute times in milliseconds. With `timeline`, one row for each millisecond that
+// has an event, as an offset from `from`: the rolling count of each stage in [t, t + seconds).
+// Above 5000 rows, only their number is stored.
 export function lifecycleReport(attempts, unpaired, { group, from, to, seconds = 1, pace = null, timeline = false })
 {
   const own = attempts.filter(attempt => attempt.consumer_group_name === group);
   const inPeriod = time => time !== null && time >= from && time < to;
   const stages = { assignment: 'assigned_ms', confirmation: 'confirmed_ms', finalization: 'finalized_ms' };
+  const unpairedOwn = unpaired.filter(row => row.consumer_group_name === group && inPeriod(row.at_ms));
+  const unpairedOf = event => unpairedOwn.filter(row => row.event === event).map(row => row.at_ms);
   const times = Object.fromEntries(Object.entries(stages).map(([stage, field]) => [stage, own.map(attempt => attempt[field]).filter(inPeriod)]));
+  times.confirmation.push(...unpairedOf('event confirmed'));
+  times.finalization.push(...unpairedOf('event finalized'));
   const count = (list, at) => list.filter(time => time >= at && time < at + seconds * 1000).length;
   const report = { consumer_group_name: group, from_ms: from, to_ms: to, window_seconds: seconds, pace };
   for (const [stage, list] of Object.entries(times))
@@ -442,13 +452,15 @@ export function lifecycleReport(attempts, unpaired, { group, from, to, seconds =
   const interval = (first, later) =>
   {
     const pairs = own.filter(attempt => attempt[first] !== null && inPeriod(attempt[later]));
-    return { ...percentiles(pairs.map(attempt => attempt[later] - attempt[first])), spanning_start: pairs.filter(attempt => attempt[first] < from).length };
+    return { ...percentiles(pairs.map(attempt => attempt[later] - attempt[first])), spanning_start: pairs.filter(attempt => attempt[first] < from).length,
+      spanning_end: own.filter(attempt => inPeriod(attempt[first]) && attempt[later] !== null && attempt[later] >= to).length };
   };
   report.latency = { assignment_to_confirmation: interval('assigned_ms', 'confirmed_ms'), confirmation_to_finalization: interval('confirmed_ms', 'finalized_ms'), assignment_to_finalization: interval('assigned_ms', 'finalized_ms') };
   const started = own.filter(attempt => inPeriod(attempt.assigned_ms));
   report.incomplete = { not_confirmed: started.filter(attempt => attempt.confirmed_ms === null).length, not_finalized: started.filter(attempt => attempt.finalized_ms === null).length,
     released: own.filter(attempt => attempt.end === 'released' && inPeriod(attempt.ended_ms)).length, recovered: own.filter(attempt => attempt.end === 'recovered' && inPeriod(attempt.ended_ms)).length,
-    dead_lettered: own.filter(attempt => attempt.end === 'dead_lettered' && inPeriod(attempt.ended_ms)).length, unpaired: unpaired.filter(row => row.consumer_group_name === group).length };
+    dead_lettered: own.filter(attempt => attempt.end === 'dead_lettered' && inPeriod(attempt.ended_ms)).length,
+    unpaired: Object.fromEntries([...new Set(unpairedOwn.map(row => row.event))].sort().map(event => [event, unpairedOwn.filter(row => row.event === event).length])) };
   return report;
 }
 

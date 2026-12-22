@@ -189,8 +189,8 @@ Feature: Bounded event publication capacity curves
     And any integrity mismatch fails the command with a nonzero exit status
 
   Scenario: Report the stages of each consumer group from the log
-    When a load phase of a workload with consumers that confirm completes
-    Then each consumer group reports the count, the rate and the peak of the assignments, the confirmations and the finalizations in one window of its pace
+    When a load phase of a workload with a pace or a lifecycle completes
+    Then each consumer group reports the count, the rate and the peak of the assignments, the confirmations and the finalizations in windows of the pace, or of 1 s with no pace
     And at the peak of each stage, the report gives the counts of all three stages in that window
     And each delivery attempt gives the time from the assignment to the confirmation, from the confirmation to the finalization, and from the assignment to the finalization
     And a release, a recovery or a dead letter ends a delivery attempt, so no time pairs across attempts

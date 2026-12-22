@@ -5,11 +5,13 @@ backpressure limits are open, the developer decides (issues #25 and #26)
 
 ## Job
 
-- **Issue #24:** measure the assignments, the confirmations and the finalizations of each
-  consumer group: their counts, rates and peaks in one rolling window, and the time between
-  the stages of each delivery attempt.
-- **Issue #25:** name the gate of today, and support a gate on finalization.
-- **Issue #26:** combine the backpressure limits with the pace of the assignments.
+- **[Issue #24](https://github.com/superhero/eventlog/issues/24):** measure the assignments,
+  the confirmations and the finalizations of each consumer group: their counts, rates and
+  peaks in one rolling window, and the time between the stages of each delivery attempt.
+- **[Issue #25](https://github.com/superhero/eventlog/issues/25):** name the gate of today,
+  and support a gate on finalization.
+- **[Issue #26](https://github.com/superhero/eventlog/issues/26):** combine the backpressure
+  limits with the pace of the assignments.
 - The issues use "acknowledgement (ACK)". In the model it is the confirmation: the event
   `event confirmed` (handbook, chapter 5, "Confirm and finalize"). This RFC uses
   "confirmation", and says ACK only where it quotes the issues.
@@ -47,7 +49,12 @@ decision, so the build did not wait for the developer.
   time is in the period, also when its attempt is not complete. The peak of a stage is the
   largest count in a window, and the report gives the counts of all three stages at that
   window. An interval needs both events in one attempt, and belongs to the period of its later
-  event. `spanning_start` counts the intervals whose first event is before the period.
+  event. `spanning_start` counts the intervals whose first event is before the period, and
+  `spanning_end` those whose first event is in the period and whose later event is at or after
+  its end. `not_confirmed` and `not_finalized` count the attempts that started in the period
+  and have no such event in the read. Thus the assignments of the period are the samples, less
+  `spanning_start`, plus `spanning_end` and the attempts with no later event. An unpaired
+  confirmation or finalization counts in its stage, and apart by its event name.
 - **Finalization.** Only an `event finalized` counts. The benchmark client sets a marker when
   the calls of a consumer return, also with no lifecycle. The report never reads it.
 - **Timeline.** A workload with `timeline` stores one row for each millisecond that has an

@@ -890,9 +890,10 @@ Feature: Consumer coordination
 
     @qa:lifecycle-attempts
     Scenario: A confirmation with no finalization counts no finalization
-      Given a consumer in group "unfinished" confirms an event and does not finalize it
+      Given a consumer in group "unfinished" gets an event
+      When the consumer confirms the event and does not finalize it
       Then the committed events give 1 assignment, 1 confirmation and 0 finalizations
-      And no time ends at a finalization, and the attempt is not finalized
+      And no interval ends at a finalization, and the attempt is not finalized
       And the report of each group holds only its own events
 
   Rule: Coordination events are ordered within each consumer group

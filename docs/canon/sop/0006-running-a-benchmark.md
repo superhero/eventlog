@@ -269,8 +269,17 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      of the work. Each assignment starts a delivery attempt. A release, a recovery or a dead
      letter ends it, so no interval pairs two attempts. A delivery attempt is not the attempt
      number of the model, which counts only recoveries. Only an `event finalized` counts as a
-     finalization. An interval belongs to the period of its later event. `publish-paced` also
-     stores a timeline of the three rolling counts.
+     finalization. An unpaired confirmation or finalization counts in its stage, and apart in
+     `incomplete.unpaired`. An interval belongs to the period of its later event.
+     `spanning_start` counts the intervals whose first event is before the period, and
+     `spanning_end` those whose first event is in the period and whose later event is at or
+     after its end. `not_confirmed` and `not_finalized` count the attempts that started in
+     the period and have no such event in the read. Thus the assignments of the period are
+     the samples, less `spanning_start`, plus `spanning_end` and the attempts with no later
+     event. The read starts at a server time taken after the warm-up, just before the
+     window. The peaks are absolute times in milliseconds. `publish-paced` also stores a
+     timeline of the three rolling counts, with each row at its offset from the start of the
+     period. Above 5,000 rows, the report stores only their number.
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in

@@ -256,7 +256,8 @@ test('two groups with one queued event, and two events in one millisecond in the
   const { attempts, unpaired } = lifecycleAttempts(rows);
   assert.deepEqual(attempts.map(attempt => [attempt.consumer_group_name, attempt.end, attempt.confirmed_ms]), [['a', null, null], ['b', 'released', null]]);
   assert.deepEqual(unpaired.map(row => row.id), ['x3']);
-  assert.equal(lifecycleReport(attempts, unpaired, { group: 'a', from: 0, to: 10 }).incomplete.unpaired, 0);
+  assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'a', from: 0, to: 10 }).incomplete.unpaired, {});
+  assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'b', from: 0, to: 10 }).incomplete.unpaired, { 'event confirmed': 1 });
 });
 
 test('the period [from, to): an event at from counts, an event at to does not, and an earlier start spans the start', () =>
@@ -266,9 +267,50 @@ test('the period [from, to): an event at from counts, an event at to does not, a
   assert.equal(report.confirmation.count, 1);
   assert.equal(report.latency.assignment_to_confirmation.samples, 1);
   assert.equal(report.latency.assignment_to_confirmation.spanning_start, 1);
-  // The incomplete counts read each stage of an attempt that started in the period, also after
-  // its end: the attempt at 100 ms is confirmed at 1000 ms and never finalized.
-  assert.deepEqual(report.incomplete, { not_confirmed: 0, not_finalized: 1, released: 0, recovered: 0, dead_lettered: 0, unpaired: 0 });
+  // The attempt at 100 ms is confirmed at 1000 ms, at the end of the period, so its interval
+  // spans the end. The incomplete counts read the whole read: it is confirmed, and never
+  // finalized.
+  assert.equal(report.latency.assignment_to_confirmation.spanning_end, 1);
+  assert.deepEqual(report.incomplete, { not_confirmed: 0, not_finalized: 1, released: 0, recovered: 0, dead_lettered: 0, unpaired: {} });
+});
+
+test('the assignments of the period are the samples less spanning_start, with spanning_end and the attempts with no later event', () =>
+{
+  const report = lifecycleOf([
+    ['event queued', -100, 'c1', 'q1'], ['event confirmed', 50, 'c1', 'q1'], ['event finalized', 60, 'c1', 'q1'],
+    ['event queued', 100, 'c1', 'q2'], ['event confirmed', 150, 'c1', 'q2'], ['event finalized', 1200, 'c1', 'q2'],
+    ['event queued', 200, 'c1', 'q3'], ['event confirmed', 1100, 'c1', 'q3'],
+    ['event queued', 300, 'c1', 'q4'],
+    ['event queued', 400, 'c1', 'q5'], ['event confirmed', 450, 'c1', 'q5'], ['event finalized', 500, 'c1', 'q5'],
+  ], { from: 0, to: 1000 });
+  const { assignment_to_confirmation: confirmed, assignment_to_finalization: finalized } = report.latency;
+  assert.equal(report.assignment.count, 4);
+  assert.equal(report.assignment.count, confirmed.samples - confirmed.spanning_start + confirmed.spanning_end + report.incomplete.not_confirmed);
+  assert.equal(report.assignment.count, finalized.samples - finalized.spanning_start + finalized.spanning_end + report.incomplete.not_finalized);
+  assert.deepEqual([confirmed.samples, confirmed.spanning_start, confirmed.spanning_end, report.incomplete.not_confirmed], [3, 1, 1, 1]);
+});
+
+test('an unpaired confirmation or finalization of the period counts in its stage, and apart by its event', () =>
+{
+  const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event confirmed', 10, 'c9', 'q1'], ['event finalized', 20, 'c9', 'q2'], ['event confirmed', 20000, 'c9', 'q3']], { timeline: true });
+  assert.equal(report.confirmation.count, 1);
+  assert.equal(report.finalization.count, 1);
+  assert.deepEqual(report.incomplete.unpaired, { 'event confirmed': 1, 'event finalized': 1 });
+  assert.deepEqual(report.timeline.find(row => row[0] === 10), [10, 0, 1, 1]);
+});
+
+test('the rate of a stage, the pace in the report, the end of a replaced attempt, and a timeline above 5000 rows', () =>
+{
+  const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event queued', 500, 'c1', 'q2']], { from: 0, to: 2000, pace: [10, 1] });
+  assert.equal(report.assignment.per_second, 1);
+  assert.deepEqual(report.pace, [10, 1]);
+  const { attempts } = lifecycleAttempts(lifecycleRows([['event queued', 0, 'c1'], ['event assigned', 5, 'c2']]));
+  assert.deepEqual(attempts.map(attempt => [attempt.end, attempt.ended_ms]), [['replaced', 5], [null, null]]);
+  const many = Array.from({ length: 5001 }, (_, index) => ['event queued', index, 'c1', `q${index}`]);
+  const large = lifecycleOf(many, { timeline: true });
+  assert.equal(large.timeline, undefined);
+  assert.equal(large.timeline_rows_omitted, 5001);
+  assert.equal(lifecycleOf(many.slice(0, 5000), { timeline: true }).timeline.length, 5000);
 });
 
 test('a confirmation with no event finalized counts no finalization and no interval that ends at one', () =>
