@@ -1612,6 +1612,33 @@ the reference of the prototypes.
 - **Prediction:** 10000x1 near 1200 s and 10000x10 near 130 s, because the round sets the
   time and RFC 0062 changed only the read. 10000x100 near 19 to 22 s.
 
+### Result of the baseline (2026-12-22)
+
+Run `due-drain-pacer-2026-12-22-b1` at commit `fd716f0`, through the adapter on sds-01, with
+the reservation of SOP 0019 (`isolation` and `isolation_end` are `reserved`). The database had
+the CPUs `4-6`, no quota and 1 GiB. `environment.problems` is `[]`, no cell was skipped, the
+pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows of part B.
+
+| Cell      | Repeats | Drain (median) | Spread | Events/s | 2026-12-12 (B1) | Prediction  |
+| --------- | ------- | -------------- | ------ | -------- | --------------- | ----------- |
+| 1000x1    | 3       | 111.4 s        | 2.7 %  | 9.0      | not run         | none        |
+| 10000x10  | 3       | 130.4 s        | 0.1 %  | 76.7     | 132.4 s         | near 130 s  |
+| 10000x100 | 3       | 22.4 s         | 1.2 %  | 447      | 21.7 s          | 19 to 22 s  |
+| 10000x1   | 1       | 1167.4 s       | none   | 8.6      | 1219.4 s        | near 1200 s |
+
+- **Against the prediction:** 10000x1 and 10000x10 agree. The round of the pacer still sets
+  the time: about 8.6 to 9.0 events/s with one consumer, as on 2026-12-12. 10000x100 is
+  22.4 s, 0.4 s above the predicted range, and 0.7 s (3 %) above the run of 2026-12-12.
+- **The read of RFC 0062** does not change the drain with few consumers. The 4 % less time of
+  10000x1 is one repeat with no spread, so it gives no verdict.
+- **Smoke:** `due-drain-pacer-smoke-2`, 1000x1, 3 repeats, median 111.5 s, valid, exit 0.
+- **Process time:** `images` about 2 minutes; the smoke 384 s; the run 2274 s (38 minutes).
+  The first start of the run was refused by the load gate (load 9.3 after the smoke). It
+  started after the load fell below 1. No gate was changed.
+- **Observed use:** CPU `4-6`, no quota, no throttled time. RAM: the database reached its
+  limit of 1 GiB (`at_memory_limit`), with no OOM kill. Storage and I/O: not recorded apart.
+- **AI work:** unknown.
+
 ### Open for the developer
 
 - The design, after the evidence.
