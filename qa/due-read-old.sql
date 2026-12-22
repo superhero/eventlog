@@ -26,7 +26,7 @@
 -- A paced group gets at most its pace of assignments in any window (RFC 0035). The clock is
 -- clock_timestamp(), or the step's clock, which a test sets. Only the step passes a clock, and
 -- only the step assigns due work.
-CREATE OR REPLACE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id UUID DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
+CREATE OR REPLACE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id NUMERIC DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
   RETURNS JSONB
   LANGUAGE plpgsql
   AS $$
@@ -36,20 +36,20 @@ DECLARE
   position INTEGER := 0;
   added BOOLEAN;
   other TEXT;
-  waiting UUID;
+  waiting NUMERIC;
   -- The step's oldest due work whose time has passed, from a batch of the oldest, in event
   -- order, read once for each visit of a group.
-  due UUID;
-  due_batch UUID[];
+  due NUMERIC;
+  due_batch NUMERIC[];
   due_batch_size CONSTANT INTEGER := 100;
   due_position INTEGER;
   -- The last event ID of the previous batch: the next batch starts after it.
-  due_after UUID;
-  selected UUID;
-  appended UUID;
+  due_after NUMERIC;
+  selected NUMERIC;
+  appended NUMERIC;
   consumer_first BOOLEAN;
-  chosen_events UUID[];
-  chosen_consumers UUID[];
+  chosen_events NUMERIC[];
+  chosen_consumers NUMERIC[];
   -- For each event, the consumer of each group: {event_id: {group: consumer_id}}.
   assigned JSONB := '{}'::JSONB;
   listed RECORD;
@@ -79,7 +79,7 @@ BEGIN
     due := NULL;
     due_batch := NULL;
     due_position := 1;
-    due_after := '00000000-0000-0000-0000-000000000000';
+    due_after := 0;
     -- Consumers whose connection closed get no work (RFC 0026).
     chosen_consumers := consumer_queues_release_closed (group_name);
     FOR other IN
@@ -111,7 +111,7 @@ BEGIN
     END LOOP;
     -- The pace row is updated before it is read, so under REPEATABLE READ an old snapshot
     -- fails with 40001 and never counts old times (ADR C02). The group lock is held, so the
-    -- times are the latest. They are UUIDv7 times, so they are compared with the clock, not
+    -- times are the latest. They are the times of the events, so they are compared with the clock, not
     -- the transaction start. A stored time is cut to the millisecond, so it counts 1 ms
     -- longer. A group without a row is not paced, and the update changes nothing.
     allowance := NULL;
@@ -147,16 +147,16 @@ BEGIN
         -- The published event comes after the older waiting work, so the read stops at it.
         -- An added group does not hold the published event.
         waiting := consumer_queues_next_waiting (group_name, chosen_events, CASE WHEN added THEN
-          'ffffffff-ffff-ffff-ffff-ffffffffffff'
+          'Infinity'
         ELSE
-          COALESCE(published_event_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff')
+          COALESCE(published_event_id, 'Infinity')
         END, pg_catalog.clock_timestamp());
       ELSE
         -- The step takes the oldest eligible work: work without a due time, and due work
         -- whose time has passed. Each part reads its own partial index. Work past its
         -- deadline is not assigned: the step expires it, also work released since. The
         -- first part reads the waiting index as the live path does.
-        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'ffffffff-ffff-ffff-ffff-ffffffffffff', clock);
+        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'Infinity', clock);
         -- The due index is in due-time order, so the oldest due work is the smallest event ID
         -- of the due work whose time has passed. That is the work that is ready, so the read
         -- does not grow with work that is not due yet. OFFSET 0 keeps the order outside the
@@ -207,7 +207,7 @@ BEGIN
       END IF;
       allowance := allowance - 1;
       IF waiting = published_event_id THEN
-        published_consumers := published_consumers || pg_catalog.jsonb_build_object(group_name, selected);
+        published_consumers := published_consumers || pg_catalog.jsonb_build_object(group_name, event_id_text (selected));
         EXIT;
       END IF;
       -- The choice may have taken the last waiting row.
@@ -218,7 +218,7 @@ BEGIN
         due_position := due_position + 1;
       END IF;
       chosen_consumers := chosen_consumers || selected;
-      assigned := pg_catalog.jsonb_set(assigned, ARRAY[waiting::TEXT], COALESCE(assigned -> waiting::TEXT, '{}'::JSONB) || pg_catalog.jsonb_build_object(group_name, selected));
+      assigned := pg_catalog.jsonb_set(assigned, ARRAY[waiting::TEXT], COALESCE(assigned -> waiting::TEXT, '{}'::JSONB) || pg_catalog.jsonb_build_object(group_name, event_id_text (selected)));
     END LOOP;
   END LOOP;
   FOR listed IN
@@ -228,7 +228,7 @@ BEGIN
     FROM
       pg_catalog.jsonb_each(assigned) AS events
     ORDER BY
-      events.key
+      events.key::NUMERIC
   LOOP
     SELECT
       pg_catalog.jsonb_build_object('event_id', listed.key, 'consumer_group_names', pg_catalog.jsonb_agg(choices.key ORDER BY choices.key), 'consumer_ids', pg_catalog.jsonb_agg(choices.value ORDER BY choices.key)) INTO body
@@ -241,7 +241,7 @@ BEGIN
     FROM
       log AS e
     WHERE
-      e.event_id = listed.key::UUID;
+      e.event_id = listed.key::NUMERIC;
     -- Waiting work can be recovered work, so the notification gives its attempt number: one
     -- lookup of the key for each group (RFC 0057). A publication has no such lookup.
     SELECT
@@ -249,7 +249,7 @@ BEGIN
     FROM
       pg_catalog.jsonb_object_keys(listed.value) AS chosen (consumer_group_name)
       JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
-        AND q.event_id = listed.key::UUID
+        AND q.event_id = listed.key::NUMERIC
     WHERE
       q.consumer_recoveries > 0;
     CALL consumer_queues_notify (published.event_id, published.aggregate, published.root, published.event, published.version, published.event_body, listed.value, attempts);

@@ -178,8 +178,8 @@ DECLARE
   stepped TIMESTAMPTZ;
   item RECORD;
   chosen INTEGER;
-  confirmed UUID;
-  appended UUID;
+  confirmed NUMERIC;
+  appended NUMERIC;
 BEGIN
   step_us := '{}';
   assigned := '{}';
@@ -197,7 +197,7 @@ BEGIN
       confirmed := NULL;
       CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
       appended := NULL;
-      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', item.consumer_id, 'event_id', item.event_id), appended, item.consumer_id);
+      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id), 'event_id', event_id_text (item.event_id)), appended, item.consumer_id);
       chosen := chosen + 1;
     END LOOP;
     COMMIT;
@@ -222,8 +222,8 @@ DECLARE
   ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => run_for);
   item RECORD;
   chosen INTEGER;
-  confirmed UUID;
-  appended UUID;
+  confirmed NUMERIC;
+  appended NUMERIC;
 BEGIN
   WHILE consumed < target AND pg_catalog.clock_timestamp() < ending LOOP
     chosen := 0;
@@ -233,7 +233,7 @@ BEGIN
       confirmed := NULL;
       CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
       appended := NULL;
-      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', item.consumer_id, 'event_id', item.event_id), appended, item.consumer_id);
+      CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id), 'event_id', event_id_text (item.event_id)), appended, item.consumer_id);
       chosen := chosen + 1;
     END LOOP;
     COMMIT;
@@ -377,12 +377,12 @@ export async function dueDrain({ client, container, partA, partB, partRead, read
   await client.query(drainProcedure);
   await client.query(consumeProcedure);
   // The design `new` of `due-read`: the definition of the lineage, with its settings.
-  const definition = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('consumer_queues_assign_waiting(TEXT[], UUID, TIMESTAMPTZ)'::REGPROCEDURE) AS definition;")).rows[0].definition;
+  const definition = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('consumer_queues_assign_waiting(TEXT[], NUMERIC, TIMESTAMPTZ)'::REGPROCEDURE) AS definition;")).rows[0].definition;
   if (!definition.includes('consumer_queues_next_due (')) throw new Error('due-drain: consumer_queues_assign_waiting does not call consumer_queues_next_due; update the plan of the due read');
   // The settings of the lineage's assignment. The file of `old` has no SET clause, and CREATE OR
   // REPLACE removes the settings, so `old` gets them again. Then the two designs differ only in
   // their code.
-  const assignmentSignature = 'consumer_queues_assign_waiting(TEXT[], UUID, TIMESTAMPTZ)';
+  const assignmentSignature = 'consumer_queues_assign_waiting(TEXT[], NUMERIC, TIMESTAMPTZ)';
   const assignmentConfig = (await client.query("SELECT\n  COALESCE(p.proconfig, '{}') AS config\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = $1::REGPROCEDURE;", [assignmentSignature])).rows[0].config;
   const install = async design =>
   {
@@ -396,7 +396,7 @@ export async function dueDrain({ client, container, partA, partB, partRead, read
   };
   // The due read of the step, with the settings of its function, so the plan in the report is
   // the plan of the step.
-  const nextDue = (await client.query("SELECT\n  p.prosrc,\n  COALESCE(p.proconfig, '{}') AS config,\n  p.proargnames AS names,\n  COALESCE(p.proargmodes::TEXT[], '{}') AS modes\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'consumer_queues_next_due(TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID, INTEGER)'::REGPROCEDURE;")).rows[0];
+  const nextDue = (await client.query("SELECT\n  p.prosrc,\n  COALESCE(p.proconfig, '{}') AS config,\n  p.proargnames AS names,\n  COALESCE(p.proargmodes::TEXT[], '{}') AS modes\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'consumer_queues_next_due(TEXT, TIMESTAMPTZ, TIMESTAMPTZ, NUMERIC, INTEGER)'::REGPROCEDURE;")).rows[0];
   const nextDueText = nextDueStatement(nextDue.prosrc, nextDue.names.filter((_, index) => !nextDue.modes.length || ['i', 'b'].includes(nextDue.modes[index])));
   // Many stand-in consumers share the few server processes that stay open, as in the watcher
   // steps, so the uniqueness of the process and its start time is dropped.
@@ -423,7 +423,7 @@ export async function dueDrain({ client, container, partA, partB, partRead, read
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [group]);
     if (autovacuumOff) await aggregatesAutovacuum('SET (autovacuum_enabled = OFF)');
     await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [group]);
-    await client.query("WITH live AS\n(\n  SELECT\n    l.pid,\n    l.backend_start,\n    pg_catalog.row_number() OVER (ORDER BY l.pid) AS ordinal,\n    pg_catalog.count(*) OVER () AS live\n  FROM\n    pg_catalog.pg_stat_activity AS l\n  WHERE\n    l.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')\n),\nadded AS\n(\n  SELECT\n    pg_catalog.uuidv7 () AS consumer_id,\n    n\n  FROM\n    pg_catalog.generate_series(1, $2::INTEGER) AS n\n),\nconnected AS\n(\n  INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\n  SELECT\n    a.consumer_id,\n    l.pid,\n    l.backend_start,\n    SESSION_USER\n  FROM\n    added AS a\n    JOIN live AS l ON l.ordinal = a.n % l.live + 1\n  RETURNING\n    connection_id\n)\n  INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, pg_session_user)\n  SELECT\n    $1,\n    c.connection_id,\n    pg_catalog.now(),\n    SESSION_USER\n  FROM\n    connected AS c;", [group, consumers]);
+    await client.query("WITH live AS\n(\n  SELECT\n    l.pid,\n    l.backend_start,\n    pg_catalog.row_number() OVER (ORDER BY l.pid) AS ordinal,\n    pg_catalog.count(*) OVER () AS live\n  FROM\n    pg_catalog.pg_stat_activity AS l\n  WHERE\n    l.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')\n),\nadded AS\n(\n  SELECT\n    pg_catalog.nextval('log_event_id')::NUMERIC AS consumer_id,\n    n\n  FROM\n    pg_catalog.generate_series(1, $2::INTEGER) AS n\n),\nconnected AS\n(\n  INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\n  SELECT\n    a.consumer_id,\n    l.pid,\n    l.backend_start,\n    SESSION_USER\n  FROM\n    added AS a\n    JOIN live AS l ON l.ordinal = a.n % l.live + 1\n  RETURNING\n    connection_id\n)\n  INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, pg_session_user)\n  SELECT\n    $1,\n    c.connection_id,\n    pg_catalog.now(),\n    SESSION_USER\n  FROM\n    connected AS c;", [group, consumers]);
     // One row through the entry point, due later. The seed must give its rows the same columns.
     await client.query("CALL log_insert_and_queue_due ($1, 'check', 'created', '1.0', '{}'::JSONB, pg_catalog.now() + INTERVAL '1 day', NULL, NULL);", [group]);
     await client.query("BEGIN;");
@@ -475,8 +475,8 @@ export async function dueDrain({ client, container, partA, partB, partRead, read
   // settings of consumer_queues_next_due in the transaction of each EXPLAIN.
   const plans = async (group, clock) =>
   {
-    await client.query(`PREPARE qa_due_batch (TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID, INTEGER) AS ${nextDueText};`);
-    const execute = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qa_due_batch (${client.escapeLiteral(group)}, ${client.escapeLiteral(clock)}, '-infinity', '00000000-0000-0000-0000-000000000000', ${dueBatchSize});`;
+    await client.query(`PREPARE qa_due_batch (TEXT, TIMESTAMPTZ, TIMESTAMPTZ, NUMERIC, INTEGER) AS ${nextDueText};`);
+    const execute = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE qa_due_batch (${client.escapeLiteral(group)}, ${client.escapeLiteral(clock)}, '-infinity', 0, ${dueBatchSize});`;
     const result = {};
     for (const mode of ['force_custom_plan', 'force_generic_plan'])
     {

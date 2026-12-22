@@ -178,12 +178,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      about 20, `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
      about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
      15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
-     `dead-letter-sort` about 180 (about 120 with `SIZES=10`), `event-id` about 53 and
-     `event-id-reads` about 200 (estimate). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop`
-     (default `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
+     `dead-letter-sort` about 180 (about 120 with `SIZES=10`). `SIZES=<n>[,<n>]` sets the
+     numbers of consumers of `watcher-loop` (default `100,1000`). Each is an integer from 1 to
+     1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
-     in millions of events (default `1,10`), each an integer from 1 to 10. For
-     `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets
+     in millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets
      the CPU quota of the database (default 0.5). A quota pauses the database in each
      period of 100 ms, so a round must last many periods (RFC 0053, RFC 0061).
      `CPUSET=<list>` gives the database those CPUs and no quota, and
@@ -233,8 +232,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
      `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
      `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
-     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and
-     `event-id-reads` steps have a control. The `registration` control's range is 0.95 to
+     `roots`, `aggregates`, `attempt-checkpoint` and `dead-letter-sort` steps have a
+     control. The `registration` control's range is 0.95 to
      1.05, because of catalog churn and few operations per round (RFC 0038, "Registration
      cost"). Three steps measure a CPU share of one core, not a ratio. In `watcher-loop`,
      the run is valid when the control's median share is from -0.10 % to +0.10 % of one core

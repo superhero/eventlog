@@ -546,16 +546,6 @@ PERFORMANCE
                        the read of the dead letters by each sort column,
                        for the open and the handled list, at 1 and 10
                        million events (RFC 0053)
-        event-id       the sequential event ID: uuidv7 against nextval in 1
-                       and 8 sessions, and one append into copies of the
-                       log, the projection and the queues with a UUID, a
-                       BIGINT and a NUMERIC key, alone and in a batch of 100
-                       (RFC 0056)
-        event-id-reads the reads and the sizes of the sequential event ID:
-                       a UUID key against a BIGINT key with a BRIN index on
-                       the time or a search on the number, and a NUMERIC key
-                       with integers or fractional positions, at 1 and 10
-                       million events (RFC 0056)
         idempotent     the cost of an idempotent event: a hit, a miss on a
                        new root and a miss on a root of 15 events, against
                        an append that is not idempotent (RFC 0057)
@@ -626,14 +616,13 @@ PERFORMANCE
       about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
       due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
       quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40
-      (reserved CPUs, no CPU quota),
-      event-id about 70, and event-id-reads about 250 (estimate).
+      (reserved CPUs, no CPU quota).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
       ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
       SIZES sets the log sizes in millions of events (default 1,10): integers
-      from 1 to 10. For event-id-reads, SIZES is 1, 10 or 1,10 (default 1,10).
+      from 1 to 10.
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).
