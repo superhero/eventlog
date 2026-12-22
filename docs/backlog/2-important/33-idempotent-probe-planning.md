@@ -11,10 +11,12 @@ at the end of `log_pkey`.
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md), "Result of
   the idempotent hit ratio (2026-12-22)"
-- **Next step:** Write the options in RFC 0057: a generic plan for the probe (for example
-  `plan_cache_mode` on the function, or a prepared form), a probe in PL/pgSQL with a fixed
-  plan (check first: it uses the same plan cache), or no change. Then measure the chosen
-  option with the step `idempotent` and a control.
+- **Next step:** Run `make bench-micro STEP=idempotent CPUSET=4,12 CGROUP_PARENT=bench.slice`
+  on sds-01 with the CPUs reserved, at a commit with the scalar subquery of the probe, after
+  the full micro run.
+- **Started:** 2026-12-22. The probe reads the event name with a scalar subquery (RFC 0057,
+  "Plan of the idempotent probe"). A run on the workstation showed no step in 40 rounds, with
+  a control that is not valid.
 - **Done when:** RFC 0057 records the decision, and if a change is built, a run of the step
   `idempotent` on reserved CPUs with a valid control shows the hit with no step in its rounds.
 - **Estimate:**

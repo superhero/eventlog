@@ -1,0 +1,116 @@
+BEGIN;
+SELECT
+  plan (5);
+-- The plan of the idempotent probe (RFC 0057, "Plan of the idempotent probe"). After five calls,
+-- the plan cache of a session can keep a generic plan, which does not know the aggregate. One
+-- root with many events in another aggregate then gave a merge join that read the log from its
+-- start. The probe reads the event name with a scalar subquery, so the log is read only by its
+-- key. The seed: 60,000 events on one root of one aggregate, and a few events of another.
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe-big","event":"created","schema":{"type":"object"}}'::JSONB);
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"once","idempotent":true,"schema":{"type":"object"}}'::JSONB);
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"plain","schema":{"type":"object"}}'::JSONB);
+-- The large root is inserted directly, with no triggers, so the seed is fast. The partition of
+-- its aggregate exists, because the contract is registered.
+SET LOCAL session_replication_role = REPLICA;
+INSERT INTO log (aggregate, root, event, version, event_body)
+SELECT
+  'qa-probe-big',
+  '1',
+  'created',
+  '1.0',
+  '{}'::JSONB
+FROM
+  pg_catalog.generate_series(1, 60000);
+INSERT INTO aggregates (aggregate, root, event_id)
+SELECT
+  l.aggregate,
+  l.root,
+  l.event_id
+FROM
+  log AS l
+WHERE
+  l.aggregate = 'qa-probe-big';
+SET LOCAL session_replication_role = ORIGIN;
+DO $$
+DECLARE
+  id UUID;
+BEGIN
+  CALL log_insert ('qa-probe', 'hit', 'plain', '1.0', '{}'::JSONB, id);
+  CALL log_insert ('qa-probe', 'hit', 'once', '1.0', '{}'::JSONB, id);
+  CALL log_insert ('qa-probe', 'miss', 'plain', '1.0', '{}'::JSONB, id);
+END;
+$$;
+ANALYZE log;
+ANALYZE aggregates;
+SET LOCAL plan_cache_mode = force_generic_plan;
+-- The body of the lineage function, as a prepared statement, so its generic plan can be read.
+DO $$
+DECLARE
+  body TEXT;
+BEGIN
+  SELECT
+    pg_catalog.regexp_replace(p.prosrc, ';\s*$', '') INTO body
+  FROM
+    pg_catalog.pg_proc AS p
+  WHERE
+    p.oid = 'aggregate_root_event_id(TEXT,TEXT,TEXT)'::REGPROCEDURE;
+  EXECUTE pg_catalog.format('PREPARE qa_probe (TEXT, TEXT, TEXT) AS %s', body);
+END;
+$$;
+CREATE FUNCTION pg_temp.qa_probe_plan ()
+  RETURNS JSONB
+  LANGUAGE plpgsql
+  AS $$
+DECLARE
+  plan JSONB;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) EXECUTE qa_probe (''qa-probe'', ''hit'', ''once'')' INTO plan;
+  RETURN plan;
+END;
+$$;
+SELECT
+  IS (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.**."Node Type" ? (@ == "Merge Join")'),
+    FALSE,
+    'the generic plan of the probe has no merge join');
+SELECT
+  IS (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.** ? (@."Relation Name" == "log" && !exists(@."Index Cond"))'),
+    FALSE,
+    'the generic plan reads the log only by an index condition');
+-- Seven calls of the function with the generic plan. Each gives the first event with the name
+-- in the root, or NULL.
+SELECT
+  IS
+  (
+    (
+      SELECT
+        pg_catalog.count(DISTINCT aggregate_root_event_id ('qa-probe', 'hit', 'once'))
+      FROM
+        pg_catalog.generate_series(1, 7)
+    ),
+      1::BIGINT,
+      'seven calls for a hit give one event'
+  );
+SELECT
+  IS
+  (
+    aggregate_root_event_id ('qa-probe', 'hit', 'once'),
+    (
+      SELECT
+        l.event_id
+      FROM
+        log AS l
+      WHERE
+        l.aggregate = 'qa-probe'
+        AND l.root = 'hit'
+        AND l.event = 'once'
+    ),
+      'a hit gives the event of the root'
+  );
+SELECT
+  IS (aggregate_root_event_id ('qa-probe', 'miss', 'once'),
+    NULL,
+    'a miss gives NULL');
+DEALLOCATE qa_probe;
+SELECT
+  finish ();
+ROLLBACK;

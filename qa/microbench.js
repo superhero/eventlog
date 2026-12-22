@@ -4210,11 +4210,17 @@ ${measure}$micro$;`);
     await client.query("ALTER TABLE log SET (autovacuum_enabled = OFF);");
     // Diagnostics of the hit ratio (RFC 0057, "Idempotent hit ratio on reserved CPUs"). They
     // read the state between the timed rounds, so the timed rounds do not change: the counters
-    // of autovacuum on the partition of the aggregate, the plan of the probe query, and two hit
+    // of autovacuum on the partition of the aggregate, the plan of the probe query, and three hit
     // rounds after the last round.
     const partition = (await client.query("SELECT\n  c.oid::REGCLASS::TEXT AS name\nFROM\n  pg_catalog.pg_inherits AS i\n  JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid\nWHERE\n  i.inhparent = 'aggregates'::REGCLASS\n  AND pg_catalog.pg_get_expr(c.relpartbound, c.oid)\n  LIKE '%qa-idem-bench%';")).rows[0]?.name ?? null;
     const tableStats = async () => (await client.query("SELECT\n  s.relname,\n  s.autovacuum_count,\n  s.autoanalyze_count,\n  s.n_dead_tup,\n  s.n_live_tup\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relid IN ('log'::REGCLASS, $1::REGCLASS);", [partition ?? 'log'])).rows;
-    const probePlan = async root => (await client.query("EXPLAIN ( ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY ON, FORMAT JSON)\nSELECT\n  a.event_id\nFROM\n  aggregates AS a\n  JOIN log AS l ON l.event_id = a.event_id\nWHERE\n  a.aggregate = 'qa-idem-bench'\n  AND a.root = $1\n  AND l.event = 'once'\nORDER BY\n  a.event_id\nLIMIT 1;", [root])).rows[0]['QUERY PLAN'];
+    // The probe query is the body of the lineage function, with the aggregate and the event as
+    // literals, so a change of the function changes the plan here too. Each parameter must be in
+    // the body one time, or the step stops.
+    const probeSource = (await client.query("SELECT\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'aggregate_root_event_id(TEXT,TEXT,TEXT)'::REGPROCEDURE;")).rows[0].prosrc;
+    if (['$1', '$2', '$3'].some(parameter => probeSource.split(parameter).length !== 2)) throw new Error('aggregate_root_event_id changed: update the diagnostics of the idempotent step');
+    const probeQuery = probeSource.replace('$1', "'qa-idem-bench'").replace('$3', "'once'").replace('$2', '$1');
+    const probePlan = async root => (await client.query(`EXPLAIN ( ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY ON, FORMAT JSON) ${probeQuery};`, [root])).rows[0]['QUERY PLAN'];
     const diagnostics = { partition, plans_before: { hit: await probePlan('p-hit-15'), miss_new: await probePlan('new-1') }, stats: [] };
     const costDesigns = { plain: 'single', hit: 'hit', miss_new: 'miss_new', miss_15: 'miss_15', control: 'single' };
     rounds.idempotent_cost = Object.fromEntries(Object.keys(costDesigns).map(name => [name, []]));

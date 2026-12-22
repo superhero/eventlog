@@ -990,6 +990,44 @@ events from 233 to 323 µs. The backlog item `idempotent-probe-planning` holds i
 `make check` (736 s and 747 s), and the adapter stage `images` (0.6 minutes, 2 runs). AI work:
 unknown for the implementation; the plan used about 200k tokens.
 
+#### Plan of the idempotent probe (2026-12-22)
+
+The review of the build of RFC 0056 found the cause of a timeout of the `schedule-skip` step,
+and the cause is in main: the plan of `aggregate_root_event_id`.
+
+- **Mechanism:** after five calls, the plan cache of a session can keep a generic plan. The
+  generic plan does not know the aggregate, so it estimates the rows of the root over all
+  partitions. When one root of any aggregate has many events (the micro steps
+  `closed-check` and `live-waiting` publish each event on root `1`), the estimate is large,
+  and with `LIMIT 1` the planner selects a merge join that reads `log` in ID order from its
+  start. On PostgreSQL 18.6 with 60,000 events on one root, a call took 0.15 ms with the custom
+  plan and 45 ms with the generic plan. This is also a risk of production: each session gets
+  that plan after its fifth idempotent append.
+- **Decision (Claude Code, a defect fix by SOP 0005, "Defects"):** the probe reads the event
+  name with a scalar subquery, not with a join. The planner then cannot join through the log,
+  and the log is read only by its key. The function keeps its attributes.
+- **Test:** `tests/pgtap/idempotent-probe-plan.sql` seeds 60,000 events on one root of another
+  aggregate, forces the generic plan, and proves that the plan has no merge join, that it reads
+  the log only by an index condition, and that a hit and a miss give the right result. With
+  the join of before, the test of the index condition failed.
+- **Run on the workstation** (`idempotent-probe-scalar-workstation-2026-12-22.json`, steps
+  `idempotent` and `idempotent-lookup`, 0.5 CPU, label `shared`, a host load of 7 to 12, a tree
+  with changes of other work, 76 minutes):
+  - `idempotent`: the hit takes 0.53 of a plain append (p25 0.49, p75 0.58). Q of each design
+    is 0.92 to 1.09: no step in 40 rounds, although the partition had 7 autovacuums and its
+    `n_live_tup` fell from 131,732 to 72,316. Before the fix, the hit stepped after the second
+    autovacuum. The control is 0.971, outside 0.98 to 1.02, so the ratio is not valid
+    evidence; the absence of a step is recorded.
+  - The extra hit rounds: 591 µs as is, 425 µs with a generic plan, 499 µs after
+    `VACUUM ANALYZE`, against a median of 494 µs. The planning time of the probe stays 0.12 to
+    0.32 ms.
+  - `idempotent-lookup`: each control 0.976 to 1.020. The probe alone takes 33 to 34 µs for a
+    hit and for a miss on a new root or a root of 15 events, and 358 µs for a miss on a root of
+    100 events, which reads the name of each event of the root.
+- **Not done:** the run of the step `idempotent` on reserved CPUs with a valid control, which
+  `Done when` of the item `idempotent-probe-planning` asks for. The full micro run (RFC 0070)
+  uses sds-01 now, and it runs at a commit before this fix.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
