@@ -169,18 +169,18 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
 
    - `make bench-micro` runs the designs in one session, alternating in short rounds after
      warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in
-     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take more than 14
-     hours, the sum of the estimates. Estimates for each step alone: `validation` about 1
-     minute, `closed-check` about 1, `group-indexes` about 10, `live-waiting` about 3,
-     `pace-window` about 10, `batch` about 20, `recovery-notify`, `recovery` and `idempotent`
-     together about 58 (2026-12-15, at 0.5 CPU), `registration` about 10, `roots` about 45,
-     `aggregates` about 15, `watcher` unknown, `idempotent-lookup` about 30, `watcher-idle`
-     about 20, `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
-     about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
-     15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
-     `dead-letter-sort` about 180 (about 120 with `SIZES=10`), `event-id` about 53 and
-     `event-id-reads` about 200 (estimate). `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop`
-     (default `100,1000`). Each is an integer from 1 to 1000, and they run in ascending order.
+     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 9.6
+     hours on reserved CPUs (`CPUSET=4,12`, no quota), each step alone (RFC 0070, measured
+     2026-12-22, the time of the adapter run). Runtime of each step alone, in minutes:
+     `validation` 0.6, `closed-check` 1.4, `group-indexes` 11.5, `live-waiting` 3.1,
+     `pace-window` 6, `batch` 21, `recovery-notify` 0.8, `recovery` 21, `idempotent` 3.7,
+     `registration` 2.6, `roots` 31, `aggregates` 6.7, `watcher` 3.6, `idempotent-lookup` 29,
+     `watcher-idle` 20, `schedule-skip` 4.6, `watcher-lock` 2.6, `watcher-xact` 0.8,
+     `watcher-loop` 101, `watcher-setting` 2.4, `setting-read` 5.4, `setting-cache` 4.1,
+     `job-interval` 14, `setting-retry` 1.6, `attempt-checkpoint` 9.2, `dead-letter-sort` 57
+     with `SIZES=1` and 129 with `SIZES=10`, `event-id` 22 and `event-id-reads` 59 to 71.
+     `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
+     Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
      in millions of events (default `1,10`), each an integer from 1 to 10. For
      `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets

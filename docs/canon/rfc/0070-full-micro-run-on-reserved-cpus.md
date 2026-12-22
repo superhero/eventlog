@@ -1,6 +1,6 @@
 # RFC 0070: Full micro run on reserved CPUs
 
-2026-12-22 · Claude Code · Outcome: rules set before the first run; the run is in parts
+2026-12-22 · Claude Code · Outcome: done in 7 cycles, in parts; 3 comparisons not valid in 2 runs
 
 ## Job
 
@@ -213,4 +213,42 @@ cycle limit of 2 hours, because the rerun of `event-id-reads` took 71 minutes, a
 | 26    | `dead-letter-sort --sizes 1` | 3,443 s | `control_valid` in 8 of 8 cells (valid)                          | upper limit 3.43 ms at 1 million events (two times the longest accepted cell, 1.72 ms)             | yes, 2,775 events     | none             |
 | 24    | `event-id-reads`, rerun      | 4,250 s | log growth 0.997 (valid); assignment 0.975 (not valid in 2 runs) | log growth at 10 million over the UUID key: BIGINT 1.04, NUMERIC 1.01, NUMERIC with fractions 0.94 | yes, 5,376,801 events | none             |
 
-- Next: entry 27, `dead-letter-sort --sizes 10`, alone, with a timeout of 200 minutes.
+- The cycle ended after the rerun of `event-id-reads`.
+
+### Cycle 7 (2026-12-22, entry 27)
+
+The same conditions as cycle 1. The run took 129 minutes (15:17 to 17:26 UTC), alone in its
+cycle by the rule of "Order".
+
+| Entry | Step                          | Runtime | Control (rule)                          | Main result (median)                                                                    | Memory limit           | Q of 1.5 or more |
+| ----- | ----------------------------- | ------- | --------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------- | ---------------- |
+| 27    | `dead-letter-sort --sizes 10` | 7,762 s | `control_valid` in 8 of 8 cells (valid) | upper limit 87.9 ms at 10 million events (two times the longest accepted cell, 44.0 ms) | yes, 11,359,623 events | none             |
+
+- **Neighbors on sds-01 during the run:** another agent ran three short adapter runs of the step
+  `validation` on the CPUs `5,13` in `bench.slice` (receipts `26832782`, 16:31:51 to 16:32:09
+  UTC; `671b77f5`, 16:46:01 to 16:46:20; `5a4d4fbd`, 16:50:25 to 16:50:44), and one database
+  container of its race test, also on `5,13`, for about 2 minutes (no receipt; from the note
+  of that agent). The CPUs `4,12` of this run were not shared. The entry is judged by its
+  controls, as "Validity" says: each cell is valid. The report has no environment problem.
+
+## Outcome
+
+- **Each of the 27 entries ran** at `dcca694`, plus `idempotent-lookup` at `4a7384a` (the rule
+  for a harness defect). Each report has a clean tree, the label `reserved` at the start and
+  the end, no environment problem and no OOM kill. The run was in parts, one step for each
+  adapter run, so the database state of one full run is not measured.
+- **Reruns:** `pace-window`, `batch`, `event-id` and `event-id-reads`, one time each.
+- **Not valid in 2 runs** (recorded, no verdict): `pace-window` at 10 rows (1.111 and 1.198),
+  the single append of `event-id` (1.024 and 1.032), and the assignment statistics of
+  `event-id-reads` at 10 million events (0.918 and 0.975). The batch append of `batch` and the
+  log growth read of `event-id-reads` are valid in their reruns.
+- **Steps with no control, recorded only:** `validation`, `closed-check` and `group-indexes`.
+- **Memory:** 11 steps reached the limit of 1 GiB. A limit event alone does not fail a run.
+- **Runtimes:** SOP 0006 gives the runtime of each step alone from these runs.
+
+## Cost
+
+- Process time: 7 cycles of 65 to 135 minutes, about 11.8 hours of runs in all (with the 4
+  reruns), and the adapter stage `images` 3 times (about 0.6 minutes each).
+- Cycle 6 took 135 minutes, 15 minutes above the cycle limit (see "Cycle 6").
+- AI work: unknown; the plan used about 200k tokens with item `idempotent-hit-ratio`.
