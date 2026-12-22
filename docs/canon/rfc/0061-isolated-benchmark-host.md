@@ -300,7 +300,8 @@ each 25 minutes.
 
 - `make bench` and `make bench-latency` on reserved CPUs: the CPU list is done (M8), and the
   `make bench` smoke passed on sds-01 ("Session of 2026-12-16"). Open: the `make bench-latency`
-  smoke, which stopped after one canceled write; the runner on its own core; and a new
+  smoke, which stopped after one canceled write ("Timeline of the latency failure"); the
+  runner on its own core; and a new
   capacity reference of main in report format 2.
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
@@ -443,10 +444,11 @@ The records of the three runs:
   the checks at the start and the end.
 - **The latency failure.** All 7 whole-write comparisons were conclusive. In the last engine
   condition (4 writers, held lock), one write of the uncached Ajv design passed the statement
-  timeout of 1000 ms (SQLSTATE 57014), and `checkMeasurement` stopped the run. All 4 writers
-  lost about 1 s together: 2,574 writes against about 4,120 in the other windows. So the
-  database or the host stopped for about 1 s. In that window the longest successful write of
-  each writer took 282 to 847 ms, against a lock hold of 250 ms. The thermal counters of CPU 4
+  timeout of 1000 ms (SQLSTATE 57014), and `checkMeasurement` stopped the run. The window had
+  2,574 writes, against 4,030 to 4,217 in the 6 other windows of this condition with uncached
+  Ajv. The writers did not all stop: "Timeline of the latency failure" corrects this record
+  (2026-12-22). In that window the longest successful write of each writer took 282 to
+  847 ms, against a lock hold of 250 ms. The thermal counters of CPU 4
   rose by 4 package events, 17 ms in total, in the run, so a thermal throttle does not
   explain 1 s. The cause is not known. The run is recorded as failed. The timeout and the
   limits do not change.
@@ -456,6 +458,48 @@ The records of the three runs:
 - A pinned test run before the reservation (`micro/phase2-adapter-pinned-2026-12-16.json`)
   had the `host` collector and the label `pinned`, with the reasons that the three slices can
   use the CPUs 4 and 12.
+
+### Timeline of the latency failure (2026-12-22, item 17)
+
+The record above said that all writers stopped for about 1 s. That is not correct. Source:
+measurement 162 of 162 in `latency/p2-smoke-latency-reserved-2026-12-16.json`
+(`bench_run_162`: engines, `shared-4-held`, the uncached Ajv design, 4 writers). Each value
+below comes from the raw latencies and the client delays of each writer. The report has no
+start time of a call, so the end times are sums: each writer submits its next call at once
+after the end of the call before it.
+
+- **The fixture and the generator.** The lock hold was 250.9 ms, with 4 waiters. The
+  generator used 3.9 % of one core, and its p95 client delay was 0.0005 ms. SQLSTATE 57014
+  comes from the server: the writers set `statement_timeout`, not a timeout of the client.
+- **The end times** of the calls, in ms from the start of the window, with the writer:
+  282 (0), 437 (3), 657 (2), 847 (1), 1001 (3), 1126 (2), 1208 (1), 1289 (3), 1293 (2) and
+  1296 (1). After 1300 ms the p50 of the writes is 2.5 ms, as in the other windows.
+- **The canceled call.** Writer 0 sent its second call at 282 ms. The sums of writers 1 to 3
+  come to 3000 ms less 0.8 to 3.1 ms, which is the part of their last call in the window.
+  The sum of writer 0 comes to 3000 ms less 1003.1 ms. Thus the canceled call took about
+  1000 ms, and the cancel was at about 1282 ms. This time is derived, not recorded.
+- **The other writers did not stop.** Six calls of writers 1 to 3 ended before the cancel,
+  one each 82 to 220 ms. Three of them started after the call of writer 0 (at 437, 657 and
+  847 ms). The three calls that were open at the cancel ended about 7 to 14 ms after it.
+- **The call of writer 0 was passed.** PostgreSQL grants a released lock to the waiters in
+  queue order. A deadlock check can change the order, but it runs only after
+  `deadlock_timeout` (1 s). If writer 0 waited for the lock of the aggregate from 282 ms, its
+  call was the first in the queue at 847 ms. But writer 3 ended next, at 1001 ms. The lock
+  timeout of writer 0 (282 + 750 = 1032 ms) comes later, so a retry does not explain it. Thus
+  at 847 ms writer 0 did not wait in the queue of the aggregate lock alone.
+- **No model from the code.** The read of the lock order of one append (`log_insert` of
+  `lineage/0024-log-insert-group-locks.sql`, the triggers, and the retry of
+  `lineage/0008-log-insert-with-retry.sql`: lock timeout 750 ms, a pause, 3 attempts) gives no
+  model that explains each end time. In particular, it does not explain why the other writes
+  took 82 to 220 ms, against 2.5 ms, until the cancel, and 7 to 14 ms after it. The fault is
+  in the write path of one call, or on the host: the disk, the memory reclaim, or other work
+  on the CPUs of the database. The cause search of item 17 decides.
+- **The other windows.** 16 of the 161 other windows have calls of 21 to 57 ms, apart from
+  the first call of each writer in a held window. In 11 of them each writer of the window has
+  such a call. 6 are held windows, with the calls at 258 to 333 ms. No evidence connects them
+  to the event of 1 s. In the 41 other held windows, the first call of each writer ended at
+  most 52 ms after the lock release.
+- **Thermal.** The run had 4 package throttle events, 17 ms in total (above).
 
 ### Method changes (2026-12-16)
 

@@ -4,16 +4,18 @@ reserved CPUs, so that a capacity or latency result has a known environment.
 Now the two targets have `CPUSET`, `CGROUP_PARENT`, `CPU` and `MEMORY`, use the common
 database container, and record the environment (issue #12). On sds-01 on 2026-12-16, with
 the reservation, the `make bench` smoke passed. The `make bench-latency` smoke stopped in its
-last engine condition: one write passed the statement timeout of 1000 ms, because all writers
-stopped for about 1 s (RFC 0061, "Session of 2026-12-16"). The capacity references are from
-the earlier host, in report format 1.
+last engine condition: one write passed the statement timeout of 1000 ms. The other writers
+did not stop: until the cancel, each of their writes took 82 to 220 ms, and other writes
+passed the canceled call (RFC 0061, "Timeline of the latency failure"). The capacity
+references are from the earlier host, in report format 1.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
 - **Blocks:**
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Next step:** Find the cause of the stop of about 1 s in the latency smoke, then run
+- **Started:** 2026-12-22
+- **Next step:** Find the cause of the canceled write in the latency smoke, then run
   `make bench-latency CPUSET=4,12 CGROUP_PARENT=bench.slice` on sds-01 again, with a
   reservation.
 - **Done when:**
@@ -23,19 +25,21 @@ the earlier host, in report format 1.
     (RFC 0061, "What stays open"), and the report records its CPUs.
   - Then a new capacity reference of main in report format 2 exists.
 - **Estimate:**
-  - Process time: about 12 minutes for the latency smoke, and the reference run, which is
-    unknown on sds-01.
-    - `make bench` smoke on sds-01: 40 s on reserved CPUs (2026-12-16), done.
+  - Process time: about 4 hours expected, 6.5 hours at most, in 3 or 4 cycles. One run at a
+    time, so the serial time is the elapsed time.
+    - The checks: 3 rounds of about 15 minutes (`make check` about 11 minutes, RFC 0064).
     - `make bench-latency` on sds-01: 12 minutes to the stop on reserved CPUs (2026-12-16),
-      1 run.
-    - `make bench PROFILE=capacity`: 56.7 minutes on the earlier host; unknown on sds-01, at
-      most 120 minutes (`max-seconds`).
-  - AI work: 100k to 200k tokens.
+      2 to 4 runs. `make bench` smoke: 40 s (2026-12-16).
+    - `make bench PROFILE=capacity`: a pilot and a reference, unknown on sds-01, at most
+      105 minutes each (`--max-seconds 6300`). The earlier host needed 56.7 minutes.
+    - A probe of the cause: unknown.
+  - AI work: 400k to 700k tokens, at most 500k in each cycle. The estimate before the plan
+    was 100k to 200k tokens.
 
-| Resource | Configured limit    | Expected peak       | Observed use |
-| -------- | ------------------- | ------------------- | ------------ |
-| CPU      | `4,12`, no quota    | 2 logical CPUs      | unknown      |
-| RAM      | 1 GiB (RFC 0071)    | 1 GiB               | unknown      |
-| Storage  | none                | 6 GiB for each seed | unknown      |
-| Time     | 7200 s for each run | unknown             | unknown      |
-| I/O      | none                | unknown             | unknown      |
+| Resource | Configured limit                                                               | Expected peak                                        | Observed use |
+| -------- | ------------------------------------------------------------------------------ | ---------------------------------------------------- | ------------ |
+| CPU      | Database: one pair, no quota. Generator: one pair, no quota.                   | Database 2 logical CPUs. Generator below 1 CPU.      | unknown      |
+| RAM      | Database 1 GiB, no swap (RFC 0071). Generator 2 GiB.                           | Database 1 GiB. Generator below 1 GiB.               | unknown      |
+| Storage  | none. The adapter needs 50 GiB free.                                           | 6 GiB for each seed of 10,000,000 rows, 5 such seeds | unknown      |
+| Time     | 6300 s for P and R, adapter timeout 110 minutes. 20 minutes for a latency run. | unknown for P and R. 13 minutes for a latency run.   | unknown      |
+| I/O      | none                                                                           | unknown. One flush for each commit at the least.     | unknown      |
