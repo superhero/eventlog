@@ -17,10 +17,9 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Started:** 2026-12-22
-- **Next step:** Stage 2 of RFC 0072: first give each core throttle count once in the span
-  facts (RFC 0072, "Stage 1 record"), then the pilot with `NEIGHBOR=6,14` on `4,12`, with no
-  other labeled container on sds-01.
+- **Stopped:** 2026-12-22, the pilot waits until sds-01 has no other labeled container
+- **Next step:** The pilot (stage 2 of RFC 0072) on `4,12` with `NEIGHBOR=6,14` when sds-01
+  has no other labeled container. Stage 1 is done, and each core throttle event counts once.
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.
