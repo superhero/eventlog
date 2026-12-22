@@ -1052,9 +1052,10 @@ single ordering scheme."
   in the order A, B, B, A, with the settings of step 3 (5,13, `bench.slice`, no quota, 1 GiB).
   - The test had no method in the RFC before its run. It follows the recommendation of the
     review: these two cells, A, B, B, A, one pair. It had no rule for its result.
-  - Each receipt has the label "with neighbors". The neighbors were 5 quick bench runs, one
-    after the other, on 6,14 (`5efcdff3`, `cb1f8ac2`, `d6f95bb1`, `8819726f`, `65b6b1aa`).
-    The CPUs 6,14 were 20 to 28 % busy.
+  - Each receipt has the label "with neighbors". The test ran from 19:57:49 to 20:12:25 UTC.
+    The neighbors were 8 quick bench runs, one after the other, on 6,14: `5efcdff3`
+    (19:56:32 to 19:58:04), `faca0b10`, `8e0ffca9`, `cb1f8ac2`, `459a4604`, `d6f95bb1`,
+    `8819726f` and `65b6b1aa` (20:11:09 to 20:12:58). The CPUs 6,14 were 20 to 28 % busy.
   - The adapter was a new copy of `main` (19:57:36 UTC), not the adapter of step 3. The run
     `ta1` built its seed of 10 million events in the run (221 s). The other three did not.
 
