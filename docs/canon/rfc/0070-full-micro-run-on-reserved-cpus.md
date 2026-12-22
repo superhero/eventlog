@@ -59,9 +59,44 @@ sds-01 with the CPUs reserved (SOP 0019). The only run of the new method, on 202
 
 ## Order
 
-Short steps with no record in this repository first, then the long steps: `watcher-loop`
-and `event-id-reads` (timeout 150 minutes), `dead-letter-sort --sizes 1`, and
-`dead-letter-sort --sizes 10` (timeout 200 minutes). The default timeout fits the other steps.
+Each entry is one adapter run, with `--cpuset 4,12 --cgroup-parent bench.slice --max-load 8`.
+The timeout is the default of the adapter (125 minutes), except where the entry gives one.
+
+1. `validation`
+2. `closed-check`
+3. `live-waiting`
+4. `watcher`
+5. `watcher-xact`
+6. `watcher-lock`
+7. `schedule-skip`
+8. `group-indexes`
+9. `attempt-checkpoint`
+10. `registration`
+11. `setting-retry`
+12. `watcher-setting`
+13. `job-interval`
+14. `setting-cache`
+15. `pace-window`
+16. `batch`
+17. `watcher-idle`
+18. `setting-read`
+19. `recovery-notify`
+20. `recovery`
+21. `aggregates`
+22. `event-id`
+23. `roots`
+24. `event-id-reads` (timeout 150 minutes)
+25. `watcher-loop` (timeout 150 minutes)
+26. `dead-letter-sort --sizes 1`
+27. `dead-letter-sort --sizes 10` (timeout 200 minutes)
+
+`idempotent` and `idempotent-lookup` have their reports already (see "Results").
+
+- **Cycles:** the runs go in cycles of at most 2 hours of process time (SOP 0020). A step that
+  takes longer than that alone, as `dead-letter-sort --sizes 10`, gets its own cycle, and the
+  record gives its runtime.
+- **Context:** the developer asked on 2026-12-21 to work through all items of issue #27, and
+  gave the password for the CPU reservation of sds-01 on 2026-12-22.
 
 ## Not measured
 
@@ -70,4 +105,15 @@ environment record of its own (SOP 0019). Its result is recorded with that limit
 
 ## Results
 
-Not run yet.
+- **Q, recorded and not judged:** for each design of each step, Q is the median of rounds 31
+  to 40 over the median of rounds 1 to 10. A Q of 1.5 or more is marked "drift".
+- **`idempotent`:** R1 of the item `idempotent-hit-ratio`, `idempotent-reserved-2026-12-22a`
+  (commit `dcca694`), control 1.011. The report has two states of the probe: a cached plan
+  before round 24 and a plan in each call after it (RFC 0057, "Result of the idempotent hit
+  ratio"). Q: plain 1.01, control 1.00, the miss on a new root 1.40, the miss on a root of
+  15 events 1.39, the hit 11.10 (drift). Only R1 counts for this run: the step now has the
+  diagnostics of `4a7384a`, so each later run is a variant.
+- **`idempotent-lookup`:** `idempotent-lookup-reserved-2026-12-22b` (commit `4a7384a`, by the
+  rule for a harness defect: the run at `dcca694` failed on the anchor of the probe block).
+  Each control is 0.985 to 1.004. Q is 0.94 to 1.04 in each design, except the probe alone at
+  100 events with a hit: 1.33 (as built) and 1.27 (its control). No drift.

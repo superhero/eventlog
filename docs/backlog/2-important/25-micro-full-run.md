@@ -10,8 +10,8 @@ method, on 2026-12-15, ran 3 steps on the workstation at 0.5 CPU. Its controls o
   [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md);
   [issue #8](https://github.com/superhero/eventlog/issues/8)
 - **Started:** 2026-12-22
-- **Next step:** Run the steps of RFC 0070 one at a time on sds-01 with the CPUs reserved
-  (SOP 0019), at the commit of its rules, in the order of RFC 0070.
+- **Next step:** Run entry 1 of "Order" in RFC 0070 on sds-01 with the CPUs reserved
+  (SOP 0019), at the commit of its rules, then the next entries in cycles of at most 2 hours.
 - **Done when:** a report of all steps exists with no environment problem, each control is
   valid or its step is run again, and an RFC records the result of each step.
 - **Estimate:**
@@ -28,5 +28,5 @@ method, on 2026-12-15, ran 3 steps on the workstation at 0.5 CPU. Its controls o
 | Time     | 125 minutes; 150 and 200 for three | 13 hours in all                 | unknown      |
 | I/O      | none                               | unknown                         | unknown      |
 
-- The run is in parts, one step for each adapter run (RFC 0070). Continue with the first step
-  of the order in RFC 0070 that has no report at the commit of its rules.
+- The run is in parts, one step for each adapter run (RFC 0070). Continue with the first entry
+  of "Order" in RFC 0070 that has no line in its "Results".
