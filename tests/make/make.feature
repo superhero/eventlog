@@ -48,6 +48,7 @@ Feature: The plan of each make target
       | bench             | REPETITIONS=3                           | --repetitions 3                              |
       | bench             | EXPLAIN=1                               | --explain                                    |
       | bench             | PROBE=no-autovacuum                     | --probe no-autovacuum                        |
+      | bench             | AUTOANALYZE_OFFSET_MS=500               | --autoanalyze-offset-ms 500                  |
       | bench             | CPUSET=4,12                             | --cpuset 4,12                                |
       | bench             | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench             | CPU=2                                   | --cpu 2                                      |
@@ -107,6 +108,7 @@ Feature: The plan of each make target
       | bench         |                                | --explain          |
       | bench         | EXPLAIN=0                      | --explain          |
       | bench         |                                | --probe            |
+      | bench         |                                | --autoanalyze-offset-ms |
       | bench         |                                | --cpuset           |
       | bench         |                                | --cgroup-parent    |
       | bench         |                                | --cpu              |

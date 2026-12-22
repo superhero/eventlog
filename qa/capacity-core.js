@@ -14,7 +14,7 @@ export function capacityOptions(args)
     seconds: { type: 'string' }, writers: { type: 'string' }, repetitions: { type: 'string' },
     output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
-    explain: { type: 'boolean' }, probe: { type: 'string' },
+    explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
@@ -46,15 +46,29 @@ export function capacityOptions(args)
   // window and the delivery would not measure the pace (RFC 0035).
   if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
+  const seconds = number('seconds', smoke ? 1 : 5, 0.2, 15);
+  // A set time for one ANALYZE of the queue, in ms from the start of the window. Only with
+  // no-autovacuum, so that no other analyze occurs in the window (RFC 0036, OL3).
+  const offset = values['autoanalyze-offset-ms'];
+  if (offset !== undefined && values.probe !== 'no-autovacuum') throw new Error('autoanalyze-offset-ms needs --probe no-autovacuum');
+  if (offset !== undefined && (!/^\d+$/.test(offset) || Number(offset) < 1 || Number(offset) >= seconds * 1000)) throw new Error(`autoanalyze-offset-ms must be an integer from 1 to less than the window of ${seconds * 1000} ms`);
   // Null keeps the server setting.
   const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
   // The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is
   // also set.
   const cpuset = cpuList(values.cpuset ?? null);
   const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
-  return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
+  return { profile: values.profile, seconds, writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null, limits };
+    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null,
+    autoanalyzeOffsetMs: offset === undefined ? null : Number(offset), limits };
+}
+
+// The time of the ANALYZE of the queue in the window, in ms from its start, or null for none.
+export function analyzeOffset(options)
+{
+  if (options.probe === 'analyze-at-1s') return 1000;
+  return options.autoanalyzeOffsetMs ?? null;
 }
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
@@ -198,7 +212,8 @@ export function measuredTotals(events, end)
 
 // The change of the statistics of each table or index across a window (RFC 0036, OL3). A
 // number is a counter, so the change is after less before, except the size estimates, which
-// keep their two values. A table that autovacuum analyzed in the window is marked.
+// keep their two values. A table that autovacuum analyzed in the window is marked, with the
+// end of its last autoanalyze in ms from the start of the window.
 export function statsDelta(before, after, start, end)
 {
   const sizes = ['reltuples', 'relpages'];
@@ -212,7 +227,12 @@ export function statsDelta(before, after, start, end)
       else if (typeof value === 'number') delta[key] = value - (old[key] ?? 0);
     }
     const analyzed = row.last_autoanalyze ? new Date(row.last_autoanalyze).getTime() : null;
-    if ('last_autoanalyze' in row) delta.autoanalyzed_in_window = analyzed !== null && analyzed >= start && analyzed <= end;
+    if ('last_autoanalyze' in row)
+    {
+      const inWindow = analyzed !== null && analyzed >= start && analyzed <= end;
+      delta.autoanalyzed_in_window = inWindow;
+      delta.autoanalyzed_at_ms = inWindow ? analyzed - start : null;
+    }
     return [name, delta];
   }));
 }
@@ -469,8 +489,8 @@ export function lifecycleReport(attempts, unpaired, { group, from, to, seconds =
 // the collector, the isolation label and the CPU quota of the load generator. Not the profile,
 // the repetitions, the writers, ONLY, the deadline, the source, the loads or the counters: a
 // quick run and a rerun differ from the full reference on purpose.
-export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe', 'explain',
-  'random_page_cost', 'seed_version', 'collector', 'isolation', 'generator_cpu_quota'];
+export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe',
+  'autoanalyze_offset_ms', 'explain', 'random_page_cost', 'seed_version', 'collector', 'isolation', 'generator_cpu_quota'];
 
 // The conditions of a report, or null for a report of format 1, which does not record them. A
 // field that the report does not record is undefined. Null is a known value, such as no quota.
@@ -480,7 +500,8 @@ export function reportConditions(report)
   const { database_limits: limits = {}, environment = {}, config = {} } = report;
   return { cpu_quota: limits.cpu, memory_bytes: limits.memory_bytes, swap_bytes: limits.swap_bytes, pids: limits.pids,
     logical_cpus: environment.allocation?.logical_cpus, cores: environment.allocation?.cores, cpu_model: environment.cpu_model, postgres: environment.postgres, plv8: environment.plv8,
-    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe, explain: config.explain, random_page_cost: config.randomPageCost,
+    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe,
+    autoanalyze_offset_ms: config.autoanalyzeOffsetMs ?? null, explain: config.explain, random_page_cost: config.randomPageCost,
     seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation,
     generator_cpu_quota: environment.generator_allocation?.cpu_quota };
 }

@@ -143,12 +143,12 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - The reports must have the same conditions (`conditionFields` in `qa/capacity-core.js`,
      issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
      the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
-     `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector, the
-     isolation label and the CPU quota of the load generator. The profile, the repetitions,
-     the writers and `ONLY` can differ. A condition that differs or is not known makes the
-     comparison inconclusive, with no verdict, and it exits 1. A report of format 1 records
-     no conditions, so no reference is usable until a new full run of main in format 2
-     exists.
+     `PROBE`, `AUTOANALYZE_OFFSET_MS`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the
+     collector, the isolation label and the CPU quota of the load generator. The profile, the
+     repetitions, the writers and `ONLY` can differ. A condition that differs or is not known
+     makes the comparison inconclusive, with no verdict, and it exits 1. A report of format 1
+     records no conditions, so no reference is usable until a new full run of main in format
+     2 exists.
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
      `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
      its error count, and gives no regression verdict. It flags only errors and a failed
@@ -285,7 +285,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in
      20, and its rates do not count. `PROBE=<name>` forces one mode, to prove a cause:
-     `no-autovacuum`, `analyze-at-1s`, `force-generic-plan` or `force-custom-plan`. A
+     `no-autovacuum`, `analyze-at-1s`, `force-generic-plan` or `force-custom-plan`.
+     `AUTOANALYZE_OFFSET_MS=<n>`, only with `PROBE=no-autovacuum`, analyzes the queue one
+     time, n ms after the start of each window (1 to less than the window). A
      cell that switches between two costs needs these, not more repetitions (RFC 0036,
      OL3). `WRITERS` and `REPETITIONS` replace the counts of the profile.
    - Record an error margin with each comparison. Plans, buffers and rows removed repeat

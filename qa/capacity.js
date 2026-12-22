@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { coreCount, counterReader, environmentProblems, finishEnvironment, hostCounters, hostSettings } from './environment.js';
 
@@ -623,7 +623,7 @@ async function queueStats()
 }
 
 // A forced mode of the run database, set before the connections open (RFC 0036, OL3).
-// analyze-at-1s runs in the window.
+// The ANALYZE of analyze-at-1s or of --autoanalyze-offset-ms runs in the window.
 async function applyProbe(database)
 {
   if (options.probe === 'no-autovacuum')
@@ -726,12 +726,13 @@ async function measure(test, count, repetition, variant)
     const start = performance.now();
     explainStart = start;
     const end = start + options.seconds * 1000;
-    const analyzed = options.probe === 'analyze-at-1s' ? delay(1000).then(async () =>
+    const offset = analyzeOffset(options);
+    const analyzed = offset === null ? null : delay(offset).then(async () =>
     {
       const at = performance.now();
       await client.query("ANALYZE consumer_queues;");
-      return { started_ms: at - start, analyze_ms: performance.now() - at };
-    }) : null;
+      return { offset_ms: offset, started_ms: at - start, analyze_ms: performance.now() - at };
+    });
     await Promise.all(connections.map(async (connection, worker) =>
     {
       while (!stop && Date.now() < deadline && performance.now() < end) await call(connection, worker, test);

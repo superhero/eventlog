@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText } from './capacity-core.js';
+import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -92,13 +92,49 @@ test('read the explain flag and the probe, off by default (RFC 0036, OL3)', () =
   assert.throws(() => capacityOptions(['--explain=1']));
 });
 
+test('read the set time of the analyze of the queue: an integer inside the window, only with no-autovacuum (RFC 0036, OL3)', () =>
+{
+  const probe = ['--probe', 'no-autovacuum'];
+  const offset = (value, args = ['--profile', 'quick']) => capacityOptions([...args, ...probe, '--autoanalyze-offset-ms', value]).autoanalyzeOffsetMs;
+  assert.equal(capacityOptions([]).autoanalyzeOffsetMs, null);
+  assert.equal(capacityOptions(probe).autoanalyzeOffsetMs, null);
+  assert.equal(offset('500'), 500);
+  // Each side of each limit. The quick window is 5000 ms, and --seconds 1 gives 1000 ms.
+  assert.equal(offset('1'), 1);
+  assert.equal(offset('4999'), 4999);
+  assert.equal(offset('999', ['--seconds', '1']), 999);
+  for (const [value, args] of [['0'], ['5000'], ['1000', ['--seconds', '1']], ['1.5'], ['x'], ['']])
+  {
+    assert.throws(() => offset(value, args), /autoanalyze-offset-ms must be an integer from 1 to less than the window/, `value ${JSON.stringify(value)}`);
+  }
+  // The option needs no-autovacuum: with no probe or another probe, autovacuum can analyze too.
+  assert.throws(() => capacityOptions(['--autoanalyze-offset-ms', '500']), /needs --probe no-autovacuum/);
+  assert.throws(() => capacityOptions(['--probe', 'analyze-at-1s', '--autoanalyze-offset-ms', '500']), /needs --probe no-autovacuum/);
+});
+
+test('the time of the analyze of the queue in the window: 1000 ms for analyze-at-1s, the option, or none', () =>
+{
+  assert.equal(analyzeOffset(capacityOptions(['--probe', 'analyze-at-1s'])), 1000);
+  assert.equal(analyzeOffset(capacityOptions(['--profile', 'quick', '--probe', 'no-autovacuum', '--autoanalyze-offset-ms', '500'])), 500);
+  assert.equal(analyzeOffset(capacityOptions(['--probe', 'no-autovacuum'])), null);
+  assert.equal(analyzeOffset(capacityOptions([])), null);
+});
+
 test('the change of the statistics across a window, and the commits in each second', () =>
 {
   const before = { consumer_queues: { seq_scan: 3, idx_scan: 10, reltuples: 0, relpages: 0, last_autoanalyze: null } };
   const after = { consumer_queues: { seq_scan: 5, idx_scan: 40, reltuples: 120, relpages: 2, last_autoanalyze: new Date(1500) } };
-  assert.deepEqual(statsDelta(before, after, 1000, 2000), { consumer_queues: { seq_scan: 2, idx_scan: 30, reltuples: [0, 120], relpages: [0, 2], autoanalyzed_in_window: true } });
+  assert.deepEqual(statsDelta(before, after, 1000, 2000), { consumer_queues: { seq_scan: 2, idx_scan: 30, reltuples: [0, 120], relpages: [0, 2], autoanalyzed_in_window: true, autoanalyzed_at_ms: 500 } });
   assert.equal(statsDelta(after, after, 2000, 3000).consumer_queues.autoanalyzed_in_window, false);
   assert.deepEqual(statsDelta({}, { consumer_queues_due: { idx_scan: 4 } }, 0, 1), { consumer_queues_due: { idx_scan: 4 } });
+  // The end of the last autoanalyze, from the start of the window, only when it is in the window.
+  const at = (time) => statsDelta({}, { consumer_queues: { last_autoanalyze: time === null ? null : new Date(time) } }, 1000, 2000).consumer_queues;
+  assert.deepEqual(at(999), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
+  assert.deepEqual(at(1000), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 0 });
+  assert.deepEqual(at(1250), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 250 });
+  assert.deepEqual(at(2000), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 1000 });
+  assert.deepEqual(at(2001), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
+  assert.deepEqual(at(null), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
   assert.deepEqual(commitsBySecond([{ finished: 100 }, { finished: 900 }, { finished: 1100 }, { finished: 3100 }, { finished: -1 }], 0, 3), [2, 1, 0]);
 });
 
@@ -382,6 +418,12 @@ test('two reports compare only with the same conditions, or with the variation n
   assert.deepEqual(reportCompatibility(reference, [larger], ['memory_bytes']), { compatible: true, reasons: [], varied: ['memory_bytes: 1073741824 in the reference, 4294967296 in report 1'] });
   assert.equal(reportCompatibility(reference, [larger], ['cores']).compatible, false);
   assert.throws(() => reportCompatibility(reference, [larger], ['memory']), /VARY names fields that are not conditions: memory/u);
+  // The set time of the analyze is a condition. A report that does not record it had none.
+  const analyzed = report({ config: { ...reference.config, probe: 'no-autovacuum', autoanalyzeOffsetMs: 500 } });
+  const other = report({ config: { ...analyzed.config, autoanalyzeOffsetMs: 600 } });
+  assert.deepEqual(reportCompatibility(analyzed, [other]).reasons, ['autoanalyze_offset_ms: 500 in the reference, 600 in report 1']);
+  assert.deepEqual(reportCompatibility(reference, [report({ config: { ...reference.config, autoanalyzeOffsetMs: null } })]), { compatible: true, reasons: [], varied: [] });
+  assert.deepEqual(reportCompatibility(analyzed, [other], ['autoanalyze_offset_ms']), { compatible: true, reasons: [], varied: ['autoanalyze_offset_ms: 500 in the reference, 600 in report 1'] });
 });
 
 test('compare reports with a reference cell by cell, and flag the cells above the margin', () =>

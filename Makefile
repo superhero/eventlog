@@ -167,6 +167,7 @@ bench: qa-build
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
 		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
 		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
+		$(if $(AUTOANALYZE_OFFSET_MS),--autoanalyze-offset-ms $(AUTOANALYZE_OFFSET_MS)) \
 		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 bench-compare: node_modules/.package-lock.json
@@ -451,6 +452,7 @@ PERFORMANCE
                          [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
                          [RANDOM_PAGE_COST=n] [JOBS=1] [WRITERS=n[,n]]
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
+                         [AUTOANALYZE_OFFSET_MS=n]
                          [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
@@ -479,7 +481,8 @@ PERFORMANCE
       each second, and each queue statement. EXPLAIN=1 records the plan shapes
       of 1 statement in 20; its rates do not count. PROBE forces one mode:
       no-autovacuum, analyze-at-1s, force-generic-plan or force-custom-plan
-      (RFC 0036, OL3).
+      (RFC 0036, OL3). AUTOANALYZE_OFFSET_MS=n (with PROBE=no-autovacuum)
+      analyzes the queue one time, n ms after the start of each window.
       The database has 0.5 CPU and 1 GiB by default. CPUSET, CGROUP_PARENT,
       CPU and MEMORY set its CPUs, slice, quota and memory, as in make
       bench-micro. The report records the limits in effect, and flags

@@ -6,6 +6,7 @@ or about 1.24 ms of database CPU for each event. Both quick runs flag them again
 full run.
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
+- **Started:** 2026-12-22
 - **Next step:** Run the three cells at 1 writer several times, and compare the plans and
   statements of a fast and a slow run.
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
