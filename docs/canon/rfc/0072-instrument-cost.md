@@ -47,13 +47,15 @@ and the other work on the run cores to the record (RFC 0061, "Not measured").
 
 - All runs of this item use `7,15`, after item `memory-calibration` (RFC 0071) has finished
   its runs on that pair. The synthetic neighbor of the pilot uses `6,14`, after item
-  `idempotent-probe-planning`.
+  `idempotent-probe-custom-plans`.
 - `4,12` is the pair of each earlier record. The choice of a pair only prevents a collision:
   no pair has its own cache.
-- The record adds `highest_perf` and `base_frequency` of the run CPUs.
+- The record adds `highest_perf` and `base_frequency` of the run CPUs, and `reference_perf`
+  and `nominal_perf` in each span record. `base_frequency` is the frequency of
+  `nominal_perf`, so the mean frequency is `null` when the two levels differ.
 - The preflight of the harness fails when a labeled container can use a CPU of the run or a
-  sibling. The end checks fail the run when another container of the slice can use a CPU of
-  the run at the end.
+  sibling. The end checks fail the run when another labeled container, in the slice or not,
+  can use a CPU of the run or a sibling at the end.
 
 ## What a neighbor can do to the paired difference
 
@@ -118,10 +120,12 @@ The rules:
    1,000 µs, `above` when its p25 is above 1,000 µs, and `inconclusive` otherwise. In a cell
    with no valid control, each state is `inconclusive`.
 3. **Changed row:** the range (largest less smallest) across the windows of one row, of the
-   neighbor CPU time or of the mean frequency, is at or above its threshold. The pilot sets
-   the two thresholds.
-4. **Problem, the run fails:** at the start or the end, another container of the slice can use
-   a CPU of the run.
+   neighbor share or of the mean frequency, is at or above its threshold. The neighbor share
+   is the CPU time of the neighbors in a window over the length of the window, as a share of
+   one core, so windows of different lengths compare. The mean frequency is in kHz. The pilot
+   sets the two thresholds.
+4. **Problem, the run fails:** at the start or the end, another labeled container can use a
+   CPU of the run or a sibling.
 5. **Disturbed cell:** its control is not valid, and a quarter or more of its measured rows
    are changed rows. A disturbed cell does not count. Run it again one time. If it is
    disturbed again, run it one time with no other labeled container on sds-01. Record each
@@ -133,7 +137,19 @@ The rules:
    two collectors that are `below`, not the median. `inconclusive` counts as `above` here.
 8. **No collector is `below`:** set `Stopped`. The developer decides. `Done when` does not
    change.
-9. Never remove a row. Never change a band or a threshold after a run.
+9. Never remove a row. Never change a band or a threshold after a run. A row with no read in
+   a window keeps the difference `null`, and the report counts it. A state with such a row is
+   `inconclusive`, and a control with such a row is not valid.
+10. **Percentiles:** the p25, the median and the p75 of n values are the sorted values at the
+    index `floor(0.25 * (n - 1))`, `floor(0.5 * (n - 1))` and `floor(0.75 * (n - 1))`, from
+    0, as `at` in `qa/microbench.js`. With 12 rows the p75 is the 9th value, and with 30
+    rows the 22nd value.
+11. **`span`:** if `span` is not `below` in a cell and a unit, the span counters stay only in
+    the start and the end record of each run (`hostCounters(limits, { span: false })` for each
+    other record), and the RFC records that the windows have no frequency there.
+12. **The named collector with `CPUSET`:** stage 4 decides how a run uses it: each edge read
+    and each record of the run uses that collector, and a run that cannot read with it fails
+    at its start. The SOPs get that rule in stage 4.
 
 A failure to find a difference is not a proof that the cost is small: an `inconclusive`
 state stays `inconclusive`.
@@ -150,6 +166,14 @@ state stays `inconclusive`.
 - `perf stat` is not a stage. It needs an install and the approval of the developer.
 - **First check of stage 1:** the span counters are not `null` in the runner. If they are
   `null` with the mount of the CPU files, stop and find the cause. This is not an install.
+- **Check of the first smoke:** `core_throttle_count` and `core_throttle_ms` are the sum over
+  the run CPUs and their siblings. If two threads of one core give the same core count, the
+  sum counts each event two times. Compare the counts of `7` and `15` in the first smoke, and
+  record the result here before a run uses the throttle counts.
+- **Check of the smoke of two runs at once:** the receipts must show that the run on `7,15`
+  started after the database on `6,14` started and ended before it stopped, and the neighbor
+  record of the run on `7,15` must show the CPU time of the run on `6,14`. If the two runs do
+  not overlap, the smoke does not count: run it again.
 
 ### Pilot (stage 2)
 
@@ -167,7 +191,7 @@ state stays `inconclusive`.
 Rules of the pilot:
 
 1. A threshold is two times the largest range of the `quiet` and `steady` rows. For the
-   neighbor CPU time it is at least 5 % of one core (`GATE_LIMIT`). The threshold must be
+   neighbor share it is at least 0.05 of one core (`GATE_LIMIT`). The threshold must be
    below the smallest range of the `on-control` rows. A quantity that cannot meet this rule is
    not used. If no quantity meets the rule, stop and find the cause.
 2. `on-control` is the counterexample (SOP 0021, step 7): each of its rows must be a changed

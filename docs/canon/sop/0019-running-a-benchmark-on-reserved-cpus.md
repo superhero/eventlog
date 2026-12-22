@@ -25,17 +25,27 @@ on sds-01, `4,12` are the two threads of one core.
 
 ## Evidence
 
-| Class     | Evidence                                                                                                                                                                                                                 |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Mandatory | With `CPUSET`, at the start and the end: the CPU list in effect, `cpu.max`, `memory.max`, `memory.swap.max`, `usage_usec`, `nr_throttled`, and the `max` and `oom_kill` counts of `memory.events` (`mandatoryCounters`). |
-| Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load. A value that is not known stays `null`.                                    |
+| Class     | Evidence                                                                                                                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mandatory | With `CPUSET`, at the start and the end: the CPU list in effect, `cpu.max`, `memory.max`, `memory.swap.max`, `usage_usec`, `nr_throttled`, and the `max` and `oom_kill` counts of `memory.events` (`mandatoryCounters`).                                |
+| Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load, the span counters of the run CPUs, and the image of the database. A value that is not known stays `null`. |
 
 - The harness reads the cgroup files of the database on the host, outside the container (the
   `host` collector). The files of each ancestor come with them. When the host files are not
   visible, it reads them in the database (`sql`) or in the container (`exec`). Each record
   names its collector and the duration of the read.
 - In a container, the root of the host cgroup tree can be mounted at another path. Give that
-  path in `QA_CGROUP_ROOT`.
+  path in `QA_CGROUP_ROOT`. Give the path of the CPU files of the host
+  (`/sys/devices/system/cpu`) in `QA_CPU_ROOT`.
+- **Span counters** (RFC 0072): with `CPUSET`, each host record has `span`, the counters of
+  each run CPU and its siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`,
+  `reference_perf`, `nominal_perf`, the thermal throttle counts and times, the busy ticks of
+  `/proc/stat`, and `usage_usec` of the slice. `environment.span` gives the facts from the
+  start to the end, as the sum over each life of the container: the mean frequency of the busy
+  time, the throttle counts, the other work on the run cores (their busy time less the CPU time
+  of the database) and the CPU time of the neighbors (the slice less the database).
+- **Image:** the container record (`environment.container`) names the image and its ID.
+  `QA_POSTGRES_IMAGE` replaces the image `eventlog-qa-postgres:local`.
 - Without a mandatory counter, the run fails. A missing optional counter does not change the
   other results.
 
@@ -79,7 +89,9 @@ on sds-01, `4,12` are the two threads of one core.
    - a mandatory counter is not known (with `CPUSET`);
    - the database had a new OOM kill;
    - the isolation label at the end (`environment.isolation_end`) is not the label at the
-     start.
+     start;
+   - at the end, another container with the label `eventlog.qa.run` can use a CPU of the run
+     or a sibling. `environment.neighbors_end` lists them.
 
    The report stays, with `environment.problems`. A capacity report with a problem has the
    status `failed`, so `make bench-compare` refuses it. A run that fails also keeps its
