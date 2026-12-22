@@ -107,8 +107,9 @@ M20).
   neighbor, with V4.
 - The noise **n** is the larger of |N_A - 1| and |N_B - 1|.
 - The resolution **r** is 0.05 for a micro measure and 0.10 for a capacity rate. Both are
-  provisional. Sources: the control range of a micro step is 2 %, and the rerun of `batch` with
-  no neighbor gave 0.991 to 1.009 (RFC 0070). SOP 0006 gives about 10 % between capacity runs.
+  provisional. Sources: the control range of a micro step is 2 %, and the second run of `batch`,
+  a run alone with no neighbor, gave 0.991 to 1.009 (RFC 0070). It was not a rerun by the
+  rule. SOP 0006 gives about 10 % between capacity runs.
 - **Direction.** "B faster" is E below 1 for a time (S and L), and E above 1 for a rate (C).
 
 ## Result of a set, for each judged measure

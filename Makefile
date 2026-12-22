@@ -622,20 +622,19 @@ PERFORMANCE
                        1, 10 and 100 connections (RFC 0068); only with STEP,
                        and with MAX_CONNECTIONS=130 or more
       STEP runs only the named steps; an unknown name fails and lists the
-      valid ones. Without STEP, all steps take more than 14 hours.
-      Estimates for each step alone: validation about 1 minute, closed-check
-      about 1, group-indexes about 10, live-waiting about 3, pace-window about
-      10, batch about 20, recovery-notify, recovery and idempotent together
-      about 58, registration about 10, roots about 45, aggregates about 15,
-      watcher unknown, idempotent-lookup about 30, watcher-idle about 20,
-      schedule-skip about 4, watcher-lock about 2, watcher-loop about 105,
-      watcher-setting about 9, setting-read about 22, setting-cache about 15,
-      job-interval about 14, setting-retry
-      about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
-      due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
-      quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40
-      (reserved CPUs, no CPU quota),
-      event-id about 70, and event-id-reads about 250 (estimate).
+      valid ones. Without STEP, all steps take about 9.6 hours on reserved
+      CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
+      (RFC 0070, 2026-12-22): validation 0.6, closed-check 1.4, group-indexes
+      11.5, live-waiting 3.1, pace-window 6, batch 21, recovery-notify 0.8,
+      recovery 21, idempotent 3.7, registration 2.6, roots 31, aggregates
+      6.7, watcher 3.6, idempotent-lookup 29, watcher-idle 20, schedule-skip
+      4.6, watcher-lock 2.6, watcher-xact 0.8, watcher-loop 101,
+      watcher-setting 2.4, setting-read 5.4, setting-cache 4.1, job-interval
+      14, setting-retry 1.6, attempt-checkpoint 9.2, dead-letter-sort 57 with
+      SIZES=1 and 129 with SIZES=10, event-id 22 and event-id-reads 59 to 71.
+      The on-demand steps: due-drain about 70 and due-drain-pacer about 70
+      (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
+      and due-read about 40 (reserved CPUs, no CPU quota).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
