@@ -8,7 +8,8 @@ export function filterServerLog(text, pattern, limit = 200)
 }
 
 // The lines of the crash of a server process: the signal, the statement, and the errors.
-export const crashLines = /terminated by signal|Failed process was running|^\t|PANIC|FATAL|ERROR|out of memory/;
+// The CONTEXT and STATEMENT lines give the first frame of an error.
+export const crashLines = /terminated by signal|Failed process was running|^\t|PANIC|FATAL|ERROR|CONTEXT|STATEMENT|out of memory/;
 
 // Reads the log of a container, and returns the lines that match the pattern.
 export async function serverLog(container, pattern)

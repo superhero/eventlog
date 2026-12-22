@@ -252,6 +252,8 @@ const aggregateGroupIndexes = [
 // dead-lettered. Each transition that enters a list adds an entry to its group index. The
 // indexes are the only difference, so the designs are the same function, with the indexes
 // created or dropped between the rounds.
+// The plv8 helpers take each ID as a JavaScript number: exact below 2^53, which a run of the
+// microbenchmark does not reach (RFC 0056).
 const lifecycle = `
 const clock = plv8.prepare("SELECT (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp ()) * 1000000)::BIGINT AS at", []);
 const microseconds = () => Number(clock.execute([])[0].at);
@@ -2495,7 +2497,7 @@ async function aggregatesReads(client, size, measuredRounds)
     const { definition } = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [signature])).rows[0];
     if ((definition.match(/\blog AS l\b/gu) ?? []).length !== 1 || !/\baggregates AS a\b/u.test(definition)) throw new Error(`${name} changed: update the aggregates step`);
     const copy = name.replace('aggregate_', 'qa_aggregates_e_');
-    await client.query(definition.replaceAll(name, copy).replace(/\blog AS l\b/u, 'qa_aggregates_read_log AS l').replaceAll(/\baggregates AS a\b/gu, 'qa_aggregates_read_e AS a'));
+    await client.query(definition.replaceAll(name, copy).replace(/\blog AS l\b/u, 'qa_aggregates_read_log AS l').replaceAll(/\blog AS f\b/gu, 'qa_aggregates_read_log AS f').replaceAll(/\baggregates AS a\b/gu, 'qa_aggregates_read_e AS a'));
     await client.query(`REVOKE ALL ON FUNCTION ${copy} FROM PUBLIC;`);
   }
   // The roots of the largest aggregate, a typical root from the middle of the log, and the
@@ -3723,7 +3725,11 @@ $seed$;`);
     }
     for (const table of ['log', 'aggregates', 'schedules']) await client.query(`VACUUM ANALYZE ${table};`);
     const lineageRun = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('schedules_run(TEXT,TIMESTAMPTZ,NUMERIC)'::REGPROCEDURE) AS definition;")).rows[0].definition;
-    const designs = { w1: scheduleRunW1, control: scheduleRunW1, inout: lineageRun };
+    // Design w1 gets the settings of the lineage routine (search_path, jit), so the designs differ
+    // only in their code. pg_get_functiondef gives them to design inout.
+    const lineageSettings = (await client.query("SELECT\n  COALESCE(p.proconfig, '{}') AS settings\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'schedules_run(TEXT,TIMESTAMPTZ,NUMERIC)'::REGPROCEDURE;")).rows[0].settings;
+    const w1 = scheduleRunW1.replace('\nLANGUAGE plpgsql\nAS $$', `\nLANGUAGE plpgsql\n${lineageSettings.map(setting => `SET ${setting.slice(0, setting.indexOf('='))} = ${setting.slice(setting.indexOf('=') + 1)}\n`).join('')}AS $$`);
+    const designs = { w1, control: w1, inout: lineageRun };
     await client.query(scheduleRunProcedure);
     // Each design records the skip of a hit and no skip for a miss.
     for (const name of ['w1', 'inout'])
@@ -3745,7 +3751,10 @@ $seed$;`);
         for (const found of ['hit', 'miss'])
         {
           await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
+          const callStarted = performance.now();
           const { microseconds } = (await client.query("CALL qa_micro_schedule_run ($1, $2, $3, NULL);", [found === 'hit', warmup, operations])).rows[0];
+          // The time of each call shows a call that grows (RFC 0056, the build of the key).
+          console.log(`schedule-skip: round ${round} ${name} ${found}: ${(performance.now() - callStarted).toFixed(0)} ms`);
           if (round >= 5) rounds[`schedule_skip_${found}`][name].push(microseconds);
         }
       }
@@ -4648,6 +4657,27 @@ WHERE
 catch (error)
 {
   console.error(`MICROBENCHMARK FAIL: ${error.stack || error.message}`);
+  // The statements that took the most time give the cause of a slow step. A new connection,
+  // because the step can leave the client in a failed transaction.
+  if (container)
+  {
+    const reader = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 30_000 });
+    try
+    {
+      await reader.connect();
+      const { rows } = await reader.query("SELECT\n  s.calls,\n  pg_catalog.round(s.total_exec_time::NUMERIC, 1) AS total_ms,\n  pg_catalog.round(s.mean_exec_time::NUMERIC, 3) AS mean_ms,\n  pg_catalog.left(pg_catalog.regexp_replace(s.query, '\\s+', ' ', 'g'), 300) AS query\nFROM\n  pg_stat_statements AS s\nORDER BY\n  s.total_exec_time DESC\nLIMIT 10;");
+      console.error(`Statements with the most time:\n${rows.map(row => `  ${row.calls} calls, ${row.total_ms} ms, mean ${row.mean_ms} ms: ${row.query}`).join('\n')}`);
+    }
+    catch (statsError)
+    {
+      console.error(`no statement statistics: ${statsError.message}`);
+    }
+    finally
+    {
+      await reader.end().catch(() =>
+      {});
+    }
+  }
   if (container) await serverLog(container, crashLines).then(log => console.error(`Server log (crashes and errors):\n${log}`), () =>
   {});
   process.exitCode = 1;
