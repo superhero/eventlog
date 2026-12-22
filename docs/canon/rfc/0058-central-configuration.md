@@ -25,10 +25,10 @@ Now these values are constants in the routines, the jobs, the table defaults and
 | Index builder run-log retention | `1 minute`                                                                                                                 | `lineage/0102:80`                                                            |
 | Pacer job schedule              | `* * * * *` (each minute)                                                                                                  | `lineage/0143:6`                                                             |
 | Pacer run length                | `55 seconds` (must be shorter than the schedule)                                                                           | `lineage/0142:19`                                                            |
-| Pacer round sleep               | `pg_sleep(0.1)`                                                                                                            | `lineage/0142:107`                                                           |
-| Pacer schedules in each round   | `LIMIT 100`                                                                                                                | `lineage/0142:61`                                                            |
+| Pacer round sleep               | `pg_sleep(0.1)`                                                                                                            | `lineage/0142:110`                                                           |
+| Pacer schedules in each round   | `LIMIT 100`                                                                                                                | `lineage/0142:62`                                                            |
 | Pacer backoff of failures       | `LEAST (10, 0.1 * 2 ^ failures)` s                                                                                         | `lineage/0190` (since 2026-12-17)                                            |
-| Pacer run-log retention         | `1 hour`                                                                                                                   | `lineage/0142:47`                                                            |
+| Pacer run-log retention         | `1 hour`                                                                                                                   | `lineage/0142:48`                                                            |
 | Default recovery mode           | `ACK_RECOVERY`                                                                                                             | `lineage/0009:18`, `lineage/0013:12`, `lineage/0177:28`                      |
 | Default recovery limit          | `3`                                                                                                                        | `lineage/0009:19`, `lineage/0013:12`, `lineage/0177:32`                      |
 | Event body limit                | `1048576` bytes                                                                                                            | `lineage/0003:12`                                                            |
@@ -842,14 +842,14 @@ The baseline changes these parts of the built system:
 | Highest row limit             | `row_limit > 10000` in 8 routines, for example `lineage/0043:33`                                                 | build                                                              |
 | Recovery defaults             | the setting reads above, and the column defaults at `lineage/0009:19-20`                                         | build                                                              |
 | Pacer back-off                | `lineage/0190:12`                                                                                                | build                                                              |
-| Pacer round sleep             | `lineage/0142:107`                                                                                               | build. It also waits for the item `pacer-drain-with-few-consumers` |
-| Pacer schedules in each round | `lineage/0142:61`                                                                                                | build                                                              |
+| Pacer round sleep             | `lineage/0142:110`                                                                                               | build. It also waits for the item `pacer-drain-with-few-consumers` |
+| Pacer schedules in each round | `lineage/0142:62`                                                                                                | build                                                              |
 | Pacer run length              | `lineage/0142:19`                                                                                                | build, until "Pacer run length" is decided                         |
 | Pacer job schedule            | `lineage/0143:7`                                                                                                 | runtime (new)                                                      |
 | Watcher end of run            | `lineage/0180:48`                                                                                                | build                                                              |
 | Watcher interval              | `lineage/0180:56`                                                                                                | runtime, as now                                                    |
 | Index builder wait poll       | `lineage/0102:168`, `lineage/0102:242`                                                                           | build                                                              |
-| Run-log retention             | `lineage/0142:47`, `lineage/0180:77`, `lineage/0102:80`                                                          | build                                                              |
+| Run-log retention             | `lineage/0142:48`, `lineage/0180:77`, `lineage/0102:80`                                                          | build                                                              |
 | Index builder schedule        | `lineage/0103:9`, key `index_builder.interval_seconds`                                                           | runtime, as now                                                    |
 | `pg.*` and `portal.*`         | `config.schema.json`                                                                                             | runtime, as now                                                    |
 
@@ -899,7 +899,7 @@ The round sleep, the run length and the form of the schedule also wait for RFC 0
 
 ### Job timing
 
-- The pacer checks its end only at the start of a round (`lineage/0142:49`). A round runs up
+- The pacer checks its end only at the start of a round (`lineage/0142:50`). A round runs up
   to 100 schedules and each due group. Thus a run can end after its end time.
 - pg_cron queues a due run and starts it when the earlier run ends (README of pg_cron 1.6.7).
   The depth of that queue is not verified. The time at which pg_cron uses a schedule that

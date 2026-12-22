@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (14);
+  plan (15);
 -- The pacer is one system job for all paced and due work (RFC 0035). It runs each minute, and
 -- steps the groups that need it, one group in each transaction.
 SELECT
@@ -11,14 +11,14 @@ SELECT
     (
       SELECT
         p.prosrc LIKE '%consumer_queues_step_groups (pg_catalog.clock_timestamp())%'
-        AND p.prosrc LIKE '%CALL consumer_queues_step (stepped, pg_catalog.clock_timestamp())%'
-        AND p.prosrc LIKE '%CALL schedules_run (running, pg_catalog.clock_timestamp(), published)%'
+        AND p.prosrc ~ 'started_at := pg_catalog\.clock_timestamp\(\);\s+CALL consumer_queues_step \(stepped, started_at\);'
+        AND p.prosrc ~ 'started_at := pg_catalog\.clock_timestamp\(\);\s+CALL schedules_run \(running, started_at, published\);'
         AND p.prosrc LIKE '%pg_catalog.pg_sleep(0.1)%'
       FROM
         pg_catalog.pg_proc AS p
       WHERE
         p.proname = 'consumer_queues_pace'
-    ), 'the pacer runs each due schedule and steps each listed group with the clock, for about 55 seconds, with a sleep of 100 ms'
+    ), 'the pacer reads the clock directly before each schedule run and each group step, gives it to them, and sleeps 100 ms after a round'
   );
 SELECT
   IS
@@ -114,6 +114,21 @@ SELECT
       WHERE
         p.proname = 'consumer_queues_pace'
     ), 'the pacer takes the pause of a failed schedule and of a failed group from the function'
+  );
+-- The DEBUG message of a failed try gives its start, its failure and the next time. The probes
+-- parse this form (qa/pacer-tries.js, issue #23).
+SELECT
+  ok
+  (
+    (
+      SELECT
+        pg_catalog.strpos(p.prosrc, 'the pacer step of group % started at % and failed at %, try %: the next try is not before %') > 0
+        AND pg_catalog.strpos(p.prosrc, 'the pacer run of schedule % started at % and failed at %, try %: the next try is not before %') > 0
+      FROM
+        pg_catalog.pg_proc AS p
+      WHERE
+        p.proname = 'consumer_queues_pace'
+    ), 'the DEBUG message of a failed try gives its start, its failure and the earliest time of the next try'
   );
 -- An unpace assigns the waiting work of the group at once: the paced group has a free
 -- consumer and waiting work (developer).
