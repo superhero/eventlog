@@ -863,6 +863,53 @@ against run b (0.56, 0.99 and 1.10), and the hit ratio of rounds 1 to 10 and of 
   `idempotent-lookup-reserved-2026-12-22a`. Timeouts: 45 minutes for R1 and R2, 75 minutes
   for `idempotent-lookup` and R3.
 
+#### R1 and the first lookup run (2026-12-22)
+
+- **R1:** `idempotent-reserved-2026-12-22a.json`, commit `dcca694`, sds-01, CPU list `4,12`,
+  no quota, `reserved` at the start and the end, no environment problem, start gate passed.
+  V1 to V3 hold: the control is 1.011 (p25 to p75 0.984 to 1.027).
+- **V4 fails for the hit.** Q is 11.10 for the hit, 1.40 and 1.39 for the two misses, and 1.01
+  and 1.00 for the plain append and the control. The rounds show a step, not a ramp from the
+  start: rounds 1 to 22 of the hit are 105 to 114 µs, and from round 23 the hit is 908 µs and
+  rises by about 25 µs in each round to 1,352 µs. In the same round, both misses go up by
+  about 85 µs and stay flat. The plain append does not change.
+- **Ratios of R1:** hit over plain 0.58 (p25 to p75 0.55 to 5.41), the miss on a new root 1.14
+  (1.12 to 1.54), the miss on a root of 15 events 1.22 (1.18 to 1.64). Before the step, the hit
+  is 0.55 of a plain append, as in run b (0.56).
+- **Branch:** the hit drifts with a valid control, so the host, the quota and the earlier steps
+  are excluded. The next run is `idempotent-lookup`.
+- **The first `idempotent-lookup` run failed** in 10 s
+  (`idempotent-lookup-reserved-2026-12-22a.json`, status `failed`): the step looks for the end
+  of the probe block in `contract_validate_trigger`, and that block changed when the skip got
+  the check of the contract row. This is a defect of the harness (SOP 0005, "Defects"). The
+  fix changes the anchor to the new end of the block.
+
+#### Diagnostic variant of the step `idempotent` (set before its run)
+
+The step records, with no change to the timed rounds:
+
+- the counters of autovacuum (`autovacuum_count`, `autoanalyze_count`, `n_dead_tup`) of `log`
+  and of the partition of `aggregates` of the aggregate, after each round;
+- `EXPLAIN (ANALYZE, BUFFERS)` of the probe query for the hit root and for a new root, before
+  round 1 and after the last round;
+- three hit rounds after the last round: one again as it is, one with
+  `plan_cache_mode = force_generic_plan`, and one after `VACUUM ANALYZE` of `log` and
+  `aggregates`.
+
+Reading, set before the run:
+
+- **Statistics:** if a counter of the partition rises in the round of the step of the hit
+  (one round more or less), and the plan of the probe changes between the two plans, the step
+  is a new plan after an automatic vacuum or analyze of the partition. `log` has autovacuum off
+  in the step; the partition does not.
+- **Rolled-back rows:** if the hit round after `VACUUM ANALYZE` is within 25 % of the median of
+  the hit rounds 1 to 5, the rise after the step is an effect of the rolled-back rows of the
+  method.
+- **Plan cache:** if the hit round with the generic plan is within 25 % of the median of the
+  hit rounds 1 to 5, and the round as it is is not, the cached plan is the cause.
+- The run is valid with V1 to V3. V4 is recorded, not judged: this run is a diagnosis.
+- Name: `idempotent-diagnostic-reserved-2026-12-22a`. Timeout: 45 minutes.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and

@@ -4208,6 +4208,14 @@ ${measure}$micro$;`);
     await client.query("CALL connections_identify (NULL);");
     await client.query(idempotentAppendProcedure);
     await client.query("ALTER TABLE log SET (autovacuum_enabled = OFF);");
+    // Diagnostics of the hit ratio (RFC 0057, "Idempotent hit ratio on reserved CPUs"). They
+    // read the state between the timed rounds, so the timed rounds do not change: the counters
+    // of autovacuum on the partition of the aggregate, the plan of the probe query, and two hit
+    // rounds after the last round.
+    const partition = (await client.query("SELECT\n  c.oid::REGCLASS::TEXT AS name\nFROM\n  pg_catalog.pg_inherits AS i\n  JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid\nWHERE\n  i.inhparent = 'aggregates'::REGCLASS\n  AND pg_catalog.pg_get_expr(c.relpartbound, c.oid)\n  LIKE '%qa-idem-bench%';")).rows[0]?.name ?? null;
+    const tableStats = async () => (await client.query("SELECT\n  s.relname,\n  s.autovacuum_count,\n  s.autoanalyze_count,\n  s.n_dead_tup,\n  s.n_live_tup\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relid IN ('log'::REGCLASS, $1::REGCLASS);", [partition ?? 'log'])).rows;
+    const probePlan = async root => (await client.query("EXPLAIN ( ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY ON, FORMAT JSON)\nSELECT\n  a.event_id\nFROM\n  aggregates AS a\n  JOIN log AS l ON l.event_id = a.event_id\nWHERE\n  a.aggregate = 'qa-idem-bench'\n  AND a.root = $1\n  AND l.event = 'once'\nORDER BY\n  a.event_id\nLIMIT 1;", [root])).rows[0]['QUERY PLAN'];
+    const diagnostics = { partition, plans_before: { hit: await probePlan('p-hit-15'), miss_new: await probePlan('new-1') }, stats: [] };
     const costDesigns = { plain: 'single', hit: 'hit', miss_new: 'miss_new', miss_15: 'miss_15', control: 'single' };
     rounds.idempotent_cost = Object.fromEntries(Object.keys(costDesigns).map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
@@ -4218,9 +4226,20 @@ ${measure}$micro$;`);
         const { microseconds } = (await client.query("CALL qa_micro_idempotent_append ($1, 50, 2000, NULL);", [costDesigns[name]])).rows[0];
         if (round >= 5) rounds.idempotent_cost[name].push(microseconds);
       }
+      diagnostics.stats.push({ round: round - 5, tables: await tableStats() });
     }
+    diagnostics.plans_after = { hit: await probePlan('p-hit-15'), miss_new: await probePlan('new-1') };
+    const hitRound = async () => (await client.query("CALL qa_micro_idempotent_append ('hit', 50, 2000, NULL);")).rows[0].microseconds;
+    diagnostics.hit_last_round_again = await hitRound();
+    await client.query("SET plan_cache_mode = force_generic_plan;");
+    diagnostics.hit_generic_plan = await hitRound();
+    await client.query("RESET plan_cache_mode;");
+    for (const table of ['log', 'aggregates']) await client.query(`VACUUM ANALYZE ${table};`);
+    diagnostics.hit_after_vacuum = await hitRound();
+    diagnostics.plans_after_vacuum = { hit: await probePlan('p-hit-15') };
     await client.query("ALTER TABLE log RESET (autovacuum_enabled);");
     idempotent.idempotent_cost = summaries(rounds.idempotent_cost);
+    idempotent.idempotent_diagnostics = diagnostics;
   }
   // The connection watcher (RFC 0057, question 7), with the limits of RFC 0057, "Benchmark
   // plan", set before the run. The job is paused, so only the timed runs read the tables. The
@@ -4357,7 +4376,9 @@ ${measure}$micro$;`);
     const definition = async signature => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [signature])).rows[0].definition;
     const lineageTrigger = await definition('contract_validate_trigger()');
     const lineageLookup = await definition('aggregate_root_event_id(TEXT,TEXT,TEXT)');
-    const probeAnchor = "    IF aggregate_root_event_id (NEW.aggregate, NEW.root, NEW.event) IS NOT NULL THEN\n      RETURN NULL;\n    END IF;\n";
+    // The end of the probe block: the skip needs the contract row since the review of the stale
+    // cache, so the block ends with two END IF lines.
+    const probeAnchor = "        RETURN NULL;\n      END IF;\n    END IF;\n";
     if (lineageTrigger.split(probeAnchor).length !== 2) throw new Error('contract_validate_trigger changed: update the idempotent-lookup step');
     const lookupBody = (body) => `CREATE OR REPLACE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
   RETURNS UUID
