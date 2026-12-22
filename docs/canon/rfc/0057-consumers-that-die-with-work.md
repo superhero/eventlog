@@ -1038,12 +1038,34 @@ The cause is in main: the plan of `aggregate_root_event_id`.
   - The probe alone takes 33 to 34 µs for a hit, and for a miss on a root of 1 event. A miss
     takes 81 µs on a root of 15 events and 358 µs on a root of 100 events, because it reads
     the name of each event of the root.
-- **Not done:**
-  - The run of the step `idempotent` on reserved CPUs with a valid control, which is necessary
-    for `Done when` of the item `idempotent-probe-planning`. The full micro run (RFC 0070) uses
-    sds-01 now, and it runs at a commit before this fix.
-  - A run of the steps `validation`, `closed-check`, `live-waiting` and `schedule-skip` in one
-    database, at a commit with the fix.
+- **Run on reserved CPUs** (`idempotent-33-reserved-2026-12-22a.json`, receipt
+  `6cae9d3c`, sds-01, step `idempotent` alone, commit `1bf35b7`, a clean tree, the pair
+  `6,14` of `bench.slice` with no quota, 1 GiB, about 3.4 minutes):
+  - **Neighbors:** the receipt has the label "with neighbors". Other runs used the pairs
+    `4,12` (the full micro run of RFC 0070) and `5,13` (a capacity run) at the same time (SOP
+    0019, "Runs at the same time"). They share the L3 cache, the memory bandwidth, the disk
+    and the Docker daemon with this run.
+  - **Validity (V1 to V3):** the label `reserved` at the start and the end, no environment
+    problem, the start gate passed on the first try (a share of 0 on `6,14`), no memory limit
+    event and no OOM kill. The load gate does not apply with neighbors. The control is 1.006
+    (p25 0.981, p75 1.048), in the range 0.98 to 1.02.
+  - **Drift (V4):** Q of each design is 1.00 to 1.03, so each design is steady. The partition
+    of the aggregate had 3 autovacuums in the run, and the hit had no step.
+  - **Ratios:** the hit takes 0.56 of a plain append (p25 0.54, p75 0.59). The p75 is below
+    1.0, so by the rule of 2026-12-22 the hit is cheaper than a plain append. The miss on a new
+    root takes 1.11 (p75 1.14), and the miss on a root of 15 events takes 1.21. The plain
+    append took a median of 207 µs, and the hit 117 µs.
+  - **The hit rounds after the last round:** 117 µs as is, 104 µs with a generic plan, and
+    114 µs after `VACUUM ANALYZE`. The planning time of the probe stays 0.07 to 0.13 ms.
+  - **Result:** `Done when` of the item `idempotent-probe-planning` is met. Before the fix, the
+    hit stepped from about 107 µs to about 900 µs after the second autovacuum (R1 of
+    2026-12-22). With the fix it stays at 109 to 132 µs in all 40 rounds.
+  - **The decision point on the custom plans:** Recommendation (Claude Code): accept a new
+    plan in each call, with no `plan_cache_mode` on the function. The planning time is
+    0.07 to 0.13 ms, and the hit is 117 µs, near the 107 µs of the cached plan before the
+    step. A measurement with a large root in another aggregate is not necessary for this item.
+- **Not done:** a run of the steps `validation`, `closed-check`, `live-waiting` and
+  `schedule-skip` in one database, at a commit with the fix.
 
 ## Benchmark results (2026-12-08)
 
