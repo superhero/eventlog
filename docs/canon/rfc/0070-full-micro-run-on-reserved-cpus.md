@@ -144,4 +144,24 @@ kill. The cycle took 87 minutes of runs. Each control that has a rule is valid.
 - `registration` starts its own container, so its report has no environment record (see
   "Not measured").
 - Three steps reached the memory limit of 1 GiB. A limit event alone does not fail a run.
-- Next: entry 15, `pace-window`.
+- The cycle ended after entry 14 (87 minutes).
+
+### Cycle 2 (2026-12-22, entries 15 to 22)
+
+The same conditions as cycle 1. The cycle took 104 minutes of runs: entry 22 started at
+83 minutes, before the budget of the script ended.
+
+| Entry | Step              | Runtime | Control (rule)                                        | Main result (median)                                                        | Memory limit        | Q of 1.5 or more |
+| ----- | ----------------- | ------- | ----------------------------------------------------- | --------------------------------------------------------------------------- | ------------------- | ---------------- |
+| 15    | `pace-window`     | 354 s   | 1.111 (not valid) at 10; 1.000 and 1.002 at 100, 1000 | index count over row 1.07, 0.84, 0.56; skip count 3.18, 2.47, 1.33          | yes, 7,819 events   | none             |
+| 16    | `batch`           | 1,248 s | 0.982 (not valid, append); 0.995 and 1.000 (valid)    | batch over single 0.95 (append), 0.95 (publish); shared checks 1.02         | no                  | none             |
+| 17    | `watcher-idle`    | 1,203 s | 1.002 and 1.004 (valid); share p25 above zero (valid) | lookup over scan 3.06 and 12.2; share of one core at 1 s 0.67 % and 1.14 %  | no                  | none             |
+| 18    | `setting-read`    | 324 s   | 1.001 and 1.000 (valid)                               | lookup 1.04, cache 1.03, setting 1.01 over constant (append)                | yes, 516 events     | none             |
+| 19    | `recovery-notify` | 50 s    | 1.003 (valid)                                         | lookup over lineage 1.39                                                    | no                  | none             |
+| 20    | `recovery`        | 1,279 s | 0.995 to 0.999 (valid)                                | recovery over dead letter 1.00, 0.98, 0.97 at 1, 10, 100                    | no                  | none             |
+| 21    | `aggregates`      | 399 s   | 1.004 and 1.001 (valid)                               | variant E over none 2.51 (single), 2.25 (batch)                             | yes, 205,984 events | none             |
+| 22    | `event-id`        | 1,354 s | 0.999 to 1.000 and 0.986 (valid); 1.024 (not valid)   | `nextval` over `uuidv7` 0.27 (cache 1), 0.15 (cache 32); append BIGINT 1.02 | yes, 351,612 events | none             |
+
+- **Reruns** (rule of "Validity"): `pace-window` for the cells at 10, `batch` for the append,
+  and `event-id` for the single append. They go in the next cycles.
+- Next: entry 23, `roots`, with the reruns of `pace-window` and `batch`.
