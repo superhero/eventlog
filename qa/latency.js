@@ -10,7 +10,7 @@ import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, runCommit, sliceName } from './environment.js';
-import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, checkpointTest, checkpointWindow, lateAt, lateCalls, longCall, longEvents, serverEvents, walChanges, walMarks, windowClass } from './latency-core.js';
+import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, checkpointTest, checkpointWindow, diskQuestion, firstCallsTime, fpiTimeTest, lateAt, lateCalls, longCall, longEvents, serverEvents, walChanges, walMarks, windowClass } from './latency-core.js';
 import { serverLog } from './server-log.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
@@ -150,8 +150,9 @@ async function prepareTemplates()
   await cronDatabase('postgres');
   // pg_walinspect reads the WAL of the cluster for the test of the checkpoint before each
   // window (item 17). It is in the database postgres, so the templates and copies stay the same.
-  // A failure gives the error in each WAL record of a window, not a failed run.
-  await admin.query('CREATE EXTENSION IF NOT EXISTS pg_walinspect;').catch(() => undefined);
+  // A failure gives the error in each WAL record of a window and in the report, not a failed
+  // run. The SQL names the schema public, so the extension goes there.
+  walinspectError = await admin.query('CREATE EXTENSION IF NOT EXISTS pg_walinspect WITH SCHEMA public;').then(() => null, error => error.message);
   walIoTiming = (await admin.query("SELECT\n  pg_catalog.current_setting('track_wal_io_timing') AS setting;")).rows[0].setting;
   const { rows: [{ keys }] } = await admin.query("SELECT\n  COUNT(DISTINCT pg_catalog.hashtextextended (aggregate, 0))::INTEGER AS keys\nFROM\n  pg_catalog.unnest ($1::TEXT[]) AS aggregate;", [ALL_AGGREGATES]);
   if (keys !== ALL_AGGREGATES.length) throw new Error('two benchmark aggregates share an advisory lock key');
@@ -203,6 +204,7 @@ const CHECKPOINTER = "SELECT\n  num_timed::FLOAT8 AS num_timed,\n  num_requested
 // wal_sync in pg_stat_wal: the WAL rows of pg_stat_io give the syncs.
 const WAL = "SELECT\n  pg_catalog.pg_current_wal_insert_lsn()::TEXT AS lsn,\n  c.redo_lsn::TEXT AS redo_lsn,\n  c.checkpoint_time,\n  EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - c.checkpoint_time)::FLOAT8 AS checkpoint_age_s,\n  pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_insert_lsn(), c.redo_lsn)::FLOAT8 AS bytes_since_redo,\n  w.wal_records::FLOAT8 AS wal_records,\n  w.wal_fpi::FLOAT8 AS wal_fpi,\n  w.wal_bytes::FLOAT8 AS wal_bytes,\n  w.wal_buffers_full::FLOAT8 AS wal_buffers_full,\n  i.writes,\n  i.write_time,\n  i.fsyncs,\n  i.fsync_time\nFROM\n  pg_catalog.pg_control_checkpoint() AS c,\n  pg_catalog.pg_stat_wal AS w,\n  (\n    SELECT\n      SUM(s.writes)::FLOAT8 AS writes,\n      SUM(s.write_time)::FLOAT8 AS write_time,\n      SUM(s.fsyncs)::FLOAT8 AS fsyncs,\n      SUM(s.fsync_time)::FLOAT8 AS fsync_time\n    FROM\n      pg_catalog.pg_stat_io AS s\n    WHERE\n      s.object = 'wal') AS i;";
 let walIoTiming = null;
+let walinspectError = null;
 async function windowCounters(client)
 {
   const { rows: [checkpointer] } = await client.query(CHECKPOINTER);
@@ -220,28 +222,31 @@ function windowChanges(before, after)
 // The full-page images of blocks of the database copy, read after the drain with pg_walinspect
 // over the WAL range of the window: up to the end of commit record 1, K and 2 × K (the first
 // K commit records of transactions that change a block of the copy), and for the whole range
-// (whole). The plan with no nested loop reads the range in about 50 ms for 4000 commits.
+// (whole). The plan with no nested loop reads the range in about 50 ms for 4000 commits. The
+// limit of 2 s for each read keeps 8 windows within the comparison deadline: 16 reads take at
+// most 32 s, and the 8 windows of a comparison of 2026-12-23 took 35 s of 90 s.
 const WAL_RANGE = "WITH blocks AS MATERIALIZED (\n  SELECT\n    b.start_lsn,\n    b.xid,\n    b.block_fpi_length\n  FROM\n    public.pg_get_wal_block_info($1::PG_LSN, $2::PG_LSN, FALSE) AS b\n  WHERE\n    b.reldatabase = (\n      SELECT\n        d.oid\n      FROM\n        pg_catalog.pg_database AS d\n      WHERE\n        d.datname = $3)),\ncommits AS MATERIALIZED (\n  SELECT\n    r.end_lsn,\n    ROW_NUMBER() OVER (ORDER BY r.start_lsn) AS n\n  FROM\n    public.pg_get_wal_records_info($1::PG_LSN, $2::PG_LSN) AS r\n  WHERE\n    r.resource_manager = 'Transaction'\n    AND r.record_type LIKE 'COMMIT%'\n    AND r.xid IN (\n      SELECT\n        xid\n      FROM\n        blocks)),\nmarks AS (\n  SELECT\n    FALSE AS whole,\n    c.n::INTEGER AS commits,\n    c.end_lsn\n  FROM\n    commits AS c\n  WHERE\n    c.n = ANY ($4::INTEGER[])\n  UNION ALL\n  SELECT\n    TRUE,\n    (\n      SELECT\n        COUNT(*)\n      FROM\n        commits)::INTEGER,\n    $2::PG_LSN)\nSELECT\n  m.whole,\n  m.commits,\n  m.end_lsn::TEXT AS end_lsn,\n  pg_catalog.pg_wal_lsn_diff(m.end_lsn, $1::PG_LSN)::FLOAT8 AS wal_bytes,\n  (COUNT(b.start_lsn) FILTER (WHERE b.block_fpi_length > 0))::INTEGER AS fpi,\n  COALESCE(SUM(b.block_fpi_length), 0)::FLOAT8 AS fpi_bytes\nFROM\n  marks AS m\n  LEFT JOIN blocks AS b ON b.start_lsn < m.end_lsn\nGROUP BY\n  m.whole,\n  m.commits,\n  m.end_lsn\nORDER BY\n  m.end_lsn,\n  m.whole;";
 // The WAL record of one window. before and after: the WAL reads of windowCounters. The range
 // from the redo position of the last checkpoint to the window start gives the images of the
 // warm-up and the priming. A failed read gives its error: a record never fails the run.
 async function walRecord(database, before, after, writers)
 {
-  if (typeof before?.lsn !== 'string' || typeof after?.lsn !== 'string') return { marks: null, first_commits: null, before_window: null, error: 'no WAL position' };
+  if (typeof before?.lsn !== 'string' || typeof after?.lsn !== 'string') return { marks: null, first_commits: null, before_window: null, read_ms: null, error: 'no WAL position' };
+  const start = performance.now();
   try
   {
     await admin.query('BEGIN;');
-    await admin.query("SET LOCAL statement_timeout = '5s';");
+    await admin.query("SET LOCAL statement_timeout = '2s';");
     await admin.query('SET LOCAL enable_nestloop = off;');
     const { rows: marks } = await admin.query(WAL_RANGE, [before.lsn, after.lsn, database, walMarks(writers)]);
     const { rows: [warm] } = await admin.query(WAL_RANGE, [before.redo_lsn, before.lsn, database, []]);
     await admin.query('COMMIT;');
-    return { marks, first_commits: marks.find(row => !row.whole && row.commits === writers) ?? null, before_window: warm ?? null, error: null };
+    return { marks, first_commits: marks.find(row => !row.whole && row.commits === writers) ?? null, before_window: warm ?? null, read_ms: performance.now() - start, error: null };
   }
   catch (error)
   {
     await admin.query('ROLLBACK;').catch(() => undefined);
-    return { marks: null, first_commits: null, before_window: null, error: error.message };
+    return { marks: null, first_commits: null, before_window: null, read_ms: performance.now() - start, error: error.message };
   }
 }
 // The state, the wait event, the blocking backends and the locks of each backend of the
@@ -416,7 +421,8 @@ async function measure({ template, condition, design, event, payload, engine })
     const countersAfter = await deadline(windowCounters(sampler), PREPARATION_MS, 'counters after the drain');
     // The test of the checkpoint before each window (item 17): the group is the section (the
     // event), the condition and the template.
-    const wal = { group: `${event}/${condition.name}/${template}`, writers: condition.writers, before: countersBefore.wal, after: countersAfter.wal, ...await walRecord(database, countersBefore.wal, countersAfter.wal, condition.writers) };
+    // first_calls_ms: the time of the first K commits for rule 2, from the call records.
+    const wal = { group: `${event}/${condition.name}/${template}`, writers: condition.writers, first_calls_ms: firstCallsTime(calls, condition.writers, WINDOW_MS + DRAIN_MS), before: countersBefore.wal, after: countersAfter.wal, ...await walRecord(database, countersBefore.wal, countersAfter.wal, condition.writers) };
     // The cause search (item 17): the late and failed calls, the class of the window, and the
     // long events with their blockers. An unfinished call counts to the end of the drain.
     const search = { shared: condition.shared, release: lockHold, end: WINDOW_MS + DRAIN_MS };
@@ -584,6 +590,15 @@ const versions = async () =>
 };
 
 const startedAt = performance.now();
+// The two rules of the test of the checkpoint before each window (RFC 0061), over each checked
+// measurement, also after a failure.
+const checkpointRecord = () =>
+{
+  const windows = completed.map(checkpointWindow);
+  const longEventsRule = checkpointTest(windows);
+  const fpiTimeRule = fpiTimeTest(windows);
+  return { long_events: longEventsRule, fpi_time: fpiTimeRule, disk_question: diskQuestion(longEventsRule, fpiTimeRule) };
+};
 // The cancel lines of the server log with their CONTEXT and STATEMENT lines, and the last 200
 // checkpoint lines, for the cause search (item 17). Each read keeps its last 200 lines. A wait
 // below deadlock_timeout (1 s) writes no lock line.
@@ -650,6 +665,7 @@ try
     cause_search: { late_ms: LATE_MS, held_late_ms: HELD_LATE_MS, long_ms: LONG_MS, pass_margin_ms: PASS_MARGIN_MS, sample_interval_ms: SAMPLE_INTERVAL_MS, max_samples: MAX_SAMPLES },
     // The WAL times of pg_stat_io are counted only when this is on (item 17).
     track_wal_io_timing: walIoTiming,
+    walinspect_error: walinspectError,
   };
   report.whole_writes = await deadline(wholeWrites(), LATENCY_FEATURE_MS, 'the whole-write rule');
   report.engines = await engines();
@@ -663,9 +679,9 @@ try
   await finishEnvironment(limits, report.environment, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   finishGenerator(report.environment, limits);
   report.server_log = await serverRecord();
-  report.checkpoint_test = checkpointTest(completed.map(checkpointWindow));
+  report.checkpoint_test = checkpointRecord();
   save();
-  console.log(`Checkpoint test: ${report.checkpoint_test.outcome}`);
+  console.log(`Checkpoint test: rule 1 ${report.checkpoint_test.long_events.outcome}, rule 2 ${report.checkpoint_test.fpi_time.outcome}`);
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
   console.log(`Report: ${output}`);
@@ -685,7 +701,7 @@ catch (error)
     report ??= { database_limits: limits, environment: environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label } };
     if (!report.environment.problems) await finishEnvironment(limits, report.environment, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
     finishGenerator(report.environment, limits);
-    Object.assign(report, { error: error.message, completed_measurements: completed, checkpoint_test: checkpointTest(completed.map(checkpointWindow)), duration_s: (performance.now() - startedAt) / 1000 });
+    Object.assign(report, { error: error.message, completed_measurements: completed, checkpoint_test: checkpointRecord(), duration_s: (performance.now() - startedAt) / 1000 });
     if (container) report.server_log = await serverRecord();
     save();
     console.error(`Partial report: ${output}`);

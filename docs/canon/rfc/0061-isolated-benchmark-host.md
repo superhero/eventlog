@@ -897,6 +897,19 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
   - `does not hold`: a window with a long event has a count at or below that largest value.
   - `not tested`: no window with a long event, or such a window or its group has no value
     (for example, the read of the WAL failed).
+- **Rule 2 (added on 2026-12-23 before the run, by the coordinator).** Long events came in
+  about 1 window of 168 in S2, so rule 1 can give `not tested`. Rule 2 needs no long event.
+  - The time of the first K commits of a window: the largest length of the first call of
+    each writer, from the call records (an unfinished call counts to the end of the drain).
+  - In each group, the windows split at the median count of full-page images in the first
+    commits: the upper half above the median, the lower half at or below it. The median and
+    the p75 are the values at the index floor(fraction × (n − 1)) of the sorted values.
+  - A group has an effect when the median time of the upper half is above the p75 of the
+    lower half.
+  - `holds`: at least 3 of 4 of the groups with both halves have an effect (the share, so
+    with 8 such groups, 6). `does not hold`: fewer. `not tested`: no group has both halves,
+    for example when each window of a group has the same count.
+  - The report records the result of each rule (`checkpoint_test`, `qa/latency-core.js`).
 - **Other records of each window.** The changes of `pg_stat_wal` (`wal_records`, `wal_fpi`,
   `wal_bytes`, `wal_buffers_full`). PostgreSQL 18 has no `wal_sync` or `wal_sync_time` in
   `pg_stat_wal`, so the record has the WAL rows of `pg_stat_io` (`writes`, `fsyncs`, and
@@ -910,12 +923,12 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
 - **A record never fails the run.** A failed read of the WAL or of a counter gives null with
   the error, and the window continues.
 - **Use of the outcome.**
-  - `holds`: the slow flushes come with the full-page images after the checkpoint that the
-    copy forces, a property of the harness. The question of a disk of its own does not go to
-    the developer as it is. A change of the harness is a backlog item (SOP 0005), with its
-    own rule. It is not part of this run.
-  - `does not hold` or `not tested`: the question of the disk goes to the developer, with
-    this fact.
+  - Rule 1 or rule 2 `holds`: the slow flushes come with the full-page images after the
+    checkpoint that the copy forces, a property of the harness. The question of a disk of
+    its own does not go to the developer as it is. A change of the harness is a backlog item
+    (SOP 0005), with its own rule. It is not part of this run.
+  - Neither rule holds (`does not hold` or `not tested` for each): the question of the disk
+    goes to the developer, with the counts of full-page images as facts.
   - No limit of the latency workload changes in any case.
 
 ## Host commands
