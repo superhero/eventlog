@@ -16,8 +16,7 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Stopped:** 2026-12-23, the end of cycle 1 (SOP 0020, 2 hours). P passed (RFC 0061,
-  "Pilot P of the capacity reference"). R needs about 45 minutes more.
+- **Started:** 2026-12-23
 - **Next step:** Run the reference R with the name `main-2026-12-23`, the same command as P,
   from the worktree at `86e1a70` (tag `run/p17-reference`), with the database on `4,12` and
   the generator on `5,13`, or other free pairs. Judge R by R4 and R5 (RFC 0061, "Session of
