@@ -160,7 +160,8 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    example `cpu-6_14`. A run at a commit with no `--cache` option uses the volume with no
    suffix. The adapter refuses a `bench` run when a running container mounts its volume, or
    when another live `bench` run has the same `BENCH_CACHE`. The first run on a pair builds
-   its seeds. Do not run `make bench-clean` while a `bench` run is live.
+   its seeds. Do not run `make bench-clean` while a `bench` run is live, or while a session at
+   another commit has more `bench` runs to do: it deletes the idle volumes of other structures.
 4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
    bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A
    neighbor can make a run slower without a CPU in common.
