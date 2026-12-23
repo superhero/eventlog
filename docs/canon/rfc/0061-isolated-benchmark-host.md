@@ -982,6 +982,46 @@ adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
   which ran alone. No limit changes. The defect of the measure is recorded here. It needs no
   fix for item 17, because no latency run is left.
 
+### Pilot P of the capacity reference (2026-12-23)
+
+Commit `86e1a70` of main (tag `run/p17-reference`), from a clean worktree, through the
+adapter, `bench main-pilot-2026-12-23 --profile capacity --memory 1 --cache ref17
+--max-seconds 6300 --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8
+--timeout 110 --deadline 120`. The capacity seeds changed at `be607c8` (item 9), so P built
+new seeds. No other run used sds-01.
+
+- **A refused first start.** At 16:31 CET the first start (receipt `15bfc09a`) stopped after
+  53 s: the controller call `ssh ... touch .qa-runtime/go` passed its limit of 30 s
+  (`spawnSync ssh ETIMEDOUT`). Thus the runner did not start: no `go` file, no container, no
+  service and no report stayed. Five ssh calls then took 0.14 to 0.18 s. The same command
+  started again at 16:33. This start is not a try of P.
+- **The run.** Receipt `089ba93f`, 15:33:21 to 16:35:24 UTC (16:33 to 17:35 CET), 61.9 minutes
+  from the start to the end of the report. The seeds took 1,073 s (34 templates, three of
+  10,000,000 rows at 203 to 218 s each). Report `capacity/main-pilot-2026-12-23.json`, status
+  `complete`, format 2.
+- **R2: passed.** Exit 0, no problem, the label `reserved` at the start and the end, the CPU
+  list `4,12` in effect at the start and the end, swap limit 0, health check `none`.
+- **R3: passed.** `environment.generator` has `5,13`, the label `reserved`, no CPU of the
+  database, its cgroup in `bench.slice`, and a CPU time (328,658 to 556,107,434 µs).
+- **R4: not a reference, as planned.** `cache.templates_built` has 34 templates. Each other
+  condition of R4 is true: the commit and the image inputs `fc1d26474a3a9171` are in the
+  receipt, and each database container has `image.id`.
+- **R5: class A conditions.** The receipt label is `alone`, with no neighbor seen.
+  `environment.neighbors` gives −0.00005 CPU of other work in `bench.slice` (the rounding of
+  the counters) and 1.9 package throttle events for each minute (not hot).
+- **Cells.** 369 measurements, no SQL or consumer error (the 188,755 handled errors are all in
+  `append-failing`, as designed). 37 measurements have flags: `insufficient_p95_samples` (9,
+  `append-failing`), `insufficient_p99_samples` (16, `append-failing` and `publish-fanout`)
+  and `generator_limited` (21, the cells `ongoing-`, `unconfirmed-` and
+  `unassigned-read-history` with 2 and 4 writers). The generator had its own pair with no
+  quota, so `generator_limited` is a property of these cells, not of a shared CPU. No rerun.
+- **Observed use.** The database used 3,312 s of CPU on `4,12` in 3,712 s (0.89 CPU), and the
+  generator 556 s (0.15 CPU). The database was at its memory limit of 1 GiB (peak 1,074 MB,
+  2,586,774 limit events, no OOM). The I/O pressure was full for 565 s of the 3,712 s. The
+  cache volume `eventlog-bench-0355b3506048-ref17` is 39.7 GB.
+- **Next.** R, the same command with the name `main-2026-12-23`, at the same commit. The
+  seeds are complete, so R builds none, and it can take about 45 minutes.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
