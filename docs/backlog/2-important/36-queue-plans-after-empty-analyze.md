@@ -29,6 +29,6 @@ last analyze. This is not measured in production.
 | Time     | 20 minutes for each run                  | unknown                       | unknown      |
 | I/O      | none                                     | one WAL flush for each commit | unknown      |
 
-Note: the harness change of item 9 (option A) removes this state from the capacity seeds.
+Note: option A of RFC 0036, OL3 (`be607c8`), removes this state from the capacity seeds.
 Thus a measurement for this item needs a seed that is analyzed while its queue is empty, as
-the seeds before option A, for example the commit before the merge of option A.
+at `68c712b`, the commit before option A.
