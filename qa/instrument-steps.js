@@ -10,13 +10,20 @@ import { STATES, changedRow, controlValid, disturbed, memoryGrowth, outcome, pai
 // and K reads of the host, sql or exec collector, or of the span counters. The meter is the
 // same in each state: one host read and one span read at each edge of each window.
 
-// The settings of each cell. K, the window and the two thresholds are provisional: the pilot
-// sets them by the rules of RFC 0072 before the measured runs.
+// The settings of each cell, set by the pilots of 2026-12-23 (RFC 0072, "Rules of stage 2").
+// The idle cell keeps its window and K. The control of the quiet rows of the busy cell was not in
+// its band, so the busy cell has a window of 8 s with K = 40 (pilot rule 4).
 export const CELLS = {
   idle: { windowMs: 20000, reads: 20, rows: 12, sets: 1 },
-  busy: { windowMs: 4000, reads: 20, rows: 30, sets: 2 },
+  busy: { windowMs: 8000, reads: 40, rows: 30, sets: 2 },
 };
-export const THRESHOLDS = { neighbor_share: null, mean_frequency_khz: null };
+// The thresholds of a changed row in each cell (pilot rule 1). The mean frequency failed rule 1
+// in both cells, so it is not used (null).
+export const THRESHOLDS = {
+  idle: { neighbor_share: 0.05, mean_frequency_khz: null },
+  busy: { neighbor_share: 0.09, mean_frequency_khz: null },
+};
+const NO_THRESHOLDS = { neighbor_share: null, mean_frequency_khz: null };
 // The modes of the synthetic neighbor of the pilot: the load off, on in the whole row, or on
 // only in the control window.
 export const NEIGHBOR_MODES = ['quiet', 'steady', 'on-control'];
@@ -34,7 +41,7 @@ export function rowModes(cell, neighbor)
 
 // The summary of the rows of one mode: for each unit, the paired differences of each state,
 // their spread and outcome, the control, the changed rows and the disturbed rule.
-export function cellSummary(rows, units, reads, thresholds = THRESHOLDS)
+export function cellSummary(rows, units, reads, thresholds = NO_THRESHOLDS)
 {
   const changed = rows.map(row => changedRow(STATES.map(state => row[state]), thresholds));
   return Object.fromEntries(Object.entries(units).map(([unit, key]) =>
@@ -330,7 +337,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
   const groups = neighbor ? NEIGHBOR_MODES.map(mode => [mode, measured.filter(row => row.mode === mode)]) : [['all', measured]];
   return {
     cell, started_at: startedAt, window_ms: settings.windowMs, reads: settings.reads, interval_ms: interval, count, rows_planned: 1 + rowModes(cell, neighbor).length,
-    rows_done: rows.length, stopped_by_budget: stoppedByBudget, thresholds: THRESHOLDS, neighbor: neighborLoad?.record ?? null, memory: memoryGrowth(rows),
-    summary: Object.fromEntries(groups.map(([name, group]) => [name, cellSummary(group, units, settings.reads)])), rows,
+    rows_done: rows.length, stopped_by_budget: stoppedByBudget, thresholds: THRESHOLDS[cell], neighbor: neighborLoad?.record ?? null, memory: memoryGrowth(rows),
+    summary: Object.fromEntries(groups.map(([name, group]) => [name, cellSummary(group, units, settings.reads, THRESHOLDS[cell])])), rows,
   };
 }
