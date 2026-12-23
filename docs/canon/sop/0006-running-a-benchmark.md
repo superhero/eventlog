@@ -258,7 +258,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      share of its row (RFC 0058). In `watcher-idle`, the interval part has no control: a
      share is valid when its p25 is above zero. Its scan part uses the ratio range above
      (RFC 0057, run d). The older steps (`validation`, `closed-check`) have none: give one a
-     control before you use it to decide.
+     control before you use it to decide. An absolute share of `watcher-idle`, `job-interval`
+     or `watcher-loop` from before `feef42e` does not compare with a later one: before it, the
+     meter read the CPU time with `exec`, after it with the `host` collector (RFC 0072, "Change
+     of the edge reads").
    - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
      change the tables that a later step reads.
    - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with
