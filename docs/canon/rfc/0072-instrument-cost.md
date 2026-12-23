@@ -1,8 +1,8 @@
 # RFC 0072: Cost of the benchmark instruments
 
 2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
-the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, and the defect
-is fixed (2026-12-23)
+the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, the defect is
+fixed, and the busy pilot done after the fix (2026-12-23)
 
 ## Job
 
@@ -453,6 +453,59 @@ items above give the measured scope.
 routines increases by about 32 bytes for each routine of each statement, also in production
 (for example, a pooled session that appends events). This item does not fix it. The developer
 added a backlog item for it (SOP 0005, "Defects", item 3).
+
+### Busy smoke and pilot after the fix (2026-12-23)
+
+Both runs are at `9536df1` (tag `run/instrument-busy-pilot`), from a clean worktree, on `4,12`
+with `--cgroup-parent bench.slice --max-load 12`, with no other labeled container on sds-01,
+image `eventlog-qa-postgres:in-fc1d26474a3a9171` (`sha256:1be59b7c…`, not built for the runs).
+Each report has no problem, `reserved` at the start and the end, the gate passed, an empty
+`neighbors_end` and no OOM kill.
+
+**Smoke, `instrument-busy-smoke-2026-12-23b` (receipt `4503fbcd`), `--budget 3`:** 7 of 31
+rows, n = 243,220.
+
+- `memory.row_peaks` has a value for each row: 127, 127, 129, 127, 127, 127 and 127 MB. The
+  growth is 2.3 MB, and `grows` is false. In each row, the anon memory increases from about
+  81 MB to 127 MB and goes back at the next row.
+- `session_warmup_us` has a value for each row: 3,741,122 to 3,805,523 µs.
+
+**Pilot, `instrument-busy-pilot-2026-12-23b` (receipt `a1f4cf41`), `--neighbor 6,14`:** 37 of
+37 rows (1 warm-up, 12 of each mode), n = 241,604, no load error, a scan table of 241 MB.
+`memory.row_peaks` is 128 MB in each row (growth 0.7 MB). The work time of `none` is 3.67 to
+4.07 s. A window has 18 to 20 reads of K = 20: the call ends before the last reads.
+
+| Quantity of rule 1             | Largest range, `quiet` and `steady` | Smallest range, `on-control` | Threshold by rule 1                 |
+| ------------------------------ | ----------------------------------- | ---------------------------- | ----------------------------------- |
+| Neighbor share (of one core)   | 0.0450 (`quiet`)                    | 1.940                        | 0.09 (two times 0.0450)             |
+| Mean frequency of the run CPUs | 208,470 kHz (`steady`)              | 93,794 kHz                   | none: two times is not below 93,794 |
+
+- **Rule 2 (counterexample):** with the threshold 0.09, each `on-control` row is a changed
+  row, and no `quiet` or `steady` row is one. The control leaves its band in `on-control` (CPU:
+  p25 7,105, p75 9,489 µs for each read), so this neighbor disturbs the busy cell.
+- **Rule 3:** the median of `steady` differs from that of `quiet` by 500 µs or more in the CPU
+  unit: `host` 256 against -307, `sql` 1,001 against 312, `span` 1,750 against 132. So the
+  measured run of the busy cell runs with no other labeled container on sds-01.
+- **Rule 4:** the control of the `quiet` rows is not in its band: CPU p25 -1,474, p75 1,373 µs
+  for each read; work p25 -1,287, p75 1,253 µs. So the busy cell uses a window of 8 s with
+  K = 40. If the control of the measured busy run is still not in its band, stop: the
+  developer decides.
+- Medians for each read, `quiet` rows, CPU unit (not evidence for a collector, stage 2):
+  `host` -307, `sql` 312, `exec` 38,694, `span` 132 µs.
+
+### Rules of stage 2 (2026-12-23)
+
+Committed before the measured runs, by the pilot rules, in `CELLS` and `THRESHOLDS` of
+`qa/instrument-steps.js`:
+
+| Cell   | Window | K   | Rows   | Neighbor share threshold | Mean frequency threshold |
+| ------ | ------ | --- | ------ | ------------------------ | ------------------------ |
+| `idle` | 20 s   | 20  | 1 + 12 | 0.05 (the floor)         | none                     |
+| `busy` | 8 s    | 40  | 1 + 30 | 0.09                     | none                     |
+
+- The mean frequency fails pilot rule 1 in both cells, so a changed row uses only the
+  neighbor share.
+- Both measured runs run with no other labeled container on sds-01 (pilot rule 3).
 
 ## Not measured
 
