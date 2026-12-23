@@ -283,9 +283,11 @@ measurement and bounded drain, and include their interval length. Generator use 
 is flagged as potentially limiting.
 `environment.generator` gives the CPU list of the generator in effect, its label, the CPUs
 of the database or their siblings that it can use, its cgroup, and its CPU time at the start
-and the end. `environment.neighbors` gives the CPU share of the other work in the slice of
-the run, less the generator when it is in that slice, and the package throttle events for
-each minute (RFC 0061, R5). `make bench-latency` records the same two blocks.
+and the end. In a container the process sees only its own cgroup, so the caller gives its
+path under the cgroup root in `QA_GENERATOR_CGROUP`; with no known cgroup, the CPU time and
+the neighbor share are null. `environment.neighbors` gives the CPU share of the other work in
+the slice of the run, less the generator when it is in that slice, and the package throttle
+events for each minute (RFC 0061, R5). `make bench-latency` records the same two blocks.
 
 The driver is closed-loop, with one outstanding call per writer. With `RATES`, it is an open
 loop instead (RFC 0065): arrivals at a fixed rate, a bounded queue, and one hold for each step

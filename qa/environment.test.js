@@ -700,10 +700,18 @@ test('the generator record has its cgroup and its CPU time, and counts in the sl
     // In another slice, the CPU time of the generator is not in the slice of the database.
     const apart = finishGenerator({ generator: { ...record }, span }, { cgroupParent: 'other.slice' }, root);
     assert.equal(apart.neighbors.neighbor_cpu_share, 0.025);
-    // No cgroup: no CPU time, and no change in the slice.
-    const none = generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/\n' });
+    // No cgroup: the CPU time of the generator is not known, so the neighbor share is null.
+    const none = generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/\n', cgroupPath: null });
     assert.equal(none.cgroup, null);
-    assert.equal(finishGenerator({ generator: none, span }, { cgroupParent: 'bench.slice' }, root).neighbors.neighbor_cpu_share, 0.025);
+    assert.equal(none.usage_usec_start, null);
+    assert.equal(finishGenerator({ generator: none, span }, { cgroupParent: 'bench.slice' }, root).neighbors.neighbor_cpu_share, null);
+    // In a container, the caller gives the path of the cgroup.
+    writeFileSync(join(own, 'cpu.stat'), 'usage_usec 1000\n');
+    const given = generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/\n', cgroupPath: 'bench.slice/runner' });
+    assert.equal(given.cgroup, join('bench.slice', 'runner'));
+    assert.equal(given.usage_usec_start, 1000);
+    // A given path with no cgroup files is not used.
+    assert.equal(generatorRecord([4, 12], { root, cpuFiles: cpus, status: 'Cpus_allowed_list:\t5,13\n', cgroupText: '0::/\n', cgroupPath: 'bench.slice/missing' }).cgroup, null);
     // A block with no generator record stays as it is.
     assert.deepEqual(finishGenerator({ span }, { cgroupParent: 'bench.slice' }, root), { span });
   }
