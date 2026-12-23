@@ -66,7 +66,7 @@ deterministic. A real lock timeout still needs an integration test.
    show that the probe does not fail falsely. They do not show that it finds a defect: the
    counterexample of step 7 does. Record each measured delay with its event, for example the
    start delay or the failure delay. Other runs can use the host. Record them with the load at
-   the start of each run: more load makes a false failure more probable, so the proof holds.
+   the start of each run. More load makes a false failure more possible, so the proof holds.
 
 10. **Tag the scenario** (SOP 0013), with `@partial` when the test proves only some steps.
     Then follow SOP 0005.

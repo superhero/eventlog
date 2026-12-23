@@ -327,7 +327,7 @@ database path `bridge`. Each report has the status `complete`.
 
 ### Pilot at the new seeds (2026-12-23)
 
-This pilot supersedes the record "Pilot (2026-12-23)" above. Reason: `be607c8` (RFC 0036, OL3,
+This pilot replaces the record "Pilot (2026-12-23)" above. Reason: `be607c8` (RFC 0036, OL3,
 option A) gives the seed of `lifecycle-independent` the pages and statistics of a queue with
 work, so the queue statements use other plans from the start of each window. The old pilot ran
 on the old seeds (seed version `346f8dfc`), so its `K` and its limits are from other plans. The
@@ -352,7 +352,8 @@ status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
   against 471.3; CPU time for each event at 16 writers 4,657 µs, before 3,772 µs). The quiet
   open-loop controls also cost more (median 4,393 µs at 101/s, before 3,902 µs at 118/s). The
   queue cells of item 9 became 20 to 33 % cheaper with the same commit. P1 has one window of
-  15 s for each writer count, so this is a lead, not a verdict (backlog item 36).
+  15 s for each writer count, so this is a lead, not a verdict (backlog item 36,
+  `queue-plans-after-empty-analyze`).
 - P2: hold 1 is disturbed (S4 1.42 CPU of a neighbor). Holds 2, 3 and 4 are quiet.
 
 | P2 hold | S4       | Commits/s | Finalizations/s | Errors | Growth     | Commit p99 | Finalization p99 | Lag p99 | Database |

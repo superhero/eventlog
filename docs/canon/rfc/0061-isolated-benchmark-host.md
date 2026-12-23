@@ -299,18 +299,17 @@ each 25 minutes.
 **What stays open.** The list of 2026-12-12. Each item gives its state on 2026-12-16, or on
 the date that it names:
 
-- `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). Done:
-  the CPU list (M8), the smokes S1 and S2, and the generator on its own pair
-  (`--runner-cpuset`, R3). The capacity reference of main is in report format 2, class A
-  (`capacity/main-2026-12-23.json`, "Capacity reference R"). Correction (2026-12-23): that
-  reference measured the reseeded cells with lost statistics, and it is replaced ("Capacity
-  reference R replaced"). Open for the developer: the
-  cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of
-  its own ("Test of the checkpoint before each window"), M21 and the item
-  `latency-disk-decision`. The latency smoke can fail again while a WAL flush stalls. Also
-  open: 10 read-history cells are `generator_limited` in each measurement of the reference,
-  and 3 of them are in the profile `quick`, so a quick compare gives no verdict for them
-  ("Capacity reference R", item `capacity-generator-limited-reads`).
+- `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). Done: the CPU
+  list (M8), the smokes S1 and S2, and the generator on its own pair (`--runner-cpuset`, R3). The
+  capacity reference of main is in report format 2, class A (`capacity/main-2026-12-23.json`,
+  "Capacity reference R"). Correction (2026-12-23): that reference measured the reseeded cells with
+  lost statistics, and it is replaced ("Capacity reference R replaced"). Open for the developer: the
+  cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of its
+  own ("Test of the checkpoint before each window"). M21 and the item `latency-disk-decision` hold
+  this question. The latency smoke can fail again while a WAL flush stalls. Also open: 10
+  read-history cells are `generator_limited` in each measurement of the reference, and 3 of them are
+  in the profile `quick`, so a quick compare gives no verdict for them ("Capacity reference R", item
+  `capacity-generator-limited-reads`).
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
   threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
@@ -751,7 +750,7 @@ sequence.
 - **Method.** One login connection appends to one aggregate with `log_insert_with_retry`, as a
   writer of `qa/latency.js`, with the cached validator. 20 warm-up appends. Then 200 rounds.
   Each round: a pause of 250 ms with no other work on the database, one append (the idle
-  commit), then 10 appends at once one after the other; the tenth is the steady commit. The
+  commit), then 10 appends, one after the other. The tenth is the steady commit. The
   time of a commit is the client time of the call, from the send to the result. The round
   order is the same each time, so each round gives one pair.
 - **Records.** Each pair, the p50, p95 and largest value of each side, the share of each side
@@ -795,13 +794,13 @@ CET, 1.1 minutes from the start to the end of the receipt. Report
   test that. H1 stays the result of R1: the commits waited for the WAL flush. Why that flush
   was slow in those windows is still not separated.
 - **Use of the outcome.** By the rule, `slower after idle` supports finding 1. The effect is
-  0.3 ms, so the question of the disk to the developer names the two options with this
-  fact: a disk of its own for the database of the latency smoke, or the smoke as it is now,
-  with the risk of the failure. No limit of the latency workload changes.
+  0.3 ms. Thus the question of the disk to the developer names the two options with this
+  fact. The options: a disk of its own for the database of the latency smoke, or the smoke as
+  it is now, with the risk of the failure. No limit of the latency workload changes.
 
 ### Rule of the probe of 4 writers after a held lock (2026-12-23)
 
-Committed before the run. The probe of the idle span with one writer gave 0.3 ms, so it did
+Committed before the run. The probe of the idle span with one writer gave 0.3 ms. Thus it did
 not test the main pattern of the latency workload: 4 writers that wait for one lock and then
 commit one after the other.
 
@@ -866,7 +865,7 @@ commit one after the other.
   - The records: 151 windows of the class `none`, 17 `IO:WalSync`, 101 samples. Two long events
     in window 137 (engines, `shared-2-held`, uncached Ajv. Correction of 2026-12-23, after the
     review: an earlier text gave whole writes and `shared-4-held`): the first calls of writers 0
-    and 1 ended at 392 and 398 ms, with no failure; the sample at 351 ms names writer 0 in
+    and 1 ended at 392 and 398 ms, with no failure. The sample at 351 ms names writer 0 in
     `IO:WalSync` as the blocker. The checkpoint counts are numbers now.
   - Latency runs of the item: L1, the first try of S2 and S2: 3 of the 4 of R2.
 - **The probe of 4 writers after a held lock.** Commit `17c9159` (tag
@@ -883,7 +882,7 @@ commit one after the other.
 - **What the probes do not have.** In `qa/latency.js` each window starts on a new copy of a
   template database (`CREATE DATABASE ... STRATEGY FILE_COPY`), and that copy forces a
   checkpoint just before the window. After a checkpoint, the first change of each page
-  writes a full page image to the WAL, so the first commits of a window write more WAL. The
+  writes a full-page image to the WAL, so the first commits of a window write more WAL. The
   probes have no checkpoint before their rounds. This is a hypothesis. No run tested it.
 - **The question for the developer.** By the rule, it goes to the developer now: a disk of
   its own for the database of the latency smoke, or the smoke as it is, with the risk of the
@@ -894,9 +893,9 @@ commit one after the other.
 ### Rule of the test of the checkpoint before each window (2026-12-23)
 
 Committed before the run and before the code. The test is of the hypothesis of "Smoke S1 and
-the probe of 4 writers": each window starts on a new copy of a template database, the copy
-forces a checkpoint just before the window, and after a checkpoint the first change of each
-page writes a full-page image to the WAL. Thus the first commits of a window write more WAL.
+the probe of 4 writers". Each window starts on a new copy of a template database, and the copy
+forces a checkpoint just before the window. After a checkpoint, the first change of each page
+writes a full-page image to the WAL. Thus the first commits of a window write more WAL.
 
 - **Run.** One latency run through the adapter on sds-01, `latency --cpuset 7,15
   --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`. It is the fourth latency
@@ -936,8 +935,8 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
 - **Other records of each window.** The changes of `pg_stat_wal` (`wal_records`, `wal_fpi`,
   `wal_bytes`, `wal_buffers_full`). PostgreSQL 18 has no `wal_sync` or `wal_sync_time` in
   `pg_stat_wal`, so the record has the WAL rows of `pg_stat_io` (`writes`, `fsyncs`, and
-  `write_time` and `fsync_time` only when `track_wal_io_timing` is on; it is off in the image
-  of the run, and the report records that). The time of the last checkpoint against the
+  `write_time` and `fsync_time` only when `track_wal_io_timing` is on). It is off in the image
+  of the run, and the report records that. The time of the last checkpoint against the
   window start (`pg_control_checkpoint()`, a resolution of 1 s, on the server clock), the WAL
   bytes from its redo position to the window start, and the full-page images of the copy in
   that range (the warm-up and the priming). These records do not decide the outcome.
@@ -956,7 +955,7 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
 
 ### Test of the checkpoint before each window (2026-12-23)
 
-Commit `2660360` (tag `run/p17-checkpoint-test`; main has it as `2bfc430`), through the
+Commit `2660360` (tag `run/p17-checkpoint-test`, on main `2bfc430`), through the
 adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`,
 13:48 to 14:00 CET, 12.6 minutes from the start to the end of the receipt `3ed99432`. Report
 `latency/p17-checkpoint-test-2026-12-23.json`. It is the fourth latency run of R2.
@@ -975,16 +974,16 @@ adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
   four calls from 2712 to 2839 ms, each with the class `IO:WalSync`. No window had a
   checkpoint (`num_done` did not change). The last checkpoint was 1.2 to 2.3 s before each
   window start. Each WAL read passed, at most 155 ms. `track_wal_io_timing` is off, so the
-  WAL times are null; `fsyncs` rose by 3,281 to 7,803 in a window.
+  WAL times are null. `fsyncs` increased by 3,281 to 7,803 in a window.
 - **Outcome by the rules: rule 1 `not tested`, rule 2 `does not hold`.** Rule 1: the two
   windows with long events have no value. Rule 2: 3 groups had both halves, 1 with an effect.
 - **Defect of the measure of the first commits.** In 142 of the 168 windows, no commit record
-  matched: the measure needs the transaction of a commit record to change a block of the copy,
-  but the write of a writer runs in a block with an exception handler, a subtransaction, so its
-  blocks have the ID of the subtransaction. Each of the 26 windows with matched commits had 24
-  or more full-page images in the window, and only 2 to 6 matched commits against 3,340 to
-  10,073 appends, so the matched transactions were other work on the copy, not the first commits
-  of the writers. Thus the values of the two rules are not evidence for or against the
+  matched. The measure needs the transaction of a commit record to change a block of the copy.
+  But the write of a writer runs in a block with an exception handler, a subtransaction. Thus
+  its blocks have the ID of the subtransaction. Each of the 26 windows with matched commits had
+  24 or more full-page images in the window. It had only 2 to 6 matched commits against 3,340
+  to 10,073 appends. Thus the matched transactions were other work on the copy, not the first
+  commits of the writers. Thus the values of the two rules are not evidence for or against the
   hypothesis. No rerun: R2 allows no fifth latency run.
 - **The record of the whole range is valid, and it does not support the hypothesis.** It
   needs no commit record.
@@ -1052,7 +1051,7 @@ new seeds. No other run used sds-01.
   own pair with no quota, so `generator_limited` is a property of these cells, not of a
   shared CPU. No rerun.
 - **Observed use.** The database used 3,312 s of CPU on `4,12` in 3,712 s (0.89 CPU on
-  average, 1.94 CPU at most in one measurement), and the generator 556 s (0.15 CPU on
+  average, 1.94 CPU at most in one measurement). The generator used 556 s (0.15 CPU on
   average, 1.11 CPU at most in one measurement). The database was at its memory limit of
   1 GiB (peak 1,074 MB, 2,586,774 limit events, no OOM). The I/O pressure was full for 565 s
   of the 3,712 s. The cache volume `eventlog-bench-0355b3506048-ref17` is 39.7 GB.
@@ -1092,8 +1091,8 @@ worktree, through the adapter, the command of P with the name `main-2026-12-23`.
     `unconfirmed-read-history-1000000-stuck-5000`,
     `unassigned-read-history-1000000-unfinished-10000` and
     `unassigned-read-history-10000000-unfinished-100000`, each with 2 and 4 writers
-    (22 measurements: each measurement of these 10 cells; the cells of 10,000,000 rows have
-    one repetition). The generator used 0.96 to 1.12 CPU in them: it is one Node.js process,
+    (22 measurements: each measurement of these 10 cells. The cells of 10,000,000 rows have
+    one repetition.) The generator used 0.96 to 1.12 CPU in them: it is one Node.js process,
     so it cannot use more than about one CPU. The generator had its own pair with no quota,
     so this flag is a property of these cells, not of a shared CPU. A new reference does not
     remove it. Three of the cells are in the profile `quick` (the cells of 1,000,000 rows with
@@ -1242,7 +1241,7 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 | M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?                                                                                                                                                                                                                                              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                                                                                                                                                                                                                                                             |
 | M19 | What is change 10 of `due-drain`?                                                                                                                                                                                                                                                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).                                                                                                                                                                                                                                          |
 | M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?                                                                                                                                                                                                                                           | Partly (2026-12-16, issue #16). The mark says only "at the memory limit". The report gives the facts (limit events, refaults, reclaim, I/O, stall) apart from an interpretation. A new OOM kill fails a run. The memory calibration (RFC 0071, 2026-12-22): the capacity reference keeps 1 GiB. A cell of 10,000,000 rows was not measured.                                            |
-| M21 | The latency smoke on sds-01 shares the disk with other work, and its commits waited for the WAL flush (H1). What does a latency result need? Options: (a) a latency reference only with no other run on sds-01; (b) a disk of its own for the database (a change on sds-01); (c) label each latency result with neighbors as an upper bound. | Open (2026-12-23, item `latency-disk-decision`). Recommendation: (c) for the daily runs, and (a) for a reference. The cause of the slow WAL flushes is open ("Test of the checkpoint before each window").                                                                                                                                                                             |
+| M21 | The latency smoke on sds-01 shares the disk with other work, and its commits waited for the WAL flush (H1). What does a latency result need? Options: (a) a latency reference only with no other run on sds-01, (b) a disk of its own for the database (a change on sds-01), (c) label each latency result with neighbors as an upper bound. | Open (2026-12-23, item `latency-disk-decision`). Recommendation: (c) for the daily runs, and (a) for a reference. The cause of the slow WAL flushes is open ("Test of the checkpoint before each window").                                                                                                                                                                             |
 
 ## GitHub issues in review (2026-12-15)
 

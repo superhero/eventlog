@@ -239,8 +239,8 @@ replaces V2 and V3. The other rules do not change.
   `image.id`. Record `image.built`.
 - "The commit of these rules" in "Set" and "Commands" is the commit of this revision.
 - **Note of 2026-12-22, during set 1 of S.** Commit `96d5730` of another session changed the text
-  of the sources of r in "Ratios of each judged measure": the second run of `batch` in RFC 0070
-  was a run alone, not a rerun by the rule. The value of r did not change.
+  of the sources of r in "Ratios of each judged measure". The change: the second run of `batch`
+  in RFC 0070 was a run alone, not a rerun by the rule. The value of r did not change.
 
 ## Results
 
@@ -262,9 +262,9 @@ and no OOM kill. The image ID of each database container is `image.id`.
 - A smoke run, not measured: `mem-smoke-2026-12-22` (`micro validation`).
 - With neighbors, the adapter skipped the load gate (`load_gate.skipped`). The busy gate of
   `7,15` passed in each run. The C runs had no neighbor, and the load gate passed.
-- The load gate with neighbors is not the rule of "Runs at the same time" in this RFC: SOP 0019,
-  "Runs at the same time", rule 8 (`d0e56e4`, 17:51, before the first start at 18:09) replaced it
-  with the busy share of the CPUs of the run.
+- The load gate with neighbors is not the rule of "Runs at the same time" in this RFC. SOP 0019,
+  "Runs at the same time", rule 8 replaced it with the busy share of the CPUs of the run. Rule 8
+  is in `d0e56e4` (17:51, before the first start at 18:09).
 - The load gate refused two starts before a benchmark started (load 10.4 and 12.0 at 19:07).
   They are waits, not runs.
 
@@ -291,8 +291,8 @@ and no OOM kill. The image ID of each database container is `image.id`.
   A1 6,621, 449,382, 1,841 MB, 1,024 MiB. B1 0, 48,557, 199 MB, 1,029 MiB. B2 0, 6, 0 MB,
   839 MiB. A2 0, 0, 0 MB, 839 MiB.
 - A2 at 1 GiB had no limit event. B2 and A2 read 0.0 MB from the disk, and their page cache
-  (`file`) was 776 to 784 MiB, against 965 to 983 MiB in A1 and B1. A probable cause: the data
-  files were in the page cache of the host from the runs before, and such a page stays charged
+  (`file`) was 776 to 784 MiB, against 965 to 983 MiB in A1 and B1. A very possible cause: the
+  data files were in the page cache of the host from the runs before. Such a page stays charged
   to the cgroup that read it first. Thus A2 stayed below the limit. No measurement shows this
   cause directly.
 - The I/O stall is 4.51 % (A1), 2.77 % (B1), 2.59 % (B2) and 4.18 % (A2). Each run writes
@@ -439,8 +439,8 @@ list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`
 
 | Resource | Configured limit                | Observed use                                                                    |
 | -------- | ------------------------------- | ------------------------------------------------------------------------------- |
-| CPU      | `7,15`, no quota; runner 2 CPUs | 2 logical CPUs; the runner CPU stall 0.0 to 0.2 s for each run                  |
-| RAM      | 1 GiB and 4 GiB; runner 2 GiB   | `memory_peak` 4,096 MiB (L at 4 GiB), 2,010 MiB (S at 4 GiB)                    |
-| Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts); MemAvailable 53.2 to 54.9 GiB |
+| CPU      | `7,15`, no quota, runner 2 CPUs | 2 logical CPUs, the runner CPU stall 0.0 to 0.2 s for each run                  |
+| RAM      | 1 GiB and 4 GiB, runner 2 GiB   | `memory_peak` 4,096 MiB (L at 4 GiB), 2,010 MiB (S at 4 GiB)                    |
+| Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts), MemAvailable 53.2 to 54.9 GiB |
 | Time     | 30 minutes each run             | 602 s at most                                                                   |
 | I/O      | none                            | L at 1 GiB: 30.5 GB read and 32.4 GB written at most                            |

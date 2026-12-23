@@ -221,26 +221,24 @@ time before the barrier. Six old check logs of 2026-12-11 to 2026-12-15 had exac
 line each, for example `WARNING:  the pacer step of group qa-pacer-backoff failed: canceling
 statement due to lock timeout (SQLSTATE 55P03)`.
 
-**Runs (2026-12-22).** `make check` passed before commit 422f567, at a 1-minute load of
-7.50. The runs used commit 58cc808 for the pacer: `lineage/0142`, `tests/pgtap/pacer.sql`,
-`qa/pacer-*.js` and `qa/server-log.js`. During the runs, HEAD moved from c3740f9 to
-86844aa, with changes of other agents to the benchmarks and the documents only. The tree also
-had changes of other agents that were not committed, in `Makefile` and in other files of
-`qa/`, not in these files. The rule of the runs was to wait up to 20 minutes for 2 quiet
-minutes, and then to run. That rule was in the script of the runs, not in an SOP. The host was
-not quiet: at 20:12 the load was 8.72, and another agent ran `make check` and
-`qa/run.js integration`. So the runs started, and the other checks are a fact of each run.
-The coordinator (Claude Code) accepted the runs after they ended, by the developer's direction
-of 2026-12-22 that runs share the host and do not wait for each other. The developer has not
-reviewed this decision. SOP 0021, step 9 now says that other runs can use the host. Thus these
-runs are less comparable with the runs of 2026-12-17, which had no
-other checks. One run with no
-load generator, of both probes: largest failure delay 0.068 s, largest start delay 0.048 s,
-smallest 0.002 s, try 9 at 32.921 s; the schedule probe had start delays of 0.004 to
-0.095 s. Then `make check-integration ONLY=pacer-back-off` passed 10 times in a row on the
-workstation (4 CPUs), with 4 `yes` processes under `timeout` and each run at a 1-minute load
-of 16 or more. No run was lost, also not to the empty `node_modules` of 19:56 to 20:05: the
-runs started at 20:12.
+**Runs (2026-12-22).** `make check` passed before commit 422f567, at a 1-minute load of 7.50.
+The runs used commit 58cc808 for the pacer: `lineage/0142`, `tests/pgtap/pacer.sql`,
+`qa/pacer-*.js` and `qa/server-log.js`. During the runs, HEAD moved from c3740f9 to 86844aa,
+with changes of other agents to the benchmarks and the documents only. The tree also had changes
+of other agents that were not committed, in `Makefile` and in other files of `qa/`, not in these
+files. The rule of the runs was to wait up to 20 minutes for 2 quiet minutes, and then to run.
+That rule was in the script of the runs, not in an SOP. The host was not quiet: at 20:12 the
+load was 8.72, and another agent ran `make check` and `qa/run.js integration`. So the runs
+started, and the other checks are a fact of each run. The coordinator (Claude Code) accepted the
+runs after they ended. The reason is the direction of the developer of 2026-12-22: runs share
+the host and do not wait for each other. The developer did not review this decision. SOP 0021,
+step 9 now says that other runs can use the host. Thus these runs are less comparable with the
+runs of 2026-12-17, which had no other checks. One run with no load generator, of both probes:
+largest failure delay 0.068 s, largest start delay 0.048 s, smallest 0.002 s, try 9 at 32.921 s.
+The schedule probe had start delays of 0.004 to 0.095 s. Then `make check-integration
+ONLY=pacer-back-off` passed 10 times in a row on the workstation (4 CPUs), with 4 `yes`
+processes under `timeout` and each run at a 1-minute load of 16 or more. No run was lost, also
+not to the empty `node_modules` of 19:56 to 20:05: the runs started at 20:12.
 
 | Run | Load at the start (1, 5, 15 min) | Other checks | Largest failure delay (s) | Start delay, smallest to largest (s) | Try 9 after try 1 (s) | Time (s) |
 | --- | -------------------------------- | ------------ | ------------------------- | ------------------------------------ | --------------------- | -------- |
