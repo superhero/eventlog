@@ -138,3 +138,24 @@ test('the summary of a cell gives each state its differences and outcome, with K
   const busy = rows.map(row => ({ ...row, host: { ...row.host, neighbor_usec: 1000000 } }));
   assert.equal(cellSummary(busy, { cpu: 'usage_usec' }, 20, { neighbor_share: 0.05, mean_frequency_khz: null }).cpu.changed_rows, 4);
 });
+
+test('the memory growth of a cell: the largest row peak after the first row less the first row peak', async () =>
+{
+  const { MEMORY_GROWTH_LIMIT, memoryGrowth } = await import('./instrument-cost.js');
+  const MB = 2 ** 20;
+  // A row of the six windows, with anon_bytes at the end of each window.
+  const row = peak => Object.fromEntries(['none', 'control', 'host', 'sql', 'exec', 'span'].map((state, index) => [state, { anon_bytes: peak - index * MB }]));
+  // The counterexample: one session for the whole cell grows by about 48 MB for each row (6
+  // calls of 250,000 CALLs of about 32 bytes each, RFC 0072). It is above the limit at row 3.
+  const oneSession = memoryGrowth([300, 348, 396].map(peak => row(peak * MB)));
+  assert.deepEqual([oneSession.growth_bytes, oneSession.grows], [96 * MB, true]);
+  assert.deepEqual(oneSession.row_peaks, [300 * MB, 348 * MB, 396 * MB]);
+  // A new session for each row: the peaks stay flat.
+  assert.deepEqual(memoryGrowth([300, 310, 295, 305].map(peak => row(peak * MB))).grows, false);
+  // Each side of the limit, and a first row above the later rows.
+  assert.equal(memoryGrowth([row(100 * MB), row(100 * MB + MEMORY_GROWTH_LIMIT)]).grows, false);
+  assert.equal(memoryGrowth([row(100 * MB), row(100 * MB + MEMORY_GROWTH_LIMIT + 1)]).grows, true);
+  assert.equal(memoryGrowth([row(400 * MB), row(100 * MB)]).growth_bytes, -300 * MB);
+  // A window or a row with no value.
+  assert.deepEqual(memoryGrowth([{ none: { anon_bytes: null } }, row(100 * MB)]), { row_peaks: [null, 100 * MB], growth_bytes: null, grows: null });
+});
