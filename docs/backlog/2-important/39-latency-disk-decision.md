@@ -22,10 +22,10 @@ latency smoke can fail again while a WAL flush stalls.
   - Process time: unknown. It depends on the decision. A latency run takes about 13 minutes.
   - AI work: 100k to 300k tokens.
 
-| Resource | Configured limit                          | Expected peak                          | Observed use |
-| -------- | ----------------------------------------- | -------------------------------------- | ------------ |
-| CPU      | Database `4,12` or another pair, no quota | Database 2 logical CPUs                | unknown      |
-| RAM      | Database 1 GiB, no swap                   | Database 1 GiB                         | unknown      |
-| Storage  | none                                      | below 1 GiB                            | unknown      |
-| Time     | 20 minutes for each latency run           | 13 minutes for each latency run        | unknown      |
-| I/O      | none                                      | one flush for each commit at the least | unknown      |
+| Resource | Configured limit                                                                         | Expected peak                          | Observed use |
+| -------- | ---------------------------------------------------------------------------------------- | -------------------------------------- | ------------ |
+| CPU      | Database `4,12` or another pair, no quota. Generator on its own pair (`--runner-cpuset`) | Database 2 logical CPUs                | unknown      |
+| RAM      | Database 1 GiB, no swap                                                                  | Database 1 GiB                         | unknown      |
+| Storage  | none                                                                                     | below 1 GiB                            | unknown      |
+| Time     | 20 minutes for each latency run                                                          | 13 minutes for each latency run        | unknown      |
+| I/O      | none                                                                                     | one flush for each commit at the least | unknown      |

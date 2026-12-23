@@ -773,7 +773,8 @@ sequence.
 
 ### Probe of the first commit after an idle span (2026-12-23)
 
-Commit `f94e4da` (local tag `run/p17-idle-commit`), through the adapter,
+Commit `f94e4da` (local tag `run/p17-idle-commit`, on main `418b2c0`, with the same
+idle-commit files), through the adapter,
 `micro idle-commit --cpuset 7,15 --cgroup-parent bench.slice --max-load 8`, 11:42 to 11:44
 CET, 1.1 minutes from the start to the end of the receipt. Report
 `micro/p17-idle-commit-2026-12-23.json`, receipt `0729a3df-06ca-4a02-9d1f-d0c7dfbdb0d4`.
@@ -819,14 +820,16 @@ commit one after the other.
   less, else `inconclusive`, also with fewer than 100 rounds or a failed call.
 - **Does it explain the slow flushes?** `explains the late calls` when at least 10 % of the
   rounds have a held value above 20 ms (L1: late calls after the release in 14 of 19 held
-  windows). `explains a long event` when a held value is above 100 ms. Otherwise, the probe
-  does not explain them, and the question of the disk goes to the developer.
+  windows. Correction of 2026-12-23, after the review: 14 of the 19 `shared-4-held` windows. L1
+  has 43 held windows). `explains a long event` when a held value is above 100 ms. Otherwise,
+  the probe does not explain them, and the question of the disk goes to the developer.
 - **Validity.** As for the first probe. One run. No rerun replaces it. No limit of the latency
   workload changes.
 
 ### Smoke S1 and the probe of 4 writers (2026-12-23)
 
-- **S1, the `bench` smoke.** Commit `7049a18` (tag `run/p17-s1`), through the adapter,
+- **S1, the `bench` smoke.** Commit `7049a18` (tag `run/p17-s1`, a merge commit of the branch
+  `item-17`, with the `qa/` tree of `418b2c0` on main), through the adapter,
   `bench --cache ref17 --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
   --max-load 8`. 48 s from the start to the end of the receipt `6cfdc52a`. Report
   `capacity/p17-smoke-bench-2026-12-23.json`.
@@ -838,14 +841,16 @@ commit one after the other.
     `4,12`, its runner on `5,13`). `environment.neighbors` gives 0.79 CPU of other work in
     `bench.slice` and 249 package throttle events for each minute, far above the limit of 5
     of R5.
-- **S2, first try.** Commit `17c9159` (tag `run/p17-s2`), `latency --cpuset 7,15
+- **S2, first try.** Commit `17c9159` (tag `run/p17-s2`, on main `63f0e0c`, the same `qa/`
+  tree), `latency --cpuset 7,15
   --runner-cpuset 6,14`. It stopped before the first window: the runner container on its
   own pair has no `git`, and `qa/latency.js` read the commit with git. Partial report
   `latency/p17-smoke-latency-2026-12-23.json`, receipt `4c394e73`. `environment.generator`
   had `6,14`, the label `reserved` and a CPU time. The adapter now gives the runner
   `QA_COMMIT` and `QA_DIRTY`, and the harness uses them (`runCommit`). It counts as one of
   the 4 latency runs of R2.
-- **S2, the `latency` smoke.** Commit `d412f5f` (tag `run/p17-s2b`), `latency --cpuset 7,15
+- **S2, the `latency` smoke.** Commit `d412f5f` (tag `run/p17-s2b`, on main `9d2a03c`, the same
+  `qa/` tree), `latency --cpuset 7,15
   --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`. 12.5 minutes from the
   start to the end of the receipt `c47403f8`, label `alone`. Report
   `latency/p17-smoke-latency-2026-12-23-b.json`.
@@ -923,10 +928,11 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
   - A group has an effect when the median time of the upper half is above the p75 of the
     lower half.
   - `holds`: at least 3 of 4 of the groups with both halves have an effect (the share, so
-    with 8 such groups, 6; the coordinator accepted this reading of "3 of 4" before the
-    run). `does not hold`: fewer. `not tested`: no group has both halves,
+    with 8 such groups, 6). `does not hold`: fewer. `not tested`: no group has both halves,
     for example when each window of a group has the same count.
   - The report records the result of each rule (`checkpoint_test`, `qa/latency-core.js`).
+  - Note added after the run (`d9b3df9`, 2026-12-23): the coordinator accepted this reading of
+    "3 of 4" before the run. The rule text and the code of the run commit did not change.
 - **Other records of each window.** The changes of `pg_stat_wal` (`wal_records`, `wal_fpi`,
   `wal_bytes`, `wal_buffers_full`). PostgreSQL 18 has no `wal_sync` or `wal_sync_time` in
   `pg_stat_wal`, so the record has the WAL rows of `pg_stat_io` (`writes`, `fsyncs`, and
@@ -973,21 +979,22 @@ adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
 - **Outcome by the rules: rule 1 `not tested`, rule 2 `does not hold`.** Rule 1: the two
   windows with long events have no value. Rule 2: 3 groups had both halves, 1 with an effect.
 - **Defect of the measure of the first commits.** In 142 of the 168 windows, no commit record
-  matched: the measure needs the transaction of a commit record to change a block of the
-  copy, but the write of a writer runs in a block with an exception handler, a
-  subtransaction, so its blocks have the ID of the subtransaction. Each of the 26 windows
-  with matched commits had 24 or more full-page images in the window, so the matched
-  transactions were other work on the copy, not the first commits of the writers. Thus the
-  values of the two rules are not evidence for or against the hypothesis. No rerun: R2 allows
-  no fifth latency run.
+  matched: the measure needs the transaction of a commit record to change a block of the copy,
+  but the write of a writer runs in a block with an exception handler, a subtransaction, so its
+  blocks have the ID of the subtransaction. Each of the 26 windows with matched commits had 24
+  or more full-page images in the window, and only 2 to 6 matched commits against 3,340 to
+  10,073 appends, so the matched transactions were other work on the copy, not the first commits
+  of the writers. Thus the values of the two rules are not evidence for or against the
+  hypothesis. No rerun: R2 allows no fifth latency run.
 - **The record of the whole range is valid, and it does not support the hypothesis.** It
   needs no commit record.
-  - From the redo position of the last checkpoint to the window start (the warm-up and the
-    priming), each window wrote 84 to 101 full-page images of the copy.
+  - From the redo position of the last checkpoint to the window start (the preparation before
+    the window: the statistics, the warm-up and the priming), each window wrote 84 to 101
+    full-page images of the copy.
   - In the window and the drain, 131 of 168 windows wrote at most 3 full-page images of the
     copy, and 37 wrote 24 to 43. The two windows with long events wrote 1 each.
   - The long events came at 1631 ms and 2712 ms, not with the first commits.
-  - Thus the warm-up and the priming write the images after the checkpoint, before the
+  - Thus the preparation before the window writes the images after the checkpoint, before the
     window. The slow flushes of the windows do not come with full-page images of the first
     commits.
 - **Use of the outcome.** Neither rule holds, so the question of the disk goes to the
@@ -1079,7 +1086,7 @@ worktree, through the adapter, the command of P with the name `main-2026-12-23`.
     `unassigned-read-history-1000000-unfinished-10000` and
     `unassigned-read-history-10000000-unfinished-100000`, each with 2 and 4 writers
     (22 measurements: each measurement of these 10 cells; the cells of 10,000,000 rows have
-    one repetition). The generator used 0.95 to 1.12 CPU in them: it is one Node.js process,
+    one repetition). The generator used 0.96 to 1.12 CPU in them: it is one Node.js process,
     so it cannot use more than about one CPU. The generator had its own pair with no quota,
     so this flag is a property of these cells, not of a shared CPU. A new reference does not
     remove it. Three of the cells are in the profile `quick` (the cells of 1,000,000 rows with

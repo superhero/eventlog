@@ -7,7 +7,7 @@ the flag `generator_limited` in each measurement: `ongoing-read-history-1000000-
 `ongoing-read-history-10000000-unfinished-100000`, `unconfirmed-read-history-1000000-stuck-5000`,
 `unassigned-read-history-1000000-unfinished-10000` and
 `unassigned-read-history-10000000-unfinished-100000`, each with 2 and 4 writers. The generator
-had its own pair with no quota and used 0.95 to 1.12 CPU in them: it is one Node.js process,
+had its own pair with no quota and used 0.96 to 1.12 CPU in them: it is one Node.js process,
 so it cannot use more than about one CPU. A new reference does not remove the flag. Three of
 the cells are in the profile `quick` (the cells of 1,000,000 rows with 4 writers), so each
 `make bench-compare` of a quick run before a merge exits 1 with no verdict for them.

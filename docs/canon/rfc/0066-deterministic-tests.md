@@ -178,7 +178,8 @@ Decisions (2026-12-22, set before the runs):
 - **Lower bound on the start:** from try 2, `started[n] >= until[n-1]`, in both probes.
 - **Upper bound stays on the failure:** each try fails less than 0.5 s after the end of the
   pause before it. No assertion gets weaker. The failure delay is the start delay plus the
-  lock wait, which is at most the lock timeout of 20 ms, so the bound also limits the start.
+  lock wait. The lock wait lasts until the lock timeout of 20 ms, and longer under load, so the
+  bound also limits the start.
   The failure delays of 2026-12-17 use the same bound. The other option, the upper bound on
   the start, makes the check about 20 ms weaker.
 - **Rule for the runs:** the 9 tries and 0.5 s stay if no run has a failure delay above 0.25 s,
