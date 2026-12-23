@@ -2,14 +2,12 @@ As the developer of this project, I want the capacity and the latency of the cur
 a matrix of CPU and RAM profiles, so that a result is not bound to one size of the database.
 
 Now the capacity benchmark has one default profile of 0.5 CPU and 1 GiB. No target runs a
-matrix of profiles. Item `capacity-and-latency-on-reserved-cpus` gives one reference size, not a
-matrix.
+matrix of profiles. The capacity reference of main (RFC 0061, "Capacity reference R",
+2026-12-23, class A) gives one reference size, not a matrix.
 
 - **Source:** [RFC 0065](../../canon/rfc/0065-sustainable-capacity.md),
   [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md),
   [issue #11](https://github.com/superhero/eventlog/issues/11)
-- **Blocked by:**
-  - `capacity-and-latency-on-reserved-cpus`
 - **Approval:** needs the developer's approval of a wider reservation on sds-01 for the
   profile with 4 cores, or the developer drops that profile.
 - **Next step:** Run the pilot matrix with `make bench PROFILE=quick` on the reserved CPUs,

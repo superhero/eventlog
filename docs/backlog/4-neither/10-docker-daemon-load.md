@@ -26,5 +26,5 @@ No read of a whole run proves that no health check runs.
 | Time     | none             | 1 minute       | unknown      |
 | I/O      | none             | unknown        | unknown      |
 
-The item `capacity-and-latency-on-reserved-cpus` checks the health check in its smokes. This
+The item `capacity-and-latency-on-reserved-cpus` (done) checked the health check in its smokes. This
 item gives the proof for a whole run.
