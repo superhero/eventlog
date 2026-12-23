@@ -453,6 +453,24 @@ has the status `complete`, no environment problem, and the `criteria` block of t
   coordination rows in 1.2 s. Cycles 5 and 6 of item 21 used about 2 hours of process time
   (13:40 to 15:40 local time). The AI work was not measured exactly.
 
+### Seeds of the pilot and the measured run (2026-12-23)
+
+These facts from RFC 0036 change what the records above can claim.
+
+- **The seed state is not known.** Autovacuum can remove the statistics of option A from a
+  template after its build (RFC 0036, "OL3: revision of 2026-12-23, item 9 open again"). An
+  open-loop hold does not record `reltuples` and `relpages` of `consumer_queues` at its start.
+  Thus the seed state of `cap21-p3-c5`, `cap21-p2-c5` and `cap21-m1` is not known.
+  `cap21-p1-c5` (closed loop) had the statistics of option A in its 5 samples.
+- **`main` no longer has these seeds.** The pilot at `a0ed2bb` and the measured run `cap21-m1`
+  (`2fd60c1`) used the seed version `b2b72539`, in which `lifecycle-independent` had option A.
+  The narrowing of option A (RFC 0036) removes option A from `lifecycle-independent`, so its
+  seed on `main` has no option A again, as the seeds of "Pilot (2026-12-23)" (`346f8dfc`).
+- **Item 37** (`capacity-early-stall`) must measure at the seeds after the narrowing. Its
+  hold records `seed_statistics` and, for a cell with option A, the flag
+  `seed_statistics_lost`. The values of "Proposed values" come from the pilot at `b2b72539`,
+  so item 37 must check them at the new seeds before it uses them.
+
 ## What stays open
 
 - A lower bound of the sustainable capacity: the cause of the early stall, and a measured

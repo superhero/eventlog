@@ -1158,11 +1158,17 @@ ratios were 1.163, 1.465 and 1.147.
   autoanalyze of `consumer_queues` at 3843 ms in the window. No window of B had an
   autoanalyze of `consumer_queues`.
 - The spread of B in each queue cell at 1 writer: 1.1 % (`publish-single-group`), 0.8 %
-  (`publish-fanout`), 1.4 % (`publish-patterns-10000`).
+  (`publish-fanout`), 1.4 % (`publish-patterns-10000`). Correction (2026-12-23): 1.0 % and
+  1.3 %, not 1.1 % and 1.4 % ("OL3: revision of 2026-12-23, item 9 open again", correction 2).
 
 **Result: B is accepted.** The smoke passed, L10 gives "no switch" in each queue cell, L7
 does not remove B, and L9 holds. The cells now cost the level of an analyzed queue (about
 20 % and 33 % below A) from the first event of each window.
+
+Correction (2026-12-23): in `ol3-abq-b-2`, the two samples of `publish-single-group` started
+with lost statistics (autovacuum processed the template). "From the first event of each
+window" is not true for them, and the ratio at 4 writers includes one of them ("OL3:
+revision of 2026-12-23, item 9 open again", correction 1).
 
 **Next.** B goes to `main`. Then stage 5 runs alone at the commit on `main`, with a new
 reference, because the seeds changed (L8 does not change).
@@ -1174,7 +1180,8 @@ reference, because the seeds changed (L8 does not change).
 
 B is on `main` as `be607c8` (a cherry-pick of `3f8da81`). Stage 5 ran alone on sds-01 at
 `be607c8`, from a clean detached worktree with its own `node_modules`, on `6,14` in
-`bench.slice` with no quota, from 13:28 to 13:37 local time. Each run has the receipt label
+`bench.slice` with no quota, from 13:28 to 13:37 local time (correction, 2026-12-23: 12:28 to
+12:37 UTC). Each run has the receipt label
 `alone`, no neighbor seen, and is valid by L1. The reports use the seeds of version
 `b2b72539`, the same as the smoke of stage 4.
 
@@ -1206,6 +1213,11 @@ option A (`be607c8`), the seeds keep the pages and the statistics of a queue wit
 three cells have one mode, and three quick runs flag none of them. The product question
 continues in item 36. Each reference with one of the 14 workloads of option A needs a new
 reference ("OL3: revision of 2026-12-23, before the smoke of option A").
+
+Correction (2026-12-23): not done. Autovacuum removes the statistics from the templates after
+their build, so "one mode" holds only for seeds that are a few minutes old, and `Done when` was
+not true. Option A reseeded 16 workloads, not 14. Item 9 is open again ("OL3: revision of
+2026-12-23, item 9 open again", correction 3).
 
 **Runtime.** The reference report took 274 s, each quick report 64 to 65 s, serial.
 
@@ -1330,6 +1342,10 @@ replaced. CPU values are the database CPU for each event, in µs.
   both sides the volume `eventlog-bench-0355b3506048-cpu-4_12`, not the volume with no
   suffix for A. The seed names have the seed version, so A and B use their own seeds in
   that volume. The runs are serial, so they do not share the volume at the same time.
+  Correction (2026-12-23): each start removed the templates of the other side, so the first
+  run of each side after a change built its seeds again. No checked sample had lost
+  statistics, so the result does not change ("OL3: revision of 2026-12-23, item 9 open
+  again", correction 4).
 - **Load gate.** The first start of `ol3-chk-b-1` was refused before the transfer: the
   1-minute load was 8.5, after the end of `ol3-chk-a-1`. No run started. The next start,
   at a load of 5.0 with the host 97 % idle, ran.
@@ -1379,6 +1395,207 @@ that stage 4 measured (`publish-single-group`, `publish-fanout` and
 
 **Runtime and use.** 4 reports, 118 to 120 s each. Database `memory_peak` 68 to 441 MiB,
 `database_bytes` 15 to 67 MiB, the database used 23 % to 87 % of its 2 logical CPUs.
+
+### OL3: revision of 2026-12-23, item 9 open again
+
+The coordinator decided this revision on 2026-12-23, after a review of the records of stages
+4 and 5 and of the capacity reference of item 17 (RFC 0061), and before any run of it.
+Issue #27, item 9. No rule of this section changes after a run.
+
+**Finding of the review.** Autovacuum processes a seed template of option A after its build.
+An analyze sets `reltuples` of `consumer_queues` to 0. A vacuum removes the 16 empty pages
+(server log: "pages: 16 removed, 0 remain") and sets the sizes to 0. Each copy that is made
+after that starts with the statistics of an empty queue, as before option A.
+
+- **Cause.** The seed session removes the 1000 rows of each group. The counters of the table
+  keep these changes (`n_mod_since_analyze` 2000, and `n_dead_tup` or `n_ins_since_vacuum`
+  1000). From the counters, autovacuum analyzes or vacuums the template, also with
+  `ALLOW_CONNECTIONS FALSE`.
+- **Local try of the review** (QA image, PostgreSQL 18.6, `autovacuum_naptime` 1 min): one
+  template lost its pages and sizes 42 to 62 s after its build (two tries), and one template
+  lost its `reltuples` by an analyze. A template with its counters set to 0 at the end of the
+  seed session kept 16 pages and 1000 for 3.6 minutes, the full try.
+- **Facts in the reports with the seed version `b2b72539`.** The values are `reltuples` and
+  `relpages` of `consumer_queues` before the window, in each load sample of a reseeded cell.
+  The recover cells have no such values, so the counts do not include them.
+
+| Reports                                                                 | Reseeded load samples | With lost statistics (0 / 0)                                                |
+| ----------------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------- |
+| Stage 4: `ol3-smoke-seed`, the 8 runs of the pair, `ol3-ab-b-1` to `-5` | 3 + 72 + 45           | 0                                                                           |
+| Stage 4: `ol3-abq-b-1`                                                  | 6                     | 0                                                                           |
+| Stage 4: `ol3-abq-b-2`                                                  | 6                     | 2: `publish-single-group`, 1 and 4 writers, repetition 1 (2207 and 3559 µs) |
+| Stage 5: `ol3-reference-2026-12-23`, `ol3-quick-1` to `-3`              | 27 + 18               | 0                                                                           |
+| `ol3-chk-b-1`, `ol3-chk-b-2` (the check of option A)                    | 8 + 8                 | 0                                                                           |
+| RFC 0065: `cap21-p1-c5`                                                 | 5                     | 0                                                                           |
+| RFC 0065: `cap21-p3-c5`, `cap21-p2-c5`, `cap21-m1`                      | none                  | Not known: an open-loop hold does not record these values                   |
+| RFC 0061: `main-pilot-2026-12-23` (P)                                   | 90                    | 73, in the 10 reseeded load workloads                                       |
+| RFC 0061: `main-2026-12-23` (R)                                         | 90                    | 90                                                                          |
+
+- **Why the short runs lost few samples.** At its start, the harness removes the templates of
+  each other seed version in its volume (`qa/capacity.js`, "Templates of an older seed are
+  never used again"). The order A, B, B, A thus built new seeds at the first run of each side
+  after a change: `ol3-abq-b-1` built them at 12:21 UTC, and `ol3-abq-b-2` used them from
+  12:22:57 UTC. In its two lost samples, `consumer_queues` had 12,394 and 23,836 sequential
+  scans. Stage 5 built new seeds at 12:28 UTC and lost none. P built its seeds and ran for
+  62 minutes, and R used them 1 to 2 hours after their build.
+
+**Corrections of the records.** Each corrected section has a note that points to this list.
+
+1. **Stage 4.** In `ol3-abq-b-2`, the two samples of `publish-single-group` started with
+   lost statistics. "From the first event of each window" is not true for them. The ratio
+   0.772 of B / A at 4 writers includes the sample of 3559 µs. The samples at 1 writer and the
+   pair had no lost statistics.
+2. **Stage 4, the spread of B.** 1.0 % in `publish-single-group` and 1.3 % in
+   `publish-patterns-10000`, not 1.1 % and 1.4 % ((largest − smallest) / median). 0.8 % in
+   `publish-fanout` is correct.
+3. **Stage 5.** The runs were from 12:28 to 12:37 UTC, not "13:28 to 13:37 local time". "The
+   three cells have one mode" is true only for these runs, with seeds that were 0 to 9
+   minutes old. `Done when` was not true: with older templates, the seeds lose the
+   statistics, and the quick runs can flag the cells again. Item 9 is open again
+   (`docs/backlog/2-important/9-bimodal-cells.md`).
+4. **The check of option A.** "The seed names have the seed version, so A and B use their own
+   seeds in that volume" is not correct: each start removed the templates of the other side,
+   so `ol3-chk-a-2` and `ol3-chk-b-1` built their seeds again. The checked samples had no
+   lost statistics (0 of 8 in each B run), so the result of the check does not change.
+5. **"OL3: revision of 2026-12-23, before the smoke of option A".** The test read the profiles
+   with no opt-in workloads, so it asserted 14 workloads. `queueStatisticsRows` also gave rows
+   to `lifecycle-independent` and `publish-paced`: option A reseeded 16 workloads. The comment
+   in `seedTemplate` said that with 0 pages the planner estimates 0 rows: it estimates 1 row,
+   as the table of that section shows.
+
+**The change** (branch `ol3-narrow-statistics`, from `d129674`).
+
+- **The narrowing.** This is the action of the rule of "OL3: check of option A on other
+  reseeded workloads": B is slower in `lifecycle-independent`. `queueStatisticsRows` gives
+  1000 rows for each group only to `publish-single-group`, `publish-fanout` and
+  `publish-patterns-10000`, the cells that stage 4 measured. Each other workload gets 0.
+- **The cost of the narrowing.** `lifecycle-churn-100000` loses option A, which made it about
+  12 % cheaper at 1 and 4 writers. The rule does not weigh this. It is a candidate for item
+  36 (`queue-plans-after-empty-analyze`): a fix in the product can give that cell the plans
+  of a queue with work.
+- **The 16 workloads of option A before the narrowing:** `lifecycle-churn-100000`,
+  `lifecycle-independent`, `publish-churn-1000`, `publish-churn-100000`,
+  `publish-distinct-groups`, `publish-fanout`, `publish-large-body`, `publish-paced`,
+  `publish-patterns-100`, `publish-patterns-1000`, `publish-patterns-10000`,
+  `publish-single-group`, `recover-crash-socket`, `recover-crash-terminate`,
+  `recover-quiet-group-socket` and `recover-quiet-group-terminate`. After the narrowing: 3.
+- **The seed name.** A seed with option A has the suffix `_stats`. Reason:
+  `publish-large-body`, `recover-crash-terminate` and `recover-crash-socket` have the same
+  other values as `publish-single-group` (`1_2_0_0_0`). Without the suffix, the first
+  workload that builds the template decides its content. The suffix is in the text of
+  `seedTemplate`, so `seedVersion` changes from `b2b72539` to `8443691e`, and each seed is
+  built again. A narrowing in `qa/capacity-core.js` alone does not change `seedVersion`: the
+  volumes have templates of `b2b72539` with option A in 14 workloads, and a run would use
+  them.
+- **The fix of the decay.** At the end of the seed session of a seed with option A,
+  `seedTemplate` runs `pg_stat_force_next_flush()`, then
+  `pg_stat_reset_single_table_counters('consumer_queues'::REGCLASS)`. The counters of the
+  removal are sent first, so the reset includes them. Autovacuum then sees no change to
+  process.
+- **The use-time check.** A measurement of a cell with option A gets the flag
+  `seed_statistics_lost` when its copy has `reltuples` of `consumer_queues` at 0 or below, or
+  0 pages. `measure` reads the values before the window, `measureOpen` and `measureRecovery`
+  read them after the copy. The rule (`flagRules`): the rate, the CPU for each event, the p95
+  and the p99 are not valid. An open-loop hold with the flag is also `not valid`. Open-loop
+  holds and recoveries record the values in `seed_statistics`.
+- **The test** (`node --test qa/capacity-core.test.js`, SOP 0021, step 2) asserts the full
+  list of the workloads with rows, in each profile with its opt-in workloads: exactly the three
+  cells. It asserts 0 for the 13 other workloads and for H, P and `publish-unassigned`. It
+  asserts the flag for each lost state (`reltuples` 0 with 16 pages, 0 pages, both, `-1`, no
+  value) in the three cells, no flag with 1000 and 16, and no flag in a cell with no option A.
+  The flag has its rule in the test of the flags.
+
+**Limits of the change.**
+
+- After the narrowing, only `measure` can set the flag: no open-loop or recover workload has
+  option A. The rule does not include `recovery_ms`.
+- `make check` does not run the capacity harness. The smoke on sds-01 is the first run of the
+  new seed code with the role of the harness.
+- The seeded rows are written as a publish window writes them: assigned to the live consumers
+  in turn and confirmed, not finalized. Other windows write other rows. A lifecycle window
+  finalizes each event. A churn group has many offline consumers (100,000 in
+  `lifecycle-churn-100000`). A recover window holds unconfirmed work and recovers it. The
+  pacer job assigns the work of a paced group. Thus the seeded statistics fit the publish
+  cells only. This agrees with the narrowing, but the reason of the narrowing is the rule.
+
+**Proof on the workstation.** It is a property of the server, so a `node --test` of a pure
+function (SOP 0021, step 2) cannot show it. On 2026-12-23 from 20:22 to 20:34 UTC, a temporary container
+`ol3-narrow-proof` of the QA image `eventlog-qa-postgres:local` (PostgreSQL 18.6, autovacuum
+on, `autovacuum_naptime` 1 min, `log_autovacuum_min_duration` 0) built two templates with
+the statements of the seed session of option A (one group, two live consumers, 1000 rows):
+"none" as on `main`, and "fix" with the two statements at the end. Then, each 30 to 33 s
+for 701 s, it made a copy of each template (`CREATE DATABASE … TEMPLATE … STRATEGY
+FILE_COPY`), read `relpages`, `reltuples`, the real pages and the rows of `pg_stats` of
+`consumer_queues` in the copy, and removed the copy. The script is
+`/tmp/claude-1000/-home-erik-Development-eventlog/0d26e0c1-5fed-4754-aafa-526c4c9b7ed5/scratchpad/item9/proof.sh`,
+its output `proof.out` beside it. The container is removed.
+
+| Copy made after the build | "none": `relpages` / `reltuples` / pages / `pg_stats` rows | "fix"               |
+| ------------------------- | ---------------------------------------------------------- | ------------------- |
+| 0 s and 33 s              | 16 / 1000 / 16 / 13                                        | 16 / 1000 / 16 / 13 |
+| 66 s to 701 s (21 copies) | 0 / 0 / 0 / 13                                             | 16 / 1000 / 16 / 13 |
+
+- The server log had an automatic analyze of `seed_none.public.consumer_queues` at
+  20:23:28 UTC, and none of `seed_fix`. The filter of the script did not capture a vacuum
+  line, but the copies of "none" from 66 s on had 0 real pages, so a vacuum truncated the
+  table.
+- "fix" kept 16 pages and 1000 for 701 s, and the copy made at 701 s kept them. The column
+  statistics stayed in both templates.
+- The counterexample: "none" fails the use-time check from 66 s on, and "fix" passes it.
+- The try uses `psql` as the superuser of the container. The seed session of the harness uses
+  the admin role of its container, which is also a superuser: `pg_restore_relation_stats`
+  and `session_replication_role` in the same session need that already.
+
+**Runs.** All alone on sds-01, with no other container with the label `eventlog.qa.run`, from a
+clean detached worktree at the commit on `main` with the change (tag `run/ol3-item9`), with its
+own `node_modules` and `.agents` linked to the `.agents` of the main tree. `S`, `B` and `C5` are
+the variables of "OL3: revision of 2026-12-22, before the first run", and
+`A="--cpuset 6,14 --cgroup-parent bench.slice --max-load 12 --timeout 20"`, as in stages 4 and
+5. The first run removes the templates of `b2b72539` in the volume `cpu-6_14` and builds the new
+seeds (the harness, at each new seed version). The later runs use these seeds, so the seeds get
+older through the runs.
+
+| Order | Step                | Command                                                                                                                            | Runs |
+| ----- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 1     | Smoke, not measured | `$S ol3-fix-smoke --profile quick --only $C5 --writers 1 --repetitions 1 --explain $A`                                             | 1    |
+| 2     | The pair at B (L10) | `$S ol3-fix-none-K $B --probe no-autovacuum $A` and `$S ol3-fix-analyze-K $B --probe no-autovacuum --autoanalyze-offset-ms 500 $A` | 4+4  |
+| 3     | Stage 5, reference  | `$S ol3-fix-reference --profile capacity --only $C5 $A`                                                                            | 1    |
+| 4     | Stage 5, quick (L8) | `$S ol3-fix-quick-K --profile quick --only $C5 $A`, each with `make bench-compare` against `ol3-fix-reference`                     | 3    |
+
+- The order of the pair: N, A, A, N, N, A, A, N (K from 1 to 4 in each arm).
+- **V, a valid run.** The receipt label is `alone`, the report status is `complete`, the
+  report has no problem, the label `reserved` at the start and the end, `seed_version` is
+  `8443691e`, and no measurement has the flag `seed_statistics_lost`. Also, in each sample
+  of the three queue cells, `reltuples` and `relpages` of `consumer_queues` before the window
+  are above 0.
+- **Lost statistics stop the item.** A run with the flag or with a sample at 0 is not
+  replaced: the fix fails. The item stops, and the record gives the samples.
+- **A neighbor.** A run with the label "with neighbors" is replaced by the next number of its
+  step, with the same options. At most 2 replacements in this revision. At the third, stop.
+- **The smoke passes** when it is valid by V, `cache.templates_built` has the 5 templates of
+  C5 with the suffix `_stats` only in the names of the three queue cells, and each of the three
+  queue cells has index plans by the rule of the smoke of "OL3: revision of 2026-12-23, before
+  the smoke of option A" (index scans and `Index Only Scan` of `consumer_queues_last_assigned`
+  and `consumer_queues_last_confirmed`, and the sequential scans below 17,988, 25,551 and
+  17,954). A smoke that fails stops the item.
+- **The pair** passes by L10 of that revision: each queue cell gives "no switch" of L5. No
+  repeat.
+- **Stage 5** passes by L8 (no change). A quick run that is disturbed (H at 1 writer has a CPU
+  flag) is replaced one time.
+- **Item 9 is done** when the smoke, the pair and stage 5 pass. Then the capacity reference P
+  and R of RFC 0061 run (R2 to R5, the names `main-pilot-2026-12-23b` and `main-2026-12-23b`).
+  A sample of P or R with lost statistics stops R, and item 9 opens again.
+
+**Limit of these runs.** The runs of stages 4 and 5 lost the statistics in 2 of 177 samples,
+because their seeds were new. Thus the smoke, the pair and stage 5 can pass with no fix. They are
+gates of validity. The evidence of the fix is the proof on the workstation, and P and R: with
+the old code, they lost the statistics in 73 and 90 of 90 samples.
+
+**Estimate (RFC 0064).** The smoke, 8 runs of the pair, the reference and 3 quick runs: about
+35 minutes serial (stage 4 and 5: 34 to 88 s for each run, the reference 274 s), and the new
+seeds of C5 (under 10 s in stage 4). P and R: about 62 and 43 minutes (RFC 0061), in a cycle
+of their own. `make format`, `make lint` and `make check`: about 16 minutes. AI work: 300k to
+500k tokens for each cycle.
 
 ### OL1: cause and fix (2026-11-29)
 

@@ -302,7 +302,9 @@ the date that it names:
 - `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). Done:
   the CPU list (M8), the smokes S1 and S2, and the generator on its own pair
   (`--runner-cpuset`, R3). The capacity reference of main is in report format 2, class A
-  (`capacity/main-2026-12-23.json`, "Capacity reference R"). Open for the developer: the
+  (`capacity/main-2026-12-23.json`, "Capacity reference R"). Correction (2026-12-23): that
+  reference measured the reseeded cells with lost statistics, and it is replaced ("Capacity
+  reference R replaced"). Open for the developer: the
   cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of
   its own ("Test of the checkpoint before each window"), M21 and the item
   `latency-disk-decision`. The latency smoke can fail again while a WAL flush stalls. Also
@@ -1048,7 +1050,8 @@ Commit `86e1a70` of main (tag `run/p17-reference`, the commit of P), from the sa
 worktree, through the adapter, the command of P with the name `main-2026-12-23`. Receipt
 `805c26e7` from 16:46:26 to 17:29:42 UTC (17:46 to 18:29 CET). The report from 16:46:34 to
 17:29:41 UTC, 43.1 minutes. Report `capacity/main-2026-12-23.json`. It is the reference of
-`make bench-compare` until the next full run of main.
+`make bench-compare` until the next full run of main. Correction (2026-12-23): it is replaced
+("Capacity reference R replaced").
 
 - **R2: passed.** Exit 0, no problem, the label `reserved` at the start and the end, the CPU
   list `4,12` in effect at the start and the end, swap limit 0, health check `none`.
@@ -1099,6 +1102,25 @@ worktree, through the adapter, the command of P with the name `main-2026-12-23`.
   corrections of the review): unknown, not counted. The cycles before 2026-12-23 at 16:24
   (the plan, the cause search, S1 and S2): unknown here. The estimate of the item was 400k to
   700k tokens for all of the item.
+
+### Capacity reference R replaced (2026-12-23)
+
+The reference `main-2026-12-23` (R) measured each reseeded load cell with lost statistics:
+in 90 of 90 samples of the 10 reseeded load workloads, `reltuples` and `relpages` of
+`consumer_queues` were 0 before the window. P lost them in 73 of 90. The seeds of option A
+(`be607c8`) gave `consumer_queues` the statistics of a queue with work, but autovacuum
+processed the templates after their build and removed them (RFC 0036, "OL3: revision of
+2026-12-23, item 9 open again"). Thus these cells of R measured the plans of an empty queue,
+not the seeds of `main`. The 12 recover samples have no such values.
+
+- R is replaced. The next reference runs after the fix of item 9 and after the narrowing of
+  option A to three cells, with the seed version `8443691e`: P `main-pilot-2026-12-23b` and R
+  `main-2026-12-23b`, by R2 to R5, with the command of item 17. RFC 0036, "OL3: revision of
+  2026-12-23, item 9 open again", gives the order and the stop rule: a sample of P or R with
+  lost statistics stops R.
+- Until then, `main-2026-12-23` is not a reference for a cell with option A. Its other cells
+  measured seeds that the fix does not change, but the new seed version builds each seed
+  again. R2 to R5 do not change.
 
 ## Host commands
 

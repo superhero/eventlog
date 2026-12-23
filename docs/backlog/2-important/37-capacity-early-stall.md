@@ -13,7 +13,10 @@ bound.
 - **Next step:** Find the cause of the stall: the first autovacuum or analyze of `log` and
   `consumer_queues`, or the warm-up. Read the per-second counts, the autovacuum times and the
   plans of the queue statements in one hold at 284/s. Compare with backlog item
-  `queue-plans-after-empty-analyze`.
+  `queue-plans-after-empty-analyze`. Measure at the seeds after the narrowing of option A
+  (RFC 0036, "OL3: revision of 2026-12-23, item 9 open again"): the pilot and `cap21-m1` used
+  seeds in which `lifecycle-independent` had option A (RFC 0065, "Seeds of the pilot and the
+  measured run").
 - **Done when:** the cause of the stall is recorded in RFC 0065, and a measured sweep that
   starts at `0.5K` (with the committed values) gives a lower bound or the limit of the run.
 - **Estimate:**
