@@ -145,8 +145,8 @@ test('the memory growth of a cell: the largest row peak after the first row less
   const MB = 2 ** 20;
   // A row of the six windows, with anon_bytes at the end of each window.
   const row = peak => Object.fromEntries(['none', 'control', 'host', 'sql', 'exec', 'span'].map((state, index) => [state, { anon_bytes: peak - index * MB }]));
-  // The counterexample: one session for the whole cell grows by about 48 MB for each row (6
-  // calls of 250,000 CALLs of about 32 bytes each, RFC 0072). It is above the limit at row 3.
+  // The counterexample: one session for all rows increases by about 48 MB for each row (6 calls
+  // of 250,000 CALLs, about 32 bytes for each CALL, RFC 0072). It is above the limit at row 3.
   const oneSession = memoryGrowth([300, 348, 396].map(peak => row(peak * MB)));
   assert.deepEqual([oneSession.growth_bytes, oneSession.grows], [96 * MB, true]);
   assert.deepEqual(oneSession.row_peaks, [300 * MB, 348 * MB, 396 * MB]);
