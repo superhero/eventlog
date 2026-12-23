@@ -367,6 +367,18 @@ status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
 - Duration: each held span has 2 timed checkpoints and 7 autovacuums of `log`. The quiet holds
   have flat 10 s rates (2,022 to 2,048 commits). The rule of 2 times `checkpoint_timeout`
   holds. The database grows from about 63 to 442 to 460 MB in one hold.
+- **Duration, correction (2026-12-23, after the review):** the finalizations of quiet hold 2
+  were not flat after the warm-up: 1,822, 1,442 and 1,100 for each 10 s at 30 to 60 s, then
+  3,759 in the first 10 s of the held span. The other intervals have 2,017 to 2,038, and the
+  largest finalization time is 5.7 s. The pilot applied the flat-rate check of the duration
+  rule to the commits only, so it did not add a `checkpoint_timeout`. This is the stall that
+  failed the measured run.
+- **Rule for the next measured run (2026-12-23, after the review):** the flat-rate check of the
+  duration rule uses the commits and the finalizations of each 10 s, in each quiet pilot hold.
+  When the finalizations of a quiet hold are not flat after the warm-up, the pilot does not set
+  the warm-up. A pilot sets a warm-up that ends after the stall (item `capacity-early-stall`),
+  and a commit sets it before the next measured run. The values of `2fd60c1` stay as they are
+  for the run that they judged.
 - Controls: 7 of the 8 controls of each type are quiet. Open loop at 101/s: 4,319 to 4,533 µs
   for each event, median 4,393 µs, range 4.9 % of the median. Closed loop: 4,150 to 5,900 µs,
   range 28 %, in two groups (about 4,150 to 4,200 µs with 6,450 to 6,750 events, and about
