@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, allowedCpus, finishGenerator, generatorFacts, generatorRecord, neighborFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
+import { GATE_LIMIT, allowedCpus, runCommit, finishGenerator, generatorFacts, generatorRecord, neighborFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -719,4 +719,22 @@ test('the generator record has its cgroup and its CPU time, and counts in the sl
   {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('the commit of a run comes from QA_COMMIT and QA_DIRTY when they are set, else from git (item 17)', () =>
+{
+  const calls = [];
+  const git = args =>
+  {
+    calls.push(args.join(' '));
+    return args[0] === 'status' ? ' M qa/latency.js\n' : 'abcdef0123456789\n';
+  };
+  assert.deepEqual(runCommit({ QA_COMMIT: '17c9159869', QA_DIRTY: 'false' }, git), { commit: '17c9159869', dirty: false });
+  assert.deepEqual(runCommit({ QA_COMMIT: '17c9159869', QA_DIRTY: 'true' }, git, { short: true }), { commit: '17c9159', dirty: true });
+  assert.deepEqual(calls, [], 'git is not called when QA_COMMIT is set');
+  assert.throws(() => runCommit({ QA_COMMIT: '17c9159869' }, git), /QA_DIRTY/);
+  assert.throws(() => runCommit({ QA_COMMIT: '17c9159869', QA_DIRTY: '' }, git), /QA_DIRTY/);
+  assert.deepEqual(runCommit({}, git), { commit: 'abcdef0123456789', dirty: true });
+  assert.deepEqual(runCommit({ QA_COMMIT: '' }, () => '\n'), { commit: '', dirty: false });
+  assert.deepEqual(calls, ['rev-parse HEAD', 'status --porcelain']);
 });

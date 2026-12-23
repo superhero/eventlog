@@ -883,3 +883,17 @@ export function finishGenerator(block, limits, root = cgroupRoot())
   block.neighbors = neighborFacts(block.span, block.generator.cgroup === null ? null : inSlice ? used : 0);
   return block;
 }
+
+// The commit of a run and whether its tree had a change. The adapter gives QA_COMMIT and
+// QA_DIRTY to a runner container with no git (item 17): the worker checked the commit and
+// refuses a clone with a change to a tracked file. Without QA_COMMIT, git gives both. git(args)
+// returns the output of git with those arguments.
+export function runCommit(env, git, { short = false } = {})
+{
+  if (env.QA_COMMIT)
+  {
+    if (!['true', 'false'].includes(env.QA_DIRTY)) throw new Error(`QA_DIRTY is "${env.QA_DIRTY}", not true or false, with QA_COMMIT`);
+    return { commit: short ? env.QA_COMMIT.slice(0, 7) : env.QA_COMMIT, dirty: env.QA_DIRTY === 'true' };
+  }
+  return { commit: git(short ? ['rev-parse', '--short', 'HEAD'] : ['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '' };
+}
