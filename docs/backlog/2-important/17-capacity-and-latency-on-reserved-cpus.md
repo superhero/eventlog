@@ -16,14 +16,16 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Stopped:** 2026-12-23, the four latency runs of R2 are used, and the question of the
-  disk is with the developer. P and R wait for a host with no neighbor run (R5).
-- **Next step:** Continue with the pilot P, then the reference R, with the database on
-  `7,15` and the generator on `6,14`, or other free pairs (RFC 0061, "Session of 2026-12-22:
-  rules of item 17", section of the commands). S1 and S2 passed. The test of the checkpoint
-  before each window does not support the hypothesis (RFC 0061, "Test of the checkpoint
-  before each window"). The developer decides if the latency smoke needs a disk of its own.
-  No limit changes.
+- **Started:** 2026-12-23
+- **Next step:** Run the pilot P, then the reference R, with the database on `4,12` and the
+  generator on `5,13`, or other free pairs (RFC 0061, "Session of 2026-12-22: rules of item
+  17", section of the commands). The capacity seeds changed at `be607c8` (item 9), so P builds
+  new seeds. S1 and S2 passed. The test of the checkpoint before each window does not support
+  the hypothesis (RFC 0061, "Test of the checkpoint before each window"). The developer decides
+  if the latency smoke needs a disk of its own. No limit changes.
+- **Generator on its own reserved CPUs:** done for `make bench`. Item 21 added
+  `--runner-cpuset` to the adapter, and S1 ran the generator on its own pair (`6,14`, label
+  `reserved`, RFC 0061, "Smoke S1 and the probe of 4 writers").
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.
