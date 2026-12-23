@@ -6,7 +6,7 @@ or about 1.24 ms of database CPU for each event. Both quick runs flag them again
 full run.
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
-- **Stopped:** 2026-12-22, the limit of the cycle (SOP 0020).
+- **Started:** 2026-12-23
 - **Next step:** Run stage 1 one more time (`ol3-r-13` and later) on `6,14` at the run commit
   `86844aa`, judge L3, and then write the options for the fix (RFC 0036, "OL3: result of the
   smoke and stages 1 to 3"). The cause of the switch of `publish-fanout` is confirmed.

@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, volumeProblems } from './environment.js';
 
@@ -734,8 +734,7 @@ async function measure(test, count, repetition, variant)
     const offset = analyzeOffset(options);
     const analyzed = offset === null ? null : delay(offset).then(async () =>
     {
-      // A timer can fire up to 1 ms before its time on the clock of performance.now().
-      while (performance.now() - start < offset) await delay(1);
+      for (let wait = analyzeWait(performance.now() - start, offset); wait > 0; wait = analyzeWait(performance.now() - start, offset)) await delay(wait);
       const at = performance.now();
       await client.query("ANALYZE consumer_queues;");
       return { offset_ms: offset, started_ms: at - start, analyze_ms: performance.now() - at };

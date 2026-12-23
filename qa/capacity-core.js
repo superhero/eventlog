@@ -79,6 +79,13 @@ export function analyzeOffset(options)
   return options.autoanalyzeOffsetMs ?? null;
 }
 
+// The ms to wait more before the ANALYZE, 0 when the offset has passed. A timer can fire up to
+// 1 ms before its time on the clock of performance.now(), so the caller waits again until 0.
+export function analyzeWait(elapsedMs, offsetMs)
+{
+  return elapsedMs >= offsetMs ? 0 : Math.ceil(offsetMs - elapsedMs);
+}
+
 // The name of the cache volume of a structure: the hash, and the suffix of BENCH_CACHE if it is
 // set. Each name gives its own PostgreSQL data directory.
 export function cacheVolumeName(hash, cache = null)
