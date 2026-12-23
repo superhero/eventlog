@@ -147,8 +147,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      collector, the isolation label and the CPU quota of the load generator. The profile, the
      repetitions, the writers and `ONLY` can differ. A condition that differs or is not known
      makes the comparison inconclusive, with no verdict, and it exits 1. A report of format 1
-     records no conditions, so no reference is usable until a new full run of main in format
-     2 exists.
+     records no conditions, so it is not a reference. The reference is the newest full run of
+     main in format 2 (since 2026-12-23, `main-2026-12-23.json`, RFC 0061, class A).
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
      `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
      its error count, and gives no regression verdict. It flags only errors and a failed

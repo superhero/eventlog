@@ -298,11 +298,12 @@ each 25 minutes.
 
 **What stays open.** The list of 2026-12-12, with its state on 2026-12-16:
 
-- `make bench` and `make bench-latency` on reserved CPUs: the CPU list is done (M8), and the
-  `make bench` smoke passed on sds-01 ("Session of 2026-12-16"). Open: the `make bench-latency`
-  smoke, which stopped after one canceled write ("Timeline of the latency failure"); a probe
-  of the first commit after an idle span ("Search run L1", 2026-12-23); the runner on its own
-  core; and a new capacity reference of main in report format 2.
+- `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). The CPU
+  list (M8), the smokes S1 and S2, the generator on its own pair (`--runner-cpuset`, R3), and
+  a capacity reference of main in report format 2, class A (`capacity/main-2026-12-23.json`,
+  "Capacity reference R"). Open for the developer: the cause of the slow WAL flushes of the
+  latency smoke, and if the latency smoke needs a disk of its own ("Test of the checkpoint
+  before each window"). The latency smoke can fail again while a WAL flush stalls.
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
   threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
@@ -1021,6 +1022,55 @@ new seeds. No other run used sds-01.
   cache volume `eventlog-bench-0355b3506048-ref17` is 39.7 GB.
 - **Next.** R, the same command with the name `main-2026-12-23`, at the same commit. The
   seeds are complete, so R builds none, and it can take about 45 minutes.
+
+### Capacity reference R (2026-12-23)
+
+Commit `86e1a70` of main (tag `run/p17-reference`, the commit of P), from the same clean
+worktree, through the adapter, the command of P with the name `main-2026-12-23`. Receipt
+`805c26e7`, 16:46:26 to 17:29:42 UTC (17:46 to 18:30 CET), 43.1 minutes from the start to the
+end of the report. Report `capacity/main-2026-12-23.json`. It is the reference of
+`make bench-compare` until the next full run of main.
+
+- **R2: passed.** Exit 0, no problem, the label `reserved` at the start and the end, the CPU
+  list `4,12` in effect at the start and the end, swap limit 0, health check `none`.
+- **R3: passed.** `environment.generator` has `5,13`, the label `reserved`, no CPU of the
+  database, its cgroup in `bench.slice`, and a CPU time (343,505 to 559,217,893 µs).
+- **R4: passed.** Format 2, status `complete`, `cache.templates_built` empty, the receipt has
+  the commit `86e1a70` and the image inputs `fc1d26474a3a9171`, and each database container
+  has `image.id` (`sha256:1be59b7c...`).
+- **R5: class A, alone.** The receipt label is `alone`, with no neighbor seen.
+  `environment.neighbors` gives −0.00008 CPU of other work in `bench.slice` (the rounding of
+  the counters) and 2.5 package throttle events for each minute (not hot). Each valid metric
+  is a reference value.
+- **Flagged cells (R4).** 369 measurements, no SQL or consumer error (the 189,075 handled
+  errors are all in `append-failing`, as designed). The metrics of these cells are not valid
+  in the reference (SOP 0006, step 6). No rerun replaces a cell.
+  - `insufficient_p95_samples`: `append-failing` with 1, 2 and 4 writers (9 measurements).
+  - `insufficient_p99_samples`: `append-failing` and `publish-fanout` with 1, 2 and 4 writers
+    (18 measurements).
+  - `generator_limited`: `ongoing-read-history-1000000-unfinished-10000`,
+    `ongoing-read-history-10000000-unfinished-100000`,
+    `unconfirmed-read-history-1000000-stuck-5000`,
+    `unassigned-read-history-1000000-unfinished-10000` and
+    `unassigned-read-history-10000000-unfinished-100000`, each with 2 and 4 writers
+    (22 measurements). The generator had its own pair with no quota, so this flag is a
+    property of these cells, not of a shared CPU.
+- **Spread of two full runs.** `make bench-compare REFERENCE=<R> REPORT=<P>`: 133 cells at the
+  margin of 25 %, 0 flagged, 10 cells with a rate or a CPU for each event that is not valid
+  (the `generator_limited` cells above). It exits 1 with no verdict for these 10 cells, as
+  the target does. It gives no verdict for the item, because P built the seeds.
+
+| Resource | Configured limit                                       | Expected peak                                        | Observed use (P / R)                                                                           |
+| -------- | ------------------------------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| CPU      | Database `4,12`, no quota. Generator `5,13`, no quota. | Database 2 logical CPUs. Generator below 1 CPU.      | Database 0.89 / 0.95 CPU (3,312 s in 3,712 s / 2,463 s in 2,583 s). Generator 0.15 / 0.22 CPU. |
+| RAM      | Database 1 GiB, no swap (RFC 0071). Generator 2 GiB.   | Database 1 GiB. Generator below 1 GiB.               | Database at its limit in both: peak 1,074 MB, 2,586,774 / 1,683,428 limit events, no OOM.      |
+| Storage  | none. The adapter needs 50 GiB free.                   | 6 GiB for each seed of 10,000,000 rows, 5 such seeds | The cache volume `ref17` is 39.7 GB after P. R added no template.                              |
+| Time     | 6300 s for P and R, adapter timeout 110 minutes.       | unknown                                              | P 61.9 minutes (1,073 s of seeds), R 43.1 minutes.                                             |
+| I/O      | none                                                   | unknown. One flush for each commit at the least.     | Database read 368 / 295 GB and wrote 438 / 228 GB. I/O pressure full 565 s / 339 s.            |
+
+- **AI work.** Cycle 1 (the start, P and its record): about 130k tokens (harness count of the
+  agent). Cycle 2 (R and the close): below 100k tokens (estimate of the agent, not a count).
+  The estimate of the item was 400k to 700k tokens for all of the item.
 
 ## Host commands
 
