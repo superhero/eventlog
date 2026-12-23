@@ -16,7 +16,7 @@ import { plv8Threads } from './plv8-threads.js';
 import { instrumentStep } from './instrument-steps.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
+import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCommit, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -829,7 +829,7 @@ async function registrationStep(block)
 // The commit of the run, and dirty when the run used code that is not committed.
 function sourceCommit()
 {
-  return { commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+  return runCommit(process.env, args => execFileSync('git', args, { encoding: 'utf8' }), { short: true });
 }
 
 // With only the registration step, the main server is not started: the step has its own. The

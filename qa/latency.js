@@ -9,7 +9,7 @@ import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
+import { counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, runCommit, sliceName } from './environment.js';
 import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, lateAt, lateCalls, longCall, longEvents, serverEvents, windowClass } from './latency-core.js';
 import { serverLog } from './server-log.js';
 
@@ -592,9 +592,9 @@ try
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   report = {
-    commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    // True when the run used code that is not committed.
-    dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '',
+    // The commit, and true in dirty when the run used code that is not committed: from the
+    // adapter in a runner with no git, else from git.
+    ...runCommit(process.env, args => execFileSync('git', args, { encoding: 'utf8' })),
     source_sha256: { sql: sqlFiles('sql').concat(sqlFiles('lineage')).map(file => hash(file)).reduce((all, one) => createHash('sha256').update(all + one).digest('hex'), ''), ajv_bundle: hash('build/ajv.sql'), avro_bundle: hash('build/avro.sql') },
     packages: Object.fromEntries(['ajv', 'avro-js', 'pg'].map(name => [name, JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8')).version])),
     database: await versions(),
