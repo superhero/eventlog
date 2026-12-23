@@ -313,6 +313,84 @@ database path `bridge`. Each report has the status `complete`.
 - S1 in the quiet intervals of P2: up to 0.067 for `4,12` and up to 0.33 for `5,13`. Package
   throttles: 20 for each minute.
 
+### Pilot at the new seeds (2026-12-23)
+
+This pilot supersedes the record "Pilot (2026-12-23)" above. Reason: `be607c8` (RFC 0036, OL3,
+option A) gives the seed of `lifecycle-independent` the pages and statistics of a queue with
+work, so the queue statements use other plans from the start of each window. The old pilot ran
+on the old seeds (seed version `346f8dfc`), so its `K` and its limits are from other plans. The
+log read of the hold of 120 s stays valid, because the read size does not depend on the seed.
+
+Each run is from the commit `a0ed2bb` on `main` (tags `run/cap21-p1-c5`, `run/cap21-p3-c5` and
+`run/cap21-p2-c5`), seed version `b2b72539`, with the database on `4,12`, the generator on
+`5,13`, `--cache 4-12`, the label `reserved`, and the database path `bridge`. Each report has the
+status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
+
+| Run                                        | Result                                                                                                                                                                                                                                    |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1, closed loop, 15 s (`45f0f86b`), alone  | `lifecycle-independent`: 255.9, 394.3, 405.2, 395.9 and 388.7 commits/s at 1, 2, 4, 8 and 16 writers. Database CPU time for each event 2,966, 4,003, 4,328, 4,581 and 4,657 µs. Generator 0.05 to 0.07 core.                              |
+| P3, 2 holds of 120 s at 486/s (`8df7a21b`) | Overload. Commits 316.1 and 465.1/s, finalizations 188.9 and 241.3/s, errors 66.0 and 63.9 %, growth 0.41 and 0.64, commit p99 3.90 and 1.18 s. Database 96.6 and 95.7 % of its CPUs. Hold 1 is quiet, hold 2 is disturbed (S4 1.45 CPU). |
+| P2, 4 holds of 600 s at 203/s (`aaea787c`) | See below.                                                                                                                                                                                                                                |
+
+- `K` = 405.2/s, at 4 writers, so `C` = 8 writers. From 4 writers on, the database uses about
+  88 to 91 % of its CPUs, and more writers do not give a higher rate. `0.5K` = 203/s, `1.2K` =
+  486/s, `0.25K` = 101/s (rounded).
+- Finding: with the new seeds, `lifecycle-independent` is slower at 4 to 16 writers (`K` 405.2
+  against 471.3; CPU time for each event at 16 writers 4,657 µs, before 3,772 µs). The quiet
+  open-loop controls also cost more (median 4,393 µs at 101/s, before 3,902 µs at 118/s). The
+  queue cells of item 9 became 20 to 33 % cheaper with the same commit. P1 has one window of
+  15 s for each writer count, so this is a lead, not a verdict (backlog item 36).
+- P2: hold 1 is disturbed (S4 1.42 CPU of a neighbor). Holds 2, 3 and 4 are quiet.
+
+| P2 hold | S4       | Commits/s | Finalizations/s | Errors | Growth     | Commit p99 | Finalization p99 | Lag p99 | Database |
+| ------- | -------- | --------- | --------------- | ------ | ---------- | ---------- | ---------------- | ------- | -------- |
+| 1       | 1.42 CPU | 202.7     | 206.6           | 0.26 % | -0.0032    | 1,172 ms   | 12,084 ms        | 1.33 ms | 40.0 %   |
+| 2       | quiet    | 203.0     | 205.9           | 0      | -0.0004    | 28.9 ms    | 1,889 ms         | 1.24 ms | 34.9 %   |
+| 3       | quiet    | 203.0     | 203.0           | 0      | -0.0000014 | 14.2 ms    | 26.2 ms          | 1.09 ms | 31.0 %   |
+| 4       | quiet    | 203.0     | 203.0           | 0      | -0.0000009 | 13.6 ms    | 26.2 ms          | 1.09 ms | 31.0 %   |
+
+- Hold 1 dropped 311 arrivals. Hold 2 is quiet, but its finalizations have a p99 of 1.9 s and a
+  maximum of 5.7 s; the assignments (205.9/s) include events that were committed before the
+  held span. Generator 0.04 core in each hold.
+- Duration: each held span has 2 timed checkpoints and 7 autovacuums of `log`. The quiet holds
+  have flat 10 s rates (2,022 to 2,048 commits). The rule of 2 times `checkpoint_timeout`
+  holds. The database grows from about 63 to 442 to 460 MB in one hold.
+- Controls: 7 of the 8 controls of each type are quiet. Open loop at 101/s: 4,319 to 4,533 µs
+  for each event, median 4,393 µs, range 4.9 % of the median. Closed loop: 4,150 to 5,900 µs,
+  range 28 %, in two groups (about 4,150 to 4,200 µs with 6,450 to 6,750 events, and about
+  5,480 to 5,530 µs with about 5,000 events). So the open loop at 101/s is the control type to
+  keep. Its range is near the 5 % rule.
+- S1 in the quiet intervals of P2 and P3 (208 intervals): up to 0.084 for `4,12` and up to
+  0.49 for `5,13`. The S1 limit of `5,13` (the generator, with little CPU time) is large,
+  because of the tick noise.
+- S3 in the quiet intervals: up to 15,994,880 bytes and 460 write operations in 10 s.
+- The pilot has 7 quiet controls of each type and 3 quiet holds at `0.5K`, so it has enough
+  quiet values.
+
+#### Proposed values
+
+The recommendation of "Rules of the steady-state values", from this pilot:
+
+| Value          | Proposal                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------- |
+| Duration       | Warm-up 60 s (`autovacuum_naptime`), held span 600 s (2 times `checkpoint_timeout`).              |
+| Backlog growth | 0.83 % (5 / 600): the floor, because the largest growth of the quiet P2 holds is below 0.         |
+| Latency        | p99 from the scheduled arrival: 1,000 ms to the commit, 5,000 ms to the finalization.             |
+| Errors         | 0.17 % (1 / 600): the floor, because the largest share of the quiet P2 holds is 0.                |
+| S1             | `4,12`: 0.17. `5,13`: 0.98.                                                                       |
+| S2             | Open loop at 101/s, reference 4,392.8 µs for each event, limit 0.07.                              |
+| S3             | 31,989,760 bytes and 920 write operations in 10 s.                                                |
+| S4             | 0.05 (unchanged).                                                                                 |
+| Schedule lag   | 3.19 ms: 2 times the largest p99 of the quiet holds (1.59 ms, P3 hold 1), rounded up.             |
+| Measured run   | `lifecycle-independent`, 8 writers, rates 284, 344 and 405/s (`0.7K`, `0.85K`, `K`), control 101. |
+
+- The backlog growth and the errors use the quiet P2 holds only, as the signal limits use the
+  quiet intervals only: hold 1 lost 311 arrivals while a neighbor used 1.42 CPU. With hold 1,
+  the errors limit is 0.51 % (2 times 0.26 %); the growth limit stays at its floor.
+- Check of the values: each quiet hold at `0.5K` (holds 2, 3 and 4) passes each criterion.
+  Each hold at `1.2K` fails (errors 66.0 and 63.9 %, growth 0.41 and 0.64, finalization p99
+  above 5 s). The check passes.
+
 ## What stays open
 
 - The value of each criterion, from a pilot.

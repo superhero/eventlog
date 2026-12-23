@@ -9,6 +9,10 @@ scans. An ANALYZE gives index plans: `publish-fanout` was 26 % to 32 % faster, t
 queue cells 7 % to 19 %. Production can have the same state after a queue was empty at its
 last analyze. This is not measured in production.
 
+Evidence (2026-12-23, RFC 0065, "Pilot at the new seeds"): with the seeds of `be607c8`,
+`lifecycle-independent` is slower at 4 to 16 writers (`K` 405.2 against 471.3 commits/s; CPU
+time for each event at 16 writers 4,657 µs, before 3,772 µs). One window of 15 s, so a lead.
+
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md), "OL3: options for
   the fix (2026-12-23)"
 - **Next step:** Write an RFC for option C: list the queue statements that read
