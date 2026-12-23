@@ -74,8 +74,8 @@ export async function validatePacerBackOff(client, connectionUri, container)
     let delays;
     // The margin: a try starts about one round of 0.1 s after the end of its pause, later under
     // load. It fails after the lock wait, which lasts until the lock timeout of 20 ms of the
-    // session, and longer under load. Thus with no load the failure delay is about 0.1 s + 0.02 s
-    // = 0.12 s, and the bound of 0.5 s leaves 0.38 s for load. Under load the largest failure
+    // session, and longer under load. Thus with no load the failure delay is at most about
+    // 0.1 s + 0.02 s = 0.12 s, and the bound of 0.5 s leaves 0.38 s for load. Under load the largest failure
     // delay was 0.120 s (RFC 0066).
     try
     {

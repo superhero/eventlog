@@ -63,15 +63,17 @@ const pattern = /WARNING:\s+the pacer step/u;
 const warning = 'WARNING:  the pacer step of group g failed\n';
 const barrier = 'qa barrier 7';
 
-test('a read stops at the barrier in one chunk, and clears its timer', async () =>
+test('a read stops at the barrier in one chunk, and clears its timer', async t =>
 {
-  // The stream stays open, and the read time is 60 s. The stop must come from the barrier, and
-  // the cleared timer lets the test end.
+  // The stream stays open, and the read time is 60 s. The stop must come from the barrier.
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
   const container = fakeContainer([{ chunks: [`${warning}WARNING:  ${barrier}\n${warning}`], open: true }]);
   const start = Date.now();
   assert.deepEqual(await serverLogBefore(container, barrier, pattern, { read: 60_000 }), [warning.trim()]);
   assert.ok(Date.now() - start < 1000);
   assert.equal(container.reads, 1);
+  // The stop clears the timer of the read, so no timer of 60 s stays.
+  assert.equal(cleared.mock.callCount(), 1);
 });
 
 test('a read finds the barrier across two chunks', async () =>
