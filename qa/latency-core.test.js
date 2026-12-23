@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, blockerOf, callsFromRaw, checkpointTest, checkpointWindow, diskQuestion, firstCallsTime, fpiTimeTest, lateAt, lateCalls, longCall, longEvents, passedCalls, searchResult, serverEvents, walChanges, walMarks, windowClass } from './latency-core.js';
+import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, blockerOf, callsFromRaw, lateAt, lateCalls, longCall, longEvents, passedCalls, searchResult, serverEvents, walChanges, windowClass } from './latency-core.js';
 
 // The rules of the cause search of item 17 (RFC 0061, "Rules of the cause search"), with
 // synthetic input on each side of each limit (SOP 0021, step 7).
@@ -168,15 +168,6 @@ test('the server log gives each cancel with its context, and each checkpoint lin
   assert.equal(checkpoints.length, 2);
 });
 
-// The test of the checkpoint before each window (RFC 0061, "Rule of the test of the checkpoint
-// before each window").
-test('the WAL record marks 1, K and 2 x K commits', () =>
-{
-  assert.deepEqual(walMarks(4), [1, 4, 8]);
-  assert.deepEqual(walMarks(2), [1, 2, 4]);
-  assert.deepEqual(walMarks(1), [1, 2]);
-});
-
 test('the WAL changes have no times when track_wal_io_timing is off', () =>
 {
   const before = { wal_records: 10, wal_fpi: 2, wal_bytes: 1000, wal_buffers_full: 0, writes: 5, fsyncs: 5, write_time: 1, fsync_time: 2 };
@@ -185,87 +176,4 @@ test('the WAL changes have no times when track_wal_io_timing is off', () =>
   assert.deepEqual(walChanges(before, after, true), { wal_records: 20, wal_fpi: 5, wal_bytes: 8000, wal_buffers_full: 0, writes: 20, fsyncs: 19, write_time: 3, fsync_time: 7 });
   assert.equal(walChanges(null, after, true).wal_fpi, null);
   assert.equal(walChanges(before, { ...after, wal_fpi: null }, true).wal_fpi, null);
-});
-
-const measurement = (database, group, fpi, long = false) => ({ database, wal: { group, first_commits: fpi === null ? null : { fpi } }, long_events: long ? [{ writer: 0 }] : [] });
-const windowsOf = list => list.map(checkpointWindow);
-
-test('a window takes its group, its long events and the images of its first commits', () =>
-{
-  assert.deepEqual(checkpointWindow(measurement('bench_run_1', 'created/shared-4-held/bench_ajv', 6, true)), { database: 'bench_run_1', group: 'created/shared-4-held/bench_ajv', long: true, fpi: 6, first_ms: null });
-  assert.deepEqual(checkpointWindow({ database: 'bench_run_2', long_events: [] }), { database: 'bench_run_2', group: null, long: false, fpi: null, first_ms: null });
-});
-
-test('the hypothesis holds only above the largest value of the group with no long event', () =>
-{
-  const group = 'created/shared-4-held/bench_ajv';
-  const others = [measurement('a', group, 3), measurement('b', group, 5), measurement('c', 'nested/shared-4-held/bench_avro', 40)];
-  // One above the largest: holds. Equal to the largest: does not hold.
-  const above = checkpointTest(windowsOf([...others, measurement('d', group, 6, true)]));
-  assert.equal(above.outcome, 'holds', JSON.stringify(above));
-  assert.deepEqual(above.windows, [{ database: 'd', group, fpi: 6, others: 2, others_max: 5 }]);
-  assert.equal(checkpointTest(windowsOf([...others, measurement('d', group, 5, true)])).outcome, 'does not hold');
-  // Each window with a long event must be above: a second one at the largest value fails it.
-  assert.equal(checkpointTest(windowsOf([...others, measurement('d', group, 6, true), measurement('e', group, 4, true)])).outcome, 'does not hold');
-  // Another group does not count: 40 is in the Avro group.
-  assert.equal(checkpointTest(windowsOf([...others, measurement('d', group, 39, true)])).outcome, 'holds');
-});
-
-test('the hypothesis is not tested with no long event or no value', () =>
-{
-  const group = 'created/shared-4-held/bench_ajv';
-  assert.deepEqual(checkpointTest(windowsOf([measurement('a', group, 3)])), { outcome: 'not tested', reason: 'no window with a long event', windows: [] });
-  assert.equal(checkpointTest(windowsOf([measurement('a', group, 3), measurement('d', group, null, true)])).outcome, 'not tested');
-  assert.equal(checkpointTest(windowsOf([measurement('a', group, null), measurement('d', group, 9, true)])).outcome, 'not tested');
-  assert.equal(checkpointTest(windowsOf([measurement('a', 'other', 3), measurement('d', group, 9, true)])).outcome, 'not tested');
-});
-
-test('the time of the first K commits is the longest first call of the writers', () =>
-{
-  // The timeline of 2026-12-16: the canceled first call of writer 0 is the longest, 1000.6 ms.
-  assert.equal(firstCallsTime(timeline, 4, 4000), 1000.6);
-  assert.equal(firstCallsTime([call(0, 0, 3), call(1, 0.001, 2.001), call(0, 3, 50)], 2, 4000), 3);
-  // An unfinished first call counts to the end; a writer with no call gives null.
-  assert.equal(firstCallsTime([call(0, 0, null), call(1, 0, 2)], 2, 4000), 4000);
-  assert.equal(firstCallsTime([call(0, 0, 3)], 2, 4000), null);
-});
-
-const timed = (group, fpi, first) => ({ group, fpi, first_ms: first, long: false });
-// A group of 8 windows: 4 at the median count or below, 4 above it.
-const split = (group, upperTime, lowerTime = 5) => [3, 3, 4, 4].map(fpi => timed(group, fpi, lowerTime)).concat([9, 9, 10, 10].map(fpi => timed(group, fpi, upperTime)));
-
-test('rule 2 holds when 3 of 4 groups with both halves have an effect', () =>
-{
-  // Effect: the median of the upper half (6) is above the p75 of the lower half (5).
-  const effect = group => split(group, 6);
-  const none = group => split(group, 5);
-  const three = fpiTimeTest([...effect('a'), ...effect('b'), ...effect('c'), ...none('d')]);
-  assert.equal(three.outcome, 'holds', JSON.stringify(three));
-  assert.equal(three.groups_split, 4);
-  assert.equal(three.groups_with_effect, 3);
-  assert.deepEqual(three.groups[0], { group: 'a', windows: 8, median_fpi: 4, upper: 4, lower: 4, upper_median_ms: 6, lower_p75_ms: 5, effect: true });
-  assert.equal(fpiTimeTest([...effect('a'), ...effect('b'), ...none('c'), ...none('d')]).outcome, 'does not hold');
-  // A group with one count has no upper half, so it does not count.
-  const flat = [1, 2, 3, 4].map(time => timed('e', 7, time));
-  assert.equal(fpiTimeTest([...effect('a'), ...flat]).groups_split, 1);
-  assert.equal(fpiTimeTest([...effect('a'), ...flat]).outcome, 'holds');
-  assert.equal(fpiTimeTest(flat).outcome, 'not tested');
-  // A window with no value does not count.
-  assert.equal(fpiTimeTest([timed('f', null, 9), timed('f', 3, null)]).outcome, 'not tested');
-});
-
-test('the p75 of the lower half is the value at floor(0.75 x (n - 1))', () =>
-{
-  // Lower times 1, 2, 3, 8: the p75 is at index 2, that is 3. An upper median of 3 is no effect, 4 is.
-  const group = upper => [[3, 1], [3, 2], [4, 3], [4, 8], [9, upper], [10, upper]].map(([fpi, time]) => timed('g', fpi, time));
-  assert.equal(fpiTimeTest(group(3)).groups[0].effect, false);
-  assert.equal(fpiTimeTest(group(4)).groups[0].effect, true);
-});
-
-test('the disk question goes to the developer only when neither rule holds', () =>
-{
-  assert.equal(diskQuestion({ outcome: 'not tested' }, { outcome: 'not tested' }), true);
-  assert.equal(diskQuestion({ outcome: 'does not hold' }, { outcome: 'does not hold' }), true);
-  assert.equal(diskQuestion({ outcome: 'holds' }, { outcome: 'does not hold' }), false);
-  assert.equal(diskQuestion({ outcome: 'not tested' }, { outcome: 'holds' }), false);
 });

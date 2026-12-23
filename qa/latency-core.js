@@ -169,11 +169,6 @@ export function serverEvents(text)
   return { cancels: cancels.map(lines => lines.join('\n')), checkpoints };
 }
 
-// The test of the checkpoint before each window (RFC 0061, "Rule of the test of the checkpoint
-// before each window"). The commit counts of the WAL record of a window with K writers: 1, K
-// and 2 × K. The first commits are the first K.
-export const walMarks = writers => [...new Set([1, writers, 2 * writers])];
-
 // The change of each WAL counter of pg_stat_wal and of the WAL rows of pg_stat_io, from before
 // the window to after the drain, or null when one value is not a number. The times of
 // pg_stat_io are null when track_wal_io_timing is off: PostgreSQL does not count them.
@@ -183,77 +178,3 @@ export function walChanges(before, after, timing)
   const number = value => typeof value === 'number' && Number.isFinite(value);
   return Object.fromEntries(keys.map(key => [key, (timing || !key.endsWith('_time')) && number(before?.[key]) && number(after?.[key]) ? after[key] - before[key] : null]));
 }
-
-// A window of the test: { group, long, fpi }. group: the section, the condition and the
-// template. long: the window has a long event of R1. fpi: the count of full-page images of the
-// database copy in the first commits, or null when it is not known.
-export function checkpointWindow(measurement)
-{
-  return { database: measurement.database, group: measurement.wal?.group ?? null, long: (measurement.long_events?.length ?? 0) > 0, fpi: measurement.wal?.first_commits?.fpi ?? null, first_ms: measurement.wal?.first_calls_ms ?? null };
-}
-
-// The outcome: holds when each window with a long event has more full-page images in its
-// first commits than the largest value of the windows of its group with no long event. does
-// not hold when one has a count at or below that value. not tested when no window has a long
-// event, or such a window or its group has no value.
-export function checkpointTest(windows)
-{
-  const known = value => typeof value === 'number' && Number.isFinite(value);
-  const judged = windows.filter(window => window.long).map(window =>
-  {
-    const others = windows.filter(other => !other.long && other.group !== null && other.group === window.group && known(other.fpi)).map(other => other.fpi);
-    return { database: window.database, group: window.group, fpi: window.fpi, others: others.length, others_max: others.length ? Math.max(...others) : null };
-  });
-  if (!judged.length) return { outcome: 'not tested', reason: 'no window with a long event', windows: judged };
-  if (judged.some(window => !known(window.fpi) || window.others_max === null)) return { outcome: 'not tested', reason: 'a window with a long event or its group has no value', windows: judged };
-  return { outcome: judged.every(window => window.fpi > window.others_max) ? 'holds' : 'does not hold', reason: null, windows: judged };
-}
-
-// Rule 2 of the test, which needs no long event: the time of the first K commits of a window,
-// the largest length of the first call of each writer (an unfinished call counts to end).
-// null when a writer has no call.
-export function firstCallsTime(calls, writers, end)
-{
-  const lengths = Array.from({ length: writers }, (_, writer) =>
-  {
-    const first = calls.filter(call => call.writer === writer).sort((a, b) => a.submitted - b.submitted)[0];
-    return first ? (first.ended ?? end) - first.submitted : null;
-  });
-  return lengths.some(length => length === null) ? null : Math.max(...lengths);
-}
-
-// A value at a fraction of the sorted values: the value at the index floor(fraction × (n − 1)).
-const at = (values, fraction) =>
-{
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(fraction * (sorted.length - 1))];
-};
-
-// Rule 2: in each group, the windows split at the median count of full-page images: the upper
-// half above the median, the lower half at or below it. A group has an effect when the median
-// first-K time of the upper half is above the p75 of the lower half. holds when at least 3 of 4
-// of the groups with both halves have an effect. not tested when no group has both halves.
-// A window is { group, fpi, first_ms }; a window with no value does not count.
-export function fpiTimeTest(windows)
-{
-  const known = value => typeof value === 'number' && Number.isFinite(value);
-  const groups = new Map();
-  for (const window of windows.filter(one => one.group !== null && known(one.fpi) && known(one.first_ms))) groups.set(window.group, [...groups.get(window.group) ?? [], window]);
-  const judged = [...groups].map(([group, members]) =>
-  {
-    const middle = at(members.map(one => one.fpi), 0.5);
-    const upper = members.filter(one => one.fpi > middle).map(one => one.first_ms);
-    const lower = members.filter(one => one.fpi <= middle).map(one => one.first_ms);
-    const both = upper.length > 0 && lower.length > 0;
-    const upperMedian = both ? at(upper, 0.5) : null;
-    const lowerP75 = both ? at(lower, 0.75) : null;
-    return { group, windows: members.length, median_fpi: middle, upper: upper.length, lower: lower.length, upper_median_ms: upperMedian, lower_p75_ms: lowerP75, effect: both ? upperMedian > lowerP75 : null };
-  }).sort((a, b) => a.group < b.group ? -1 : 1);
-  const split = judged.filter(one => one.effect !== null);
-  const effects = split.filter(one => one.effect).length;
-  const outcome = split.length === 0 ? 'not tested' : 4 * effects >= 3 * split.length ? 'holds' : 'does not hold';
-  return { outcome, groups_split: split.length, groups_with_effect: effects, groups: judged };
-}
-
-// The disk question goes to the developer only when neither rule holds.
-export const diskQuestion = (first, second) => first.outcome !== 'holds' && second.outcome !== 'holds';

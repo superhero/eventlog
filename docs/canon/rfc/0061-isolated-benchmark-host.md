@@ -1004,6 +1004,13 @@ adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
   neighbor on the shared disk, and 75 windows of the class `IO:WalSync` against 17 in S2,
   which ran alone. No limit changes. The defect of the measure is recorded here. It needs no
   fix for item 17, because no latency run is left.
+- **Correction of 2026-12-23, after the review.** The defect also makes the values of each
+  later latency report not valid. Thus `qa/latency.js` no longer records the marks 1, K and
+  2 × K, `first_commits`, `first_calls_ms` or `checkpoint_test`. It prints no line of the
+  checkpoint test. The rules and their functions are removed from `qa/latency-core.js`. The
+  record of the whole range and of the range before the window stays, because it needs no
+  commit record. Its `commits` column has the same defect, and the comment in
+  `qa/latency.js` says so.
 
 ### Pilot P of the capacity reference (2026-12-23)
 
