@@ -25,4 +25,5 @@ window. Item `instrument-cost` (RFC 0072) measured only the reads of the cgroup 
 | Time     | 125 minutes for each adapter run | 60 minutes for one run        | unknown      |
 | I/O      | none                             | the commits of the workload   | unknown      |
 
-- `qa/capacity.js` is the source of the seed version. A change to it builds new seeds.
+- The seed version is a hash of `seedTemplate` and `aggregatePartitions` in `qa/capacity.js`.
+  A change to them builds new seeds.

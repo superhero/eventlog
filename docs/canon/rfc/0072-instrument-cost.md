@@ -314,6 +314,11 @@ The collector is `host` ("Decision on the collector"). No edge read keeps `exec`
   change. Each paused or idle window of 20 s had 2 `exec` reads, about 2 × 18,444 µs of
   database CPU (the idle median), so about 0.18 % of one core. Net shares (a state less
   `paused`) and ratios cross this change, because each state of a run had the same reads.
+- **Correction (2026-12-23, after the check run):** the 0.18 % above used the cost of the
+  `exec` state of the idle cell, which reads 15 files with `sh`. The meter read only
+  `cat cpu.stat`. The check run gives a difference of 0.059 % of one core from RFC 0070, with
+  the limits that "Check run" gives.
+- `qa/plv8-threads.js` keeps its `pg_read_file` reads: it reads counts and sizes, not a span.
 - **Tests** (`qa/environment.test.js`): a record of `sql` or `exec` with `CPUSET` is a problem,
   at the start and at the end, and not with no `CPUSET`; `runCollector`; `counterDelta`, with
   a value that is not known and a counter that went down.
@@ -627,7 +632,8 @@ node .agents/qa/swarm.js micro job-interval instrument-job-interval-2026-12-23a 
   --cpuset 4,12 --cgroup-parent bench.slice --max-load 8
 ```
 
-The developer gave `--max-load 8`, not the 12 of `R`, because no other item ran on sds-01.
+The coordinator of the session gave `--max-load 8`, not the 12 of `R`: no other item ran on
+sds-01.
 
 - **Environment:** no problem, `reserved` at the start and the end, the gate passed with
   shares of 0 % on `4` and `12`, an empty `neighbors_end`, no OOM kill, image
@@ -644,18 +650,22 @@ The developer gave `--max-load 8`, not the 12 of `R`, because no other item ran 
 | `alter_job` (net)                      | 0.037 % (0.032 to 0.039)               | 0.077 % (0.049 to 0.084)      |
 | `fixed_skip` (net)                     | 0.384 % (0.363 to 0.385)               | 0.798 % (0.392 to 0.883)      |
 
-- **The paused share decreased by 0.059 % of one core**, about 11.8 ms of database CPU in a
-  window of 20 s, so about 5.9 ms for each `exec` of `cat cpu.stat`. This is less than the
-  18,444 µs of the idle cell, which read 15 files with `sh` in one `exec`. This agrees with
-  "What does not cross this change": absolute shares do not compare across the change.
-- **Not explained:** in rows 1 and 2 the net shares are near those of RFC 0070 (`alter_job`
-  0.049 % and 0.036 %, `fixed_skip` 0.392 % and 0.397 %). From row 4 to row 8, the absolute
-  share of the two job states is about two times that of rows 1 and 2 (`fixed_skip` 0.84 % to
-  0.95 %, against 0.41 % and 0.42 %), and that of `paused` and `control` is not. Each state
-  had the same 2 `host` reads, which use no CPU of the database, so the reads do not cause the
-  step. The run of RFC 0070 had one such row (`fixed_skip`, row 8: 0.856 %). The check run does
-  not find the cause. Its purpose is the collector and the control, not the cost of the job
-  states.
+- **The median paused share is 0.059 % of one core lower** than in RFC 0070. This is a
+  difference between two runs, at other commits, on other days and with other neighbors, not
+  a measured cost: in the check run itself, `paused` goes from 0.019 % to 0.044 %. If it came
+  only from the 2 `exec` reads of a window of 20 s, each read used about 5.9 ms. The `exec`
+  state of the idle cell read 15 files with `sh` in one `exec` (18,444 µs). Absolute shares do
+  not compare across the change ("What does not cross this change").
+- **Two levels, not explained:** from row 4 to row 8, the absolute share of each state is
+  about two times that of rows 1 and 2: `paused` 0.037 % to 0.044 % against 0.019 %, `control`
+  0.038 % to 0.044 % against 0.019 % and 0.030 %, `alter_job` 0.120 % to 0.148 % against
+  0.055 % and 0.068 %, `fixed_skip` 0.84 % to 0.95 % against 0.41 % and 0.42 %. Row 3 has
+  `paused` 0.090 %. So the CPU of the whole database increases, not only that of the job
+  states. In rows 1 and 2 the net shares are near those of RFC 0070 (`alter_job` 0.049 % and
+  0.036 %, `fixed_skip` 0.392 % and 0.397 %). Each state had the same 2 `host` reads, which use
+  no CPU of the database. The windows have no frequency (rule 11), so the run cannot show if
+  the frequency changed. The check run does not find the cause. Its purpose is the collector
+  and the control.
 - **Time:** 14 minutes 25 s for the adapter (RFC 0070: 852 s). Database memory peak 120 MiB.
 
 ### Record of the item
