@@ -69,13 +69,14 @@ export async function validatePacerBackOff(client, connectionUri, container)
         { started, failed, number, until },
       ) => [number, (started - tries[0].failed) / 1e6, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]),
     );
-    // Times in seconds after the failure of try 1.
-    console.log(`Pacer back-off: [try, start, failure, pause] ${seen}`);
+    // Times in seconds after the failure of try 1, and the pause in seconds (RFC 0066).
+    console.log(`Pacer back-off: [try, start (s after the failure of try 1), failure (s after the failure of try 1), pause (s)] ${seen}`);
     let delays;
     // The margin: a try starts about one round of 0.1 s after the end of its pause, later under
-    // load. It fails after the lock wait, which is at most the lock timeout of 20 ms of the
-    // session. So 0.5 s is the bound on the failure. Under load the largest failure delay was
-    // 0.119 s (RFC 0066).
+    // load. It fails after the lock wait, which lasts until the lock timeout of 20 ms of the
+    // session, and longer under load. Thus with no load the failure delay is about 0.1 s + 0.02 s
+    // = 0.12 s, and the bound of 0.5 s leaves 0.38 s for load. Under load the largest failure
+    // delay was 0.120 s (RFC 0066).
     try
     {
       delays = checkPacerTries(tries, planned, { lateBelow: 0.5 });
@@ -88,16 +89,16 @@ export async function validatePacerBackOff(client, connectionUri, container)
     // the failure delay.
     const { start, failure } = delays;
     console.log(
-      `Pacer back-off: [try, start delay, failure delay] ${
+      `Pacer back-off: [try, start delay (s), failure delay (s)] ${
         JSON.stringify(start.map((late, index) => [index + 2, late / 1e6, failure[index] / 1e6]))
       }`,
     );
     console.log(
-      `Pacer back-off: largest delay after a pause ${(Math.max(...failure) / 1e6).toFixed(6)} s at the failure, ${
+      `Pacer back-off: largest failure delay ${(Math.max(...failure) / 1e6).toFixed(6)} s, largest start delay ${
         (Math.max(...start) / 1e6).toFixed(6)
-      } s at the start (smallest ${(Math.min(...start) / 1e6).toFixed(6)} s), try ${tries.length} at ${
+      } s (smallest ${(Math.min(...start) / 1e6).toFixed(6)} s), try ${tries.length} fails ${
         ((tries.at(-1).failed - tries[0].failed) / 1e6).toFixed(6)
-      } s`,
+      } s after the failure of try 1`,
     );
     assert.equal(
       warnings.length,

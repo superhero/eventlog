@@ -54,8 +54,8 @@ export async function validatePacerFailingSchedule(client, connectionUri, contai
     await runner.query('SET client_min_messages = debug1;');
     const error = await runner.query("CALL consumer_queues_pace (INTERVAL '45 seconds');").then(() => null, failure => failure);
     const seen = JSON.stringify(tries.map(({ started, failed, number, until }) => [number, (started - tries[0].failed) / 1e6, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]));
-    // Times in seconds after the failure of try 1.
-    console.log(`Pacer failing schedule: [try, start, failure, pause] ${seen}`);
+    // Times in seconds after the failure of try 1, and the pause in seconds (RFC 0066).
+    console.log(`Pacer failing schedule: [try, start (s after the failure of try 1), failure (s after the failure of try 1), pause (s)] ${seen}`);
     assert.ok(cancelled, `the run reached try ${planned.length} before its end: ${seen}`);
     assert.equal((await cancelled).rows[0].cancelled, true, 'the probe cancelled the run');
     assert.equal(error?.code, '57014', `the run ends with the cancel, not with an error of its own: ${error?.message}`);

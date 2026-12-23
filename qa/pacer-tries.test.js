@@ -40,6 +40,17 @@ test('a try that starts 1 us after the end of the pause passes (c)', () =>
   assert.deepEqual(checkPacerTries(tries(200_001), planned).start, [1]);
 });
 
+test('with 3 tries, try 3 starts at the end of pause 2, not of pause 1 (m)', () =>
+{
+  // Pause 1 ends at 200,000 µs, and pause 2 ends at 620,000 µs. Try 3 at 619,999 µs is after the
+  // end of pause 1, so a check against pause 1 lets it pass.
+  const three = start => [one(-20_000, 0, 1, 200_000), one(200_000, 220_000, 2, 620_000), one(start, 640_000, 3, 1_440_000)];
+  const longer = [0.2, 0.4, 0.8];
+  assert.throws(() => checkPacerTries(three(619_999), longer), /try 3 starts 0\.000001 s before the pause of try 2 ends/u);
+  assert.deepEqual(checkPacerTries(three(620_000), longer), { start: [0, 0], failure: [20_000, 20_000] });
+  assert.deepEqual(checkPacerTries(three(620_001), longer).start, [0, 1]);
+});
+
 test('the old message, with no start time, fails with the try number (d)', () =>
 {
   const old = pacerTry(`the pacer ${item} failed at ${text(220_000)}, try 2: the next try is not before ${text(620_000)}`, item);
