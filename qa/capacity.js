@@ -10,10 +10,10 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, signalLimits as openLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
-import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
+import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, reservationFacts, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -1012,10 +1012,19 @@ function openSend(test, connections)
 }
 // The drain condition of a lifecycle: each committed event is finalized, and the consumers have no
 // open call.
+// runLoop asks only when no arrival waits or is in flight, so no commit comes later: the list of
+// the committed events that are not finalized is made one time, and gets shorter.
 function openSettled(test, loop)
 {
   const active = context;
-  return () => !active.consumer_work && (!test.lifecycle || loop.records.every(record => record.outcome !== 'committed' || active.finalized.has(record.event_id)));
+  let open = null;
+  return () =>
+  {
+    if (active.consumer_work) return false;
+    if (!test.lifecycle) return true;
+    open = (open ?? loop.records.filter(record => record.outcome === 'committed')).filter(record => !active.finalized.has(record.event_id));
+    return open.length === 0;
+  };
 }
 // A new copy of the template for a hold or a control: the contracts of the writers above
 // capacity-3, the writer connections, the consumers and the warm-up calls of prepare. The caller
@@ -1171,11 +1180,16 @@ async function openHold(test, count, variant, next, times, applies)
     for (const type of options.control) controls.push(await openControl(test, count, variant, type, 'after'));
     const databaseCpu = cpuUse(span.database_before, span.database_after, report.environment.allocation);
     const hold = holdReport({ records: loop.records, from, to, rate: next.rate, lifecycle: test.lifecycle, criteria: steadyState, applies, intervals: span.intervals, controls: controlRatios(controls, controlReference),
-      limits: openLimits, generator: { cores: span.generator_cores, quota: report.environment.generator_cpu_quota }, database: { cores: databaseCpu?.cpu_seconds_per_second ?? null, cpus: report.environment.allocation.logical_cpus }, lagLimit: scheduleLagLimit,
+      limits: disturbanceLimits, generator: { cores: span.generator_cores, quota: report.environment.generator_cpu_quota }, database: { cores: databaseCpu?.cpu_seconds_per_second ?? null, cpus: report.environment.allocation.logical_cpus }, lagLimit: scheduleLagLimit,
       invalid: stored.count !== active.events.size ? ['log_count_differs'] : [] });
     const flags = [...hold.flags];
-    if (report.environment.database_path?.flag) flags.push(report.environment.database_path.flag);
-    if (logRead?.error) flags.push(logRead.log ? 'lifecycle_report_failed' : 'lifecycle_count_failed');
+    if (report.environment.database_path?.flag) flags.push('proxy_in_path');
+    const reserved = report.environment.reservation_start.flags;
+    if (reserved.includes('no_cpuset')) flags.push('no_cpuset');
+    if (reserved.includes('generator_not_reserved')) flags.push('generator_not_reserved');
+    if (reserved.includes('generator_list_changed')) flags.push('generator_list_changed');
+    if (logRead?.error && logRead.log) flags.push('lifecycle_report_failed');
+    if (logRead?.error && !logRead.log) flags.push('lifecycle_count_failed');
     if (stored.count !== active.events.size) flags.push('log_count_differs');
     if (drain.abandoned) flags.push('drain_abandoned');
     if (!span.database_before || !span.database_after) flags.push('database_resource_counters_unavailable');
@@ -1327,7 +1341,10 @@ try
   report.environment.generator = generatorRecord(expand(options.limits.cpuset) ?? []);
   // The checks before the database starts (SOP 0019). The report keeps their result.
   // An open-loop run with a limit that it cannot judge stops before the database starts.
-  const refusals = options.rates ? openRefusals({ limits: openLimits, reference: controlReference, control: options.control }) : [];
+  // A measured run needs CPUSET and a reserved generator; a pilot only flags each hold.
+  const reservation = options.rates ? reservationFacts({ pilot: isPilot(steadyState), cpuset: options.limits.cpuset, start: report.environment.generator }) : { refusals: [], flags: [] };
+  report.environment.reservation_start = reservation;
+  const refusals = options.rates ? [...openRefusals({ limits: disturbanceLimits, reference: controlReference, control: options.control }), ...reservation.refusals] : [];
   if (refusals.length) throw new Error(`the open loop: ${refusals.join('; ')}`);
   report.environment.preflight = await preflight(options.limits);
   report.environment.isolation = report.environment.preflight.isolation.label;
@@ -1431,7 +1448,7 @@ try
     const generatorCheck = generatorFacts(expand(options.limits.cpuset) ?? [], { strict: true });
     if (generatorCheck.problems.length) throw new Error(`the CPUs of the generator: ${generatorCheck.problems.join('; ')}`);
     openPairs = Object.fromEntries([[options.limits.cpuset, cgroupDirectory(container.getId(), options.limits.cgroupParent)], [generatorCheck.cpus, ownCgroup()]].filter(([cpus]) => cpus));
-    report.open = { pilot: isPilot(steadyState), criteria: steadyState, limits: openLimits, schedule_lag_limit: scheduleLagLimit, control_reference: controlReference, control: options.control, queue: options.queue, runs: [] };
+    report.open = { pilot: isPilot(steadyState), criteria: steadyState, limits: disturbanceLimits, schedule_lag_limit: scheduleLagLimit, control_reference: controlReference, control: options.control, queue: options.queue, runs: [] };
     for (const test of workloads(options.profile, options.only)) await measureOpen(test);
   }
   else for (let repetition = 1; repetition <= (options.plansOnly ? 1 : options.repetitions); repetition++)
@@ -1452,9 +1469,15 @@ try
       else for (const count of levels) for (const variant of variants) await measure(test, count, repetition, variant);
     }
   }
+  // The CPU list of the generator again at the end (RFC 0065): a change refuses a measured run,
+  // and flags each hold of a pilot.
+  const reservationEnd = options.rates ? reservationFacts({ pilot: isPilot(steadyState), cpuset: options.limits.cpuset, start: report.environment.generator, end: generatorFacts(expand(options.limits.cpuset) ?? []) }) : null;
+  report.environment.reservation_end = reservationEnd;
+  if (reservationEnd?.flags.includes('generator_list_changed')) for (const measurement of report.measurements) if (measurement.kind === 'open') measurement.flags.push('generator_list_changed');
   // The report stays, so the reader sees the cause of a problem. A run with a problem is not
   // complete, so make bench-compare refuses it.
   await finishEnvironment(options.limits, report.environment, { read: environment, neighbors: () => otherContainers(options.limits, [container.getId()]) });
+  if (reservationEnd?.refusals.length) report.environment.problems.push(`the reservation of the generator at the end: ${reservationEnd.refusals.join(', ')}`);
   finishGenerator(report.environment, options.limits);
   if (report.environment.problems.length) throw new Error(`the environment differs from the limits: ${report.environment.problems.join('; ')}`);
   report.status = 'complete';

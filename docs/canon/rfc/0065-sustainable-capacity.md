@@ -134,12 +134,12 @@ sds-01 has one L3 of 16 MiB, no RDT, one NVMe disk, and turbo on. `fsync` and
 A hold is `disturbed` when one signal is above its limit. Each measure is the largest value of a
 10 s interval in the held span.
 
-| Signal | Measure                                                                                                                                  | Limit                                                          |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| S1     | For each pair: the busy time (`/proc/stat`) less the CPU time of its container, divided by that CPU time                                 | 2 times the largest quiet pilot value, up to a whole percent   |
-| S2     | A control before and after the hold: database CPU time for each committed event, divided by the reference                                | 1 ± 2 times the largest quiet deviation, up to a whole percent |
-| S3     | Write bytes and write operations of all other cgroups (`io.stat` of `system.slice`, `user.slice`, the other containers of `bench.slice`) | 2 times the largest quiet pilot value                          |
-| S4     | CPU time of each other container of `bench.slice`                                                                                        | 5 % of one CPU (an idle container uses 0.12 %, RFC 0061)       |
+| Signal | Measure                                                                                                                                  | Limit                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| S1     | For each pair: the busy time (`/proc/stat`) less the CPU time of its container, divided by that CPU time                                 | For each pair: 2 times its largest quiet pilot value, up to a whole percent |
+| S2     | A control before and after the hold: database CPU time for each committed event, divided by the reference                                | 1 ± 2 times the largest quiet deviation, up to a whole percent              |
+| S3     | Write bytes and write operations of all other cgroups (`io.stat` of `system.slice`, `user.slice`, the other containers of `bench.slice`) | 2 times the largest quiet pilot value                                       |
+| S4     | CPU time of each other container of `bench.slice`                                                                                        | 5 % of one CPU (an idle container uses 0.12 %, RFC 0061)                    |
 
 - An interval is quiet when each S4 value is known and below its limit. An interval with no S4
   record, or with a value that is not known, is not quiet. The pilot takes each limit from quiet
@@ -157,6 +157,12 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   interval with no other container in the slice gives an S4 of 0.
 - A run with an S2 limit and no control of the reference type in `CONTROL` stops before the
   database starts.
+- S1 has one limit for each CPU pair, because its noise depends on the CPU time of the pair
+  (see below). A pair with no known quiet value has no limit, and its S1 only records.
+- A run with a criterion value needs `CPUSET` and a generator with the label `reserved`, else it
+  stops before the database starts. The run reads the CPU list of the generator again at the
+  end; a change is a problem of the run. A pilot only flags each hold (`no_cpuset`,
+  `generator_not_reserved`, `generator_list_changed`).
 - Records only: the frequency each second, the thermal counters, and the I/O pressure of the
   database.
 - S1 and the tick (smoke of 2026-12-23, run `0638f21e`, commit `a86619a`, tag
@@ -200,12 +206,14 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
 - A hold whose log does not have each committed event one time (`log_count_differs`) is not
   valid, whatever its verdict.
 - The open work: for a lifecycle workload, the commits less the finalizations; for an append
-  workload, the admitted arrivals less the commits.
+  workload, the admitted arrivals less the arrivals that ended (committed, rejected or failed),
+  each at the time that it ended.
 - The verdict judges the criteria of the workload: an append workload has no finalization
   criterion. A criterion of the workload with no measure fails.
 - The limit of a hold that is not held: `generator` (a generator flag), else `database` (90 % of
-  its logical CPUs or more), else `connections` (dropped arrivals), else `not known` with the
-  failed criteria.
+  its logical CPUs or more), else `connections or storage` (dropped arrivals: each connection
+  was busy and the queue full, for example because each commit waited for a slow flush), else
+  `not known` with the failed criteria.
 - The generator is the limit when it is `generator_limited`, or `generator_schedule_late`: the
   p99 of the schedule lag is above 2 times the largest quiet pilot value, and at least 2 ms.
 - Sweep: the rates in ascending order, each one time. Stop at the first hold that is not held.
