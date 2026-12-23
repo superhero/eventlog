@@ -6,18 +6,16 @@ or about 1.24 ms of database CPU for each event. Both quick runs flag them again
 full run.
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
-- **Stopped:** 2026-12-22, the limit of the cycle (SOP 0020).
+- **Started:** 2026-12-23
 - **Next step:** Run stage 1 one more time (`ol3-r-13` and later) on `6,14` at the run commit
-  `86844aa`, judge L3, and then write the options for the fix (RFC 0036, "OL3: result of the
-  smoke and stages 1 to 3"). The cause of the switch of `publish-fanout` is confirmed.
+  `86844aa`, and judge L3. Then run the pair at the quota for `publish-single-group` and
+  `publish-patterns-10000`, and write the options for the fix (RFC 0036, "OL3: result of the
+  smoke and stages 1 to 3", "Where the work continues").
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
-- **Estimate:** 2 days.
-  - 4 hours: run the cells through the adapter on the reserved pair `6,14` (RFC 0036,
-    "OL3: revision of 2026-12-22, before the first run").
-  - 6 hours: compare the plans and statements, and find the cause.
-  - 4 hours: make a fix or explain the flag, and run the cells again.
-  - 2 hours: record the result in RFC 0036.
-  - Process time: about 2.5 hours serial for the runs of stages 1 to 3 and 5, and the
-    resource table, in the revision. Stage 4: not known before the decision.
-  - AI work: 300k to 500k tokens.
+- **Estimate:**
+  - Process time: about 2.5 hours serial for the runs of stages 1 to 3 and 5 (RFC 0036, "OL3:
+    revision of 2026-12-22, before the first run"). Measured: 34 reports of stages 1 to 3 in
+    2795 s, 30 to 100 s each ("OL3: result of the smoke and stages 1 to 3"). The rest: 10 to
+    13 runs of stage 1, 8 runs at the quota, stage 5. Stage 4: not known before the decision.
+  - AI work: 300k to 500k tokens for each cycle. Used: unknown.

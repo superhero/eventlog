@@ -511,10 +511,24 @@ valid by L1 (`complete`, no environment problem, `reserved` at the start and the
   `publish-single-group` has 3 slow samples, so it is also not "not reproduced".
 - The 3 slow samples of `publish-single-group` (3048 and 4571 in `ol3-r-07`, 3651 in
   `ol3-r-09`) are in runs with the `bench` neighbor on `5,13`. In the same runs H and P are
-  also higher. The four runs alone have a spread below 1 % in each cell.
+  also higher. In the four runs alone, the spread of each cell (maximum less minimum, over the
+  minimum) is below 1.5 %, without the `publish-fanout` sample with the autoanalyze (below).
+
+| Cell                         | Alone: median (range), 12 samples              | With the neighbor: median (range), 18 samples | Ratio of the medians |
+| ---------------------------- | ---------------------------------------------- | --------------------------------------------- | -------------------- |
+| H `publish-no-subscriptions` | 271 (269 to 273), spread 1.42 %                | 287 (271 to 383)                              | 1.057                |
+| `publish-single-group`       | 2432 (2425 to 2446), spread 0.83 %             | 2568 (2438 to 4571)                           | 1.056                |
+| `publish-fanout`             | 9105 (9058 to 9148), 11 samples, spread 0.98 % | 9305 (9031 to 9676)                           | 1.022                |
+| `publish-patterns-10000`     | 2435 (2427 to 2442), spread 0.63 %             | 2560 (2430 to 2823)                           | 1.051                |
+| P `publish-history-1000`     | 1973 (1963 to 1980), spread 0.89 %             | 2123 (1968 to 2229)                           | 1.076                |
+
+"Alone" is `ol3-r-01`, `-02`, `-11` and `-12`. "With the neighbor" is the six runs with the
+`bench` run on `5,13` that count (`ol3-r-03`, `-04`, `-06`, `-07`, `-09` and `-10`). The
+neighbor makes the medians 2 % to 8 % higher, and one sample 88 % higher (4571 against 2432).
+
 - **The other mode.** On this host the frozen seed (`reltuples` 0 for `consumer_queues`) is
   the usual mode, and the faster mode follows an analyze. Thus F, the third lowest sample, is
-  in the usual mode, and L2 counts a sample of the other mode as fast. One sample shows it:
+  in the usual mode, and L2 counts a sample of the other mode as fast. One sample shows this:
   `ol3-r-11`, `publish-fanout`, repetition 3, 6216 against 9106 and 9127 (ratio 1.46, the
   ratio of the M5 modes of fanout, 5.7 / 3.9). In that window autovacuum analyzed
   `consumer_queues` at 732 ms (`autoanalyzed_at_ms`) and `log` at 711 ms. `reltuples` of
@@ -529,8 +543,11 @@ valid by L1 (`complete`, no environment problem, `reserved` at the start and the
 - L4 does not apply: no cell has 4 slow samples. The record says "forced only".
 
 **Stage 2, plans with no probe.** `ol3-explain-1` (receipt `3b893047`) and `ol3-explain-2`
-(`1998f7c3`), both alone, with no autoanalyze in any window. Each queue cell has the same
-shapes in all its samples. In `publish-fanout` (`ol3-explain-2`, repetition 1):
+(`1998f7c3`), both alone, with no autoanalyze in any window. All samples of a queue cell
+have the same 8 shapes. In 2 of the 6 samples of `publish-fanout` and of
+`publish-patterns-10000`, the pass also sampled 1 to 3 more shapes. These also read
+`consumer_queues` with sequential scans. Only the read of waiting work uses an index
+(`consumer_queues_waiting`). In `publish-fanout` (`ol3-explain-2`, repetition 1):
 
 - the consumer choice: `Limit > Sort > Nested Loop Anti Join > Nested Loop > Nested Loop >
   Seq Scan on consumers registered > Aggregate > Seq Scan on consumer_queues queued`;
@@ -540,8 +557,8 @@ shapes in all its samples. In `publish-fanout` (`ol3-explain-2`, repetition 1):
   Seq Scan on connections_closed recorded`.
 
 Each sequential scan reads all rows of the queue of the run, so the cost of each event grows
-while the queue grows in the window. This agrees with the commits in each second of the slow
-fanout samples.
+while the queue grows in the window. The commits in each second of the slow fanout samples
+show the same.
 
 **Stage 3, the H1 pair.** Arm N: `ol3-probe-none-1` to `-4`. Arm A: `ol3-probe-analyze-1` to
 `-4`. Order N, A, A, N, N, A, A, N. All 8 runs alone, all valid by L1.
@@ -557,8 +574,8 @@ fanout samples.
 - Arm N has one mode in each cell. Thus H1 is not rejected.
 - In arm A, each sample of the three cells is below each sample of arm N. The ratio of
   `publish-single-group` and `publish-patterns-10000` is below 1.25, so L5 gives "no
-  decision". The revision expects this: the pair finds a switch only when the modes differ by
-  1.28 or more, because the window before the analyze is in the usual mode.
+  decision". The revision tells this before the run: the pair finds a switch only when the
+  modes differ by 1.28 or more, because the window before the analyze is in the usual mode.
 
 **Stage 2, plans of the arms, after the switch.** `ol3-explain-none-1` (arm N) and
 `ol3-explain-analyze-1` (arm A), both alone. In arm A, `probe_analyze.started_ms` was 500 to
@@ -578,8 +595,28 @@ arm N. L4 does not apply (fewer than 4 slow samples, "forced only"). The switch:
 statements of the PL/pgSQL functions plan with the statistics of an empty `consumer_queues`
 (`reltuples` 0) and read the whole queue with sequential scans, so the cost of each event
 grows with the queue. An ANALYZE of `consumer_queues` in the window (autovacuum, or the
-probe) gives index plans, and the cost of each event falls by about 26 % (arm A against arm
-N, with 10 % of the window before the analyze) to 32 % (the sample of `ol3-r-11`).
+probe) gives index plans, and the cost of each event falls.
+
+**Arm A has more than one level.** The plan after the analyze depends on the statistics at
+the time of the analyze (`reltuples` of `consumer_queues` after the window: 192 to 368). Each
+level has its own counts of scans and its own set of queue indexes (24 samples of arm A):
+
+| Cell                     | Level (µs)   | Samples | Sequential scans of the queue | Index scans of the queue | Other queue indexes                                                                                   |
+| ------------------------ | ------------ | ------- | ----------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `publish-fanout`         | 6169 to 6326 | 15      | 2880 to 3778                  | 35701 to 48471           | `pkey`, mostly `unconfirmed_aggregate`, in some samples `unconfirmed_consumer` or `unconfirmed_group` |
+| `publish-fanout`         | 6727 to 6804 | 9       | 9209 to 10118                 | 25273 to 25832           | `pkey`, in 3 samples `unconfirmed_aggregate`                                                          |
+| `publish-single-group`   | 1975 to 1990 | 5       | 2327 to 2387                  | 24211 to 24703           | `pkey`, `unconfirmed_consumer`, `unconfirmed_event`                                                   |
+| `publish-single-group`   | 2089 to 2104 | 9       | 5589 to 5935                  | 19455 to 19779           | `unconfirmed`                                                                                         |
+| `publish-single-group`   | 2172 to 2174 | 2       | 9561 to 9602                  | 14844 to 14861           | `pkey`                                                                                                |
+| `publish-single-group`   | 2253 to 2270 | 8       | 12451 to 12635                | 10855 to 11126           | none                                                                                                  |
+| `publish-patterns-10000` | 1979 to 1988 | 5       | 2307 to 2397                  | 24280 to 24797           | `pkey`, `unconfirmed_consumer`, `unconfirmed_event`                                                   |
+| `publish-patterns-10000` | 2083 to 2099 | 7       | 5717 to 5877                  | 19481 to 19717           | `unconfirmed`                                                                                         |
+| `publish-patterns-10000` | 2160 to 2173 | 5       | 9559 to 9743                  | 14799 to 15099           | `pkey`                                                                                                |
+| `publish-patterns-10000` | 2254 to 2267 | 7       | 12450 to 12683                | 10952 to 11089           | none                                                                                                  |
+
+All levels use `last_assigned`, `last_confirmed` and `waiting` (the names drop the prefix
+`consumer_queues_`). In `publish-fanout`, the two levels are about 32 % and 26 % below the
+median of arm N. The sample of `ol3-r-11` (autovacuum at 732 ms) is at the lower level, 32 %.
 
 **Stage 3, the pair repeated.** For the two cells with "no decision": `ol3-probe-none-5` to
 `-8` and `ol3-probe-analyze-5` to `-8`, in the same order, all alone and valid. With 24
@@ -595,14 +632,42 @@ samples for each arm:
 
 **Where the work continues.** L3 of stage 1 is "no decision", so stage 1 runs one more time
 (`ol3-r-13` and later, the same options). A second "no decision" continues as "not
-reproduced", and then the pair shows a switch in `publish-fanout`: the cause is real and
-rare, and the record gives the frequency of stage 1. Then commit 4 writes the options for the
-fix and one recommendation, with `Next step: The developer decides where the fix goes`.
+reproduced". Then:
+
+- `publish-fanout`: the pair shows a switch, so the cause is real and rare. The record gives
+  the frequency of stage 1.
+- `publish-single-group` and `publish-patterns-10000`: the pair shows no switch, so the pair
+  runs one time with `--cpu 0.5`, the condition of M5 ("Branch 'not reproduced'"):
+  `ol3-probe-q-none-1` to `-4` and `ol3-probe-q-analyze-1` to `-4`, in the order N, A, A, N,
+  N, A, A, N.
+
+Then the record gives the options for the fix and one recommendation, with
+`Next step: The developer decides where the fix goes`.
 
 **Runtime and use.** The 33 runs of this record (with the smoke at `86844aa`) ran from 20:51
-to 21:58 local time, about 2 minutes each, serial, with no other run on `6,14`. The seeds
-of the volume `eventlog-bench-<hash>-cpu-6_14` were built in the first smoke run (about 80
-s). Observed use of CPU, RAM, storage and I/O: not recorded beyond the receipts.
+to 21:58 local time, serial, with no other run on `6,14`. The first smoke run built the seeds
+of the volume `eventlog-bench-<hash>-cpu-6_14`. Observed use, from the reports:
+
+| Resource | Configured limit                         | Observed use                                                                  |
+| -------- | ---------------------------------------- | ----------------------------------------------------------------------------- |
+| CPU      | database `6,14`, no quota; runner 2 CPUs | database 8 % to 62 % of its 2 logical CPUs; load generator 0.02 to 0.19 cores |
+| RAM      | database 1 GiB; runner 2 GiB             | database `memory_peak` 66 to 171 MiB                                          |
+| Storage  | none                                     | run database 11 to 35 MiB (`database_bytes`)                                  |
+| Time     | 20 minutes for each run                  | 30 to 100 s for each report, 2795 s for the 34 reports                        |
+| I/O      | none                                     | `io_write_bytes` of the database 11 to 230 MiB at the end of a sample         |
+
+### OL3: revision of 2026-12-23, before the repeat of stage 1
+
+The coordinator decided this revision on 2026-12-23, after a review of the record of
+2026-12-22 and before the next run. Rule D and the results of the finished stages do not
+change.
+
+- **Stage 1, repeated:** it runs with neighbors, because the developer wants runs at the same
+  time (the quote of the revision of 2026-12-22). Rule D handles the neighbors. The record
+  names the neighbors of each run.
+- **Stage 5:** it runs with no other benchmark container on the host, as stage 4. Reason:
+  L8 judges a margin of 25 %. In stage 1, the `bench` neighbor on `5,13` made one sample 88 %
+  higher and the medians up to 8 % higher.
 
 ### OL1: cause and fix (2026-11-29)
 

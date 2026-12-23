@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -121,6 +121,15 @@ test('the time of the analyze of the queue in the window: 1000 ms for analyze-at
   assert.equal(analyzeOffset(capacityOptions(['--profile', 'quick', '--probe', 'no-autovacuum', '--autoanalyze-offset-ms', '500'])), 500);
   assert.equal(analyzeOffset(capacityOptions(['--probe', 'no-autovacuum'])), null);
   assert.equal(analyzeOffset(capacityOptions([])), null);
+});
+
+test('wait again when the timer of the analyze fires before its offset (ol3-smoke-offset: 499.85 ms)', () =>
+{
+  assert.equal(analyzeWait(499.85, 500), 1);
+  assert.equal(analyzeWait(500, 500), 0);
+  assert.equal(analyzeWait(500.3, 500), 0);
+  assert.equal(analyzeWait(0, 500), 500);
+  assert.equal(analyzeWait(250.5, 500), 250);
 });
 
 test('the change of the statistics across a window, and the commits in each second', () =>
