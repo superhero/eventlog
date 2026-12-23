@@ -724,6 +724,38 @@ CET). 22:13 to 22:25 CET, 12.0 minutes from the start to the end of the receipt.
     null, not 0. `QA_GENERATOR_CGROUP` gives the path of the cgroup of the generator under
     the cgroup root. The adapter must set it before S1 (item 21 owns the adapter).
 
+### Rule of the probe of the first commit after an idle span (2026-12-23)
+
+Committed before the run. The probe tests finding 1 of the review ("Search run L1"): a
+commit after an idle span of 250 ms with no WAL flush is slower than a commit in a steady
+sequence.
+
+- **Step.** `make bench-micro STEP=idle-commit`, through the adapter on sds-01, with the
+  database on `7,15`, no quota, 1 GiB and no swap (`--cpuset 7,15 --cgroup-parent
+  bench.slice`). The step is on demand only and needs `CPUSET`.
+- **Method.** One login connection appends to one aggregate with `log_insert_with_retry`, as a
+  writer of `qa/latency.js`, with the cached validator. 20 warm-up appends. Then 200 rounds.
+  Each round: a pause of 250 ms with no other work on the database, one append (the idle
+  commit), then 10 appends at once one after the other; the tenth is the steady commit. The
+  time of a commit is the client time of the call, from the send to the result. The round
+  order is the same each time, so each round gives one pair.
+- **Records.** Each pair, the p50, p95 and largest value of each side, the share of each side
+  above 20 ms (the late limit of `qa/latency-core.js`), and the WAL counters of
+  `pg_stat_wal` before and after.
+- **Code.** `qa/idle-commit.js` (the step and the pure rule) and `qa/idle-commit.test.js`. A
+  value at a fraction of the sorted values is the value at the index floor(fraction × (n − 1)).
+  The report is `micro/p17-idle-commit-<date>.json`.
+- **Outcome.** The difference of a pair is the idle commit less the steady commit.
+  - `slower after idle`: the p25 of the 200 differences is above 0 ms.
+  - `not slower`: the p75 of the differences is 0 ms or less.
+  - `inconclusive`: each other case, or fewer than 200 pairs, or a failed call.
+- **Validity.** The environment checks of SOP 0019 (R2 without the smoke rule), the label of
+  the receipt, and no other run on `7,15`. The run counts once. No rerun replaces it.
+- **Use of the outcome.** `slower after idle` supports finding 1: the hold of the latency
+  workload makes the first commit after it slow, so a disk of its own is not the only
+  answer. Then the question to the developer names the two options. `not slower` leaves H1
+  as a stall of the host. No limit of the latency workload changes in either case.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
