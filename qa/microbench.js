@@ -14,6 +14,7 @@ import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
 import { instrumentStep } from './instrument-steps.js';
+import { idleCommitStep } from './idle-commit.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
 
@@ -108,10 +109,11 @@ const STEPS = {
   'plv8-threads': 'the threads and the memory of a plv8 connection: the tasks and the memory of each server process before and after one call, with no plv8, with plv8 alone, after one write, and with plv8.v8_flags, at 1, 10 and 100 connections (RFC 0068). Only when STEP names it. It needs MAX_CONNECTIONS=130 or more',
   'instrument-idle': 'the cost of each read of the counters in an idle database: none, a control, and 20 reads of the host, sql or exec collector or of the span counters in a window of 20 s (RFC 0072). Only when STEP names it. It needs CPUSET',
   'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 20 reads of each collector or of the span counters in a window of 4 s (RFC 0072). Only when STEP names it. It needs CPUSET',
+  'idle-commit': 'the first commit after an idle span of 250 ms against the tenth commit of a steady sequence, in 200 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
   'event-id-reads': 'the reads of the sequential event ID: the timelines, the roots pages and three statistics reads with a UUID key, and with a BIGINT key through a BRIN index on the time or a search on the number, with a NUMERIC key with integers or with fractional positions, and the sizes of the tables and indexes, at 1 and 10 million events (RFC 0056)',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy', 'idle-commit'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -5727,6 +5729,8 @@ FROM
   // The cost of each instrument (RFC 0072), in the main server, before its end.
   const instrumentReport = {};
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
+  // The first commit after an idle span (item 17), in the main server, before its end.
+  const idleCommitReport = selected.has('idle-commit') ? { idle_commit: await idleCommitStep({ client, container, limits }) } : {};
   // The end of the main server, before the registration step.
   const shownMaxConnections = (await client.query("SHOW max_connections;")).rows[0].max_connections;
   const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
@@ -5770,7 +5774,7 @@ FROM
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...plv8ThreadsReport, ...instrumentReport, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...eventId, ...eventIdReadsReport, ...plv8ThreadsReport, ...instrumentReport, ...idleCommitReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;
