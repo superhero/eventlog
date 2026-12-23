@@ -395,6 +395,19 @@ The recommendation of "Rules of the steady-state values", from this pilot:
   Each hold at `1.2K` fails (errors 66.0 and 63.9 %, growth 0.41 and 0.64, finalization p99
   above 5 s). The check passes.
 
+#### Reading of two values (2026-12-23)
+
+The coordinator, before the measured run:
+
+- **Errors.** "The full pilot holds at `0.5K`" means the holds of full length (600 s), and the
+  limit uses the quiet ones only. This agrees with the signal limits, which use quiet intervals
+  only, and a disturbed hold measures the neighbor. The floor of 0.17 % already permits one stop
+  of 1 s. The other reading, with the disturbed hold 1 (0.26 %), gives 0.51 %. The value stays
+  0.17 %.
+- **Schedule lag.** The limit of 3.19 ms stays, from the quiet P3 hold at 486/s. The measured
+  run goes up to `K`, so a limit from a higher rate fits better than one from the `0.5K` holds
+  only (2.48 ms).
+
 ## What stays open
 
 - The measured run (`lifecycle-independent`, 8 writers, rates 284, 344 and 405/s, control 101)
