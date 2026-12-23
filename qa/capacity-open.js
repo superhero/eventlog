@@ -62,15 +62,20 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
   const records = [];
   let next = 0;
   let stopped = false;
+  // The arrivals that are sent and not done, as a counter: the drain asks for it each 5 ms, and
+  // a hold of 600 s has hundreds of thousands of records.
+  let flying = 0;
   const start = (record, connection) =>
   {
     record.connection = connection;
     record.sent = clock();
+    flying++;
     let called = false;
     send(connection, record, error =>
     {
       if (called || record.outcome !== null) return;
       called = true;
+      flying--;
       record.done = clock();
       record.outcome = outcomeOf(error);
       record.sqlstate = error?.code ?? null;
@@ -114,7 +119,7 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
       }
     },
     records,
-    inFlight: () => records.filter(record => record.sent !== null && record.done === null).length,
+    inFlight: () => flying,
     waiting: () => waiting.length,
   };
 }
@@ -251,15 +256,19 @@ function median(values)
 }
 
 // The limits of S1 and S3 from the quiet intervals of the pilot: 2 times the largest value, S1
-// up to a whole percent. Each limit has a floor, so quiet zeros do not give 0: 1 % for S1, and
-// one page (4096 bytes) and one operation for S3. Null with no quiet interval.
-export function signalLimits(intervals, s4 = S4_LIMIT)
+// for each CPU pair and up to a whole percent, because the noise of S1 depends on the CPU time
+// of the pair. Each limit has a floor, so quiet zeros do not give 0: 1 % for S1, and one page
+// (4096 bytes) and one operation for S3. Null with no quiet interval; a pair with no known
+// quiet value has no S1 limit.
+export function pilotSignalLimits(intervals, s4 = S4_LIMIT)
 {
   const calm = intervals.filter(interval => quiet(interval, s4));
   if (!calm.length) return { s1: null, s3: null, s4 };
   const largest = values => Math.max(0, ...values);
+  const pairs = [...new Set(calm.flatMap(({ s1 }) => Object.keys(s1 ?? {})))];
+  const known = pair => calm.map(({ s1 }) => s1?.[pair]).filter(value => Number.isFinite(value));
   return {
-    s1: Math.max(0.01, wholePercentUp(2 * largest(calm.flatMap(({ s1 }) => Object.values(s1))))),
+    s1: Object.fromEntries(pairs.filter(pair => known(pair).length).map(pair => [pair, Math.max(0.01, wholePercentUp(2 * largest(known(pair))))])),
     s3: { write_bytes: Math.max(4096, 2 * largest(calm.map(({ s3 }) => s3.write_bytes))), write_ops: Math.max(1, 2 * largest(calm.map(({ s3 }) => s3.write_ops))) },
     s4,
   };
@@ -288,7 +297,8 @@ export function controlLimits(controls)
 // The disturbance of one hold (RFC 0065). intervals: the 10 s intervals of the held span, each
 // { s1: { <pair>: share }, s3: { write_bytes, write_ops }, s4: { <container>: share } }.
 // controls: the S2 controls before and after the hold, each a ratio to the reference. limits:
-// { s1, s2, s3: { write_bytes, write_ops }, s4 }; a null limit only records. Each measure is the
+// { s1: { <pair>: limit }, s2, s3: { write_bytes, write_ops }, s4 }; a null limit only records.
+// S1 is one signal for each CPU pair, named "s1 <pair>". Each measure is the
 // largest value; the deviation of S2 is rounded to 9 decimals, so 0.98 is 0.02 from 1. The hold is
 // disturbed when one signal is above its limit. A signal with a limit and no value (no interval,
 // or no control) is not known. An interval with an empty S4 record (no other container) gives an
@@ -298,8 +308,9 @@ export function disturbance(intervals, controls, limits)
   // The largest value, or NaN when a value is not a finite number or the list is empty: then the
   // signal is not known.
   const largest = values => values.length && values.every(value => Number.isFinite(value)) ? Math.max(...values) : NaN;
+  const pairs = [...new Set([...Object.keys(limits.s1 ?? {}), ...intervals.flatMap(({ s1 }) => Object.keys(s1 ?? {}))])];
   const signals = {
-    s1: { measure: largest(intervals.flatMap(({ s1 }) => s1 ? Object.values(s1) : [NaN])), limit: limits.s1 },
+    ...Object.fromEntries(pairs.map(pair => [`s1 ${pair}`, { measure: largest(intervals.map(({ s1 }) => s1?.[pair] ?? NaN)), limit: limits.s1?.[pair] ?? null }])),
     s2: { measure: largest(controls.map(ratio => Number.isFinite(ratio) ? Number(Math.abs(ratio - 1).toFixed(9)) : NaN)), limit: limits.s2 },
     s3_bytes: { measure: largest(intervals.map(({ s3 }) => s3?.write_bytes ?? NaN)), limit: limits.s3?.write_bytes ?? null },
     s3_ops: { measure: largest(intervals.map(({ s3 }) => s3?.write_ops ?? NaN)), limit: limits.s3?.write_ops ?? null },
@@ -345,13 +356,14 @@ export function holdResult({ passed, disturbed, unknown = [] })
 
 // The limit of a hold that is not held: the generator when it has a generator flag, else the
 // database when it used 90 % or more of its logical CPUs (the rule of generator_limited), else
-// the connections when arrivals were dropped (each connection was busy and the queue full), else
-// not known, with the failed criteria.
+// the connections or the storage when arrivals were dropped (each connection was busy and the
+// queue full: the commits were slow, for example at each flush), else not known, with the failed
+// criteria.
 export function limitOf({ flags = [], databaseCores = null, databaseCpus = null, failed = [], dropped = 0 })
 {
   if (flags.some(flag => ['generator_limited', 'generator_allocation_limited', 'generator_schedule_late'].includes(flag))) return 'generator';
   if (Number.isFinite(databaseCores) && databaseCpus > 0 && databaseCores / databaseCpus >= 0.9) return 'database';
-  if (dropped > 0) return 'connections';
+  if (dropped > 0) return 'connections or storage';
   return `not known: ${failed.length ? failed.join(', ') : 'no failed criterion'}`;
 }
 
@@ -422,7 +434,7 @@ export function sweep(rates, holds, { now, deadline, holdMs, pilot = false })
 // The report of one hold (RFC 0065), from its records and records of the host. records: the
 // records of openLoop, a lifecycle record with its finalized time. from and to: the held span in
 // ms. lifecycle: the workload finalizes each event, so the open work is the commits less the
-// finalizations; else the admissions less the commits. criteria and applies: the steady-state
+// finalizations; else the admissions less the ends (commit, rejection or failure). criteria and applies: the steady-state
 // criteria and the names that apply. intervals and controls: the input of disturbance, with
 // limits. generator: { cores, quota }, database: { cores, cpus }, and lagLimit for the flags.
 // invalid: the flags that make the hold not valid whatever its verdict, for example
@@ -435,7 +447,7 @@ export function holdReport({ records, from, to, rate, lifecycle, criteria, appli
   const committed = span.filter(({ outcome }) => outcome === 'committed');
   const [starts, ends] = lifecycle
     ? [committed.map(({ done }) => done), committed.filter(({ finalized }) => Number.isFinite(finalized)).map(({ finalized }) => finalized)]
-    : [span.filter(({ outcome }) => outcome !== 'dropped').map(({ scheduled }) => scheduled), committed.map(({ done }) => done)];
+    : [span.filter(({ outcome }) => outcome !== 'dropped').map(({ scheduled }) => scheduled), span.filter(({ outcome, done }) => outcome !== 'dropped' && Number.isFinite(done)).map(({ done }) => done)];
   const points = openWork(starts, ends, from, to);
   const work = slope(points);
   const growth = work === null ? null : work / rate;
@@ -548,6 +560,19 @@ export function stepCounts(times, from, to, step = 10000)
   for (let at = from; at < to; at += step) steps.push({ from_ms: at - from, ms: Math.min(step, to - at), count: 0 });
   for (const time of times) if (Number.isFinite(time) && time >= from && time < to) steps[Math.floor((time - from) / step)].count++;
   return steps;
+}
+
+// The reservation of an open-loop run (RFC 0065). start and end: the CPU list and the label of
+// the generator at the start (before the database starts) and at the end of the run. A run
+// with a criterion value needs CPUSET and a generator with the label reserved, and refuses a
+// change of the list; a pilot only flags each hold.
+export function reservationFacts({ pilot, cpuset, start, end = start })
+{
+  const problems = [];
+  if (!cpuset) problems.push('no_cpuset');
+  if (start?.label !== 'reserved') problems.push('generator_not_reserved');
+  if (end?.cpus !== start?.cpus || end?.label !== start?.label) problems.push('generator_list_changed');
+  return pilot ? { refusals: [], flags: problems } : { refusals: problems, flags: [] };
 }
 
 // The refusals of an open-loop run before the database starts (RFC 0065). An S2 limit needs a

@@ -294,9 +294,10 @@ loop instead (RFC 0065): arrivals at a fixed rate, a bounded queue, and one hold
 of the sweep, each with its four rates, its criteria and its disturbance (`kind: 'open'`). The
 rules are pure functions in `qa/capacity-open.js`. Each registered consumer confirms every
 notification on its own connection, because a consumer gets new work only after it confirms
-(RFC 0023). In the lifecycle workloads it also finalizes the event, and the writer waits for
-that. Queue growth
-is reported explicitly. Compare reports only with their workload, source, limits and
+(RFC 0023). In the lifecycle workloads it also finalizes the event. In the closed loop, the
+writer waits for that; in the open loop, a connection is free at the commit, and a committed
+event that is not finalized after the drain counts as failed. Queue growth is reported
+explicitly. Compare reports only with their workload, source, limits and
 shared-host conditions. Results default to Git-ignored `.agents/benchmarks/capacity/`.
 See `tests/event-capacity.feature` for the capacity contract; feature files remain
 specifications rather than executable Gherkin tests.

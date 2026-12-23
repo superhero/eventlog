@@ -135,10 +135,11 @@ export function openOptions(values, { independent, writers })
 export const LIFECYCLE_ROWS = 100000;
 
 // The steady-state criteria of an open-loop hold and the limits of the disturbance signals
-// (RFC 0065). Null only records, as GATE_LIMIT does. The pilot proposes the values; a commit sets
+// (RFC 0065). disturbanceLimits.s1 has one limit for each CPU pair, { <pair>: limit }; the pilot
+// proposes them with pilotSignalLimits in qa/capacity-open.js. Null only records, as GATE_LIMIT does. The pilot proposes the values; a commit sets
 // them before the measured run (SOP 0006).
 export const steadyState = { duration_seconds: null, backlog_growth: null, commit_p99_ms: null, finalization_p99_ms: null, errors: null };
-export const signalLimits = { s1: null, s2: null, s3: null, s4: 0.05 };
+export const disturbanceLimits = { s1: null, s2: null, s3: null, s4: 0.05 };
 export const scheduleLagLimit = null;
 // The reference of S2: the control type that the pilot keeps, and the median database CPU time
 // for each event of its quiet controls (controlLimits in qa/capacity-open.js). Null in the pilot:
@@ -499,7 +500,8 @@ WHERE
 
 // The records of the duration rule of an open-loop hold (RFC 0065), at the start and at the end
 // of the held span: the checkpointer row, the vacuum counts of log and consumer_queues over all
-// their partitions, and the size of the database.
+// their partitions (by the root of each partition, by name, so the search path does not count),
+// with the number of tables of each, and the size of the database.
 export const holdStatsQuery = `SELECT
   (
     SELECT
@@ -511,23 +513,15 @@ export const holdStatsQuery = `SELECT
       pg_catalog.jsonb_object_agg(t.parent, t.counts)
     FROM (
       SELECT
-        p.parent,
-        pg_catalog.jsonb_build_object('autovacuum_count', SUM(s.autovacuum_count), 'autoanalyze_count', SUM(s.autoanalyze_count), 'vacuum_count', SUM(s.vacuum_count), 'analyze_count', SUM(s.analyze_count)) AS counts
-      FROM (
-        SELECT
-          'log' AS parent,
-          relid
-        FROM
-          pg_catalog.pg_partition_tree('log')
-        UNION ALL
-        SELECT
-          'consumer_queues',
-          relid
-        FROM
-          pg_catalog.pg_partition_tree('consumer_queues')) AS p
-        INNER JOIN pg_catalog.pg_stat_all_tables AS s ON s.relid = p.relid::OID
+        c.relname AS parent,
+        pg_catalog.jsonb_build_object('tables', COUNT(*), 'autovacuum_count', SUM(s.autovacuum_count), 'autoanalyze_count', SUM(s.autoanalyze_count), 'vacuum_count', SUM(s.vacuum_count), 'analyze_count', SUM(s.analyze_count)) AS counts
+      FROM
+        pg_catalog.pg_stat_all_tables AS s
+        INNER JOIN pg_catalog.pg_class AS c ON c.oid = COALESCE(pg_catalog.pg_partition_root(s.relid), s.relid)
+      WHERE
+        c.relname IN ('log', 'consumer_queues')
       GROUP BY
-        p.parent) AS t) AS tables,
+        c.relname) AS t) AS tables,
   pg_catalog.pg_database_size(pg_catalog.current_database())::FLOAT8 AS database_bytes;`;
 
 const attemptEnds = { 'event released': 'released', 'event recovered': 'recovered', 'event dead-lettered': 'dead_lettered' };
@@ -708,6 +702,9 @@ export const flagRules = {
   // another count than the commits that the generator saw, or the drain did not finish each
   // arrival.
   log_count_differs: [], drain_abandoned: [],
+  // Only in an open-loop hold: the runner used the published port of the database, a read of the
+  // log failed, or the CPUs of the run were not reserved, or changed (RFC 0065).
+  proxy_in_path: [], lifecycle_count_failed: [], lifecycle_report_failed: [], no_cpuset: [], generator_not_reserved: [], generator_list_changed: [],
 };
 
 // The metrics of a cell that are not valid, as text: each reason once, with its metrics.

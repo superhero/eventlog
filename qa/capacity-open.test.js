@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdReport, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, signalLimits, slope, summary, sweep, verdict, wholePercentUp, DRAIN_MS, SETUP_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdTimes, isPilot, openRefusals, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
+import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdReport, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, pilotSignalLimits, slope, summary, sweep, verdict, wholePercentUp, DRAIN_MS, SETUP_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdTimes, isPilot, openRefusals, reservationFacts, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
 
 // The open-loop generator with a given clock (SOP 0021, step 2). The send function keeps each
 // operation; the test completes it. No timer runs.
@@ -195,7 +195,7 @@ test('the measures of a hold: errors are dropped, rejected and failed work over 
   assert.equal(holdMeasures({ counts: { ...counts, offered: 0 }, latency, growth: 0, heldSeconds: 1 }).errors, null);
 });
 
-const limits = { s1: 0.03, s2: 0.02, s3: { write_bytes: 1000, write_ops: 10 }, s4: S4_LIMIT };
+const limits = { s1: { '4,12': 0.03, '5,13': 0.03 }, s2: 0.02, s3: { write_bytes: 1000, write_ops: 10 }, s4: S4_LIMIT };
 const calm = { s1: { '4,12': 0.03, '5,13': 0.01 }, s3: { write_bytes: 1000, write_ops: 10 }, s4: { other: 0.049 } };
 
 test('each signal is not disturbed at its limit and disturbed above it', () =>
@@ -204,7 +204,7 @@ test('each signal is not disturbed at its limit and disturbed above it', () =>
   assert.equal(still.disturbed, false);
   assert.deepEqual(still.reasons, []);
   const cases = [
-    ['s1', [{ ...calm, s1: { '4,12': 0.0301 } }], [1]],
+    ['s1 4,12', [{ ...calm, s1: { '4,12': 0.0301 } }], [1]],
     ['s2', [calm], [1, 0.9799]],
     ['s3_bytes', [{ ...calm, s3: { write_bytes: 1001, write_ops: 0 } }], [1]],
     ['s3_ops', [{ ...calm, s3: { write_bytes: 0, write_ops: 11 } }], [1]],
@@ -219,14 +219,14 @@ test('each signal is not disturbed at its limit and disturbed above it', () =>
   assert.equal(disturbance([{ ...calm, s4: { other: 0.05 } }], [1], limits).disturbed, false);
   const records = disturbance([{ ...calm, s1: { '4,12': 0.5 }, s4: { other: 0.5 } }], [1.5], { s1: null, s2: null, s3: null, s4: null });
   assert.equal(records.disturbed, false);
-  assert.equal(records.signals.s1.measure, 0.5);
+  assert.equal(records.signals['s1 4,12'].measure, 0.5);
 });
 
 test('a signal that is not known is not quiet, and a failed hold with it is not valid (RFC 0065)', () =>
 {
   const cases = [
-    ['s1', [{ ...calm, s1: { '4,12': null } }], [1]],
-    ['s1', [{ s3: calm.s3, s4: calm.s4 }], [1]],
+    ['s1 4,12', [{ ...calm, s1: { '4,12': null } }], [1]],
+    ['s1 5,13', [{ s3: calm.s3, s4: calm.s4 }], [1]],
     ['s2', [calm], [1, NaN]],
     ['s3_bytes', [{ ...calm, s3: undefined }], [1]],
     ['s4', [{ ...calm, s4: { other: null } }], [1]],
@@ -260,10 +260,11 @@ test('the pilot takes the limits of S1 and S3 from the quiet intervals only', ()
     { s1: { '4,12': 0.009 }, s3: { write_bytes: 5000, write_ops: 2 }, s4: { a: 0.002 } },
     { s1: { '4,12': 0.4 }, s3: { write_bytes: 90000, write_ops: 99 }, s4: { a: 0.3 } },
   ];
-  assert.deepEqual(signalLimits(intervals), { s1: 0.03, s3: { write_bytes: 10000, write_ops: 6 }, s4: S4_LIMIT });
-  assert.deepEqual(signalLimits(intervals.slice(2)), { s1: null, s3: null, s4: S4_LIMIT });
+  // One S1 limit for each CPU pair: the noise of S1 depends on the CPU time of the pair.
+  assert.deepEqual(pilotSignalLimits(intervals), { s1: { '4,12': 0.02, '5,13': 0.03 }, s3: { write_bytes: 10000, write_ops: 6 }, s4: S4_LIMIT });
+  assert.deepEqual(pilotSignalLimits(intervals.slice(2)), { s1: null, s3: null, s4: S4_LIMIT });
   // Quiet zeros give the floors, not 0.
-  assert.deepEqual(signalLimits([{ s1: { '4,12': 0 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} }]), { s1: 0.01, s3: { write_bytes: 4096, write_ops: 1 }, s4: S4_LIMIT });
+  assert.deepEqual(pilotSignalLimits([{ s1: { '4,12': 0 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} }]), { s1: { '4,12': 0.01 }, s3: { write_bytes: 4096, write_ops: 1 }, s4: S4_LIMIT });
   assert.equal(wholePercentUp(0.07), 0.07);
   assert.equal(wholePercentUp(0.0701), 0.08);
   assert.equal(wholePercentUp(0), 0);
@@ -315,7 +316,7 @@ test('the limit of a hold: the generator, then the database, else not known with
   assert.equal(limitOf({ flags: ['generator_schedule_late'], databaseCores: 2, databaseCpus: 2 }), 'generator');
   assert.equal(limitOf({ databaseCores: 1.8, databaseCpus: 2, failed: ['errors'] }), 'database');
   assert.equal(limitOf({ databaseCores: 1.79, databaseCpus: 2, failed: ['errors', 'commit_p99_ms'] }), 'not known: errors, commit_p99_ms');
-  assert.equal(limitOf({ databaseCores: 1.79, databaseCpus: 2, failed: ['errors'], dropped: 1 }), 'connections');
+  assert.equal(limitOf({ databaseCores: 1.79, databaseCpus: 2, failed: ['errors'], dropped: 1 }), 'connections or storage');
   assert.equal(limitOf({ databaseCores: 1.8, databaseCpus: 2, dropped: 1 }), 'database');
   assert.equal(limitOf({}), 'not known: no failed criterion');
 });
@@ -585,10 +586,10 @@ test('a hold with log_count_differs is not valid whatever its verdict', () =>
 
 test('a signal with a limit and no value is not known; an empty S4 record is 0', () =>
 {
-  const limits = { s1: 0.03, s2: 0.02, s3: { write_bytes: 1000, write_ops: 10 }, s4: S4_LIMIT };
-  assert.deepEqual(disturbance([], [], limits).unknown, ['s1', 's2', 's3_bytes', 's3_ops', 's4']);
+  const limits = { s1: { '4,12': 0.03, '5,13': 0.03 }, s2: 0.02, s3: { write_bytes: 1000, write_ops: 10 }, s4: S4_LIMIT };
+  assert.deepEqual(disturbance([], [], limits).unknown, ['s1 4,12', 's1 5,13', 's2', 's3_bytes', 's3_ops', 's4']);
   assert.deepEqual(disturbance([], [], { s1: null, s2: null, s3: null, s4: null }).unknown, []);
-  const alone = disturbance([{ s1: { '4,12': 0 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} }], [1], limits);
+  const alone = disturbance([{ s1: { '4,12': 0, '5,13': 0 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} }], [1], limits);
   assert.deepEqual(alone.unknown, []);
   assert.equal(alone.signals.s4.measure, 0);
   assert.ok(disturbance([{ s1: { '4,12': 0 }, s3: null, s4: null }], [1], limits).unknown.includes('s4'));
@@ -607,4 +608,31 @@ test('an S2 limit needs a control of the reference type (RFC 0065)', () =>
   assert.equal(openRefusals({ limits, reference: { type: 'closed' }, control: [250] }).length, 1);
   assert.deepEqual(openRefusals({ limits, reference: { type: 'closed' }, control: [250, 'closed'] }), []);
   assert.deepEqual(openRefusals({ limits: { ...limits, s2: null }, reference: { type: null }, control: [] }), []);
+});
+
+test('one S1 limit for each CPU pair: a pair is judged by its own limit', () =>
+{
+  const limits = { s1: { '4,12': 0.02, '5,13': 0.5 }, s2: null, s3: null, s4: null };
+  const interval = { s1: { '4,12': 0.01, '5,13': 0.4 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} };
+  assert.equal(disturbance([interval], [], limits).disturbed, false);
+  const result = disturbance([{ ...interval, s1: { '4,12': 0.03, '5,13': 0.4 } }], [], limits);
+  assert.deepEqual(result.reasons, ['s1 4,12 is 0.03, above the limit of 0.02']);
+});
+
+test('a measured run needs CPUSET and a reserved generator; a pilot only flags (RFC 0065)', () =>
+{
+  const start = { cpus: '5,13', label: 'reserved' };
+  assert.deepEqual(reservationFacts({ pilot: false, cpuset: '4,12', start }), { refusals: [], flags: [] });
+  assert.deepEqual(reservationFacts({ pilot: false, cpuset: null, start: { ...start, label: 'pinned' } }).refusals, ['no_cpuset', 'generator_not_reserved']);
+  assert.deepEqual(reservationFacts({ pilot: true, cpuset: null, start }), { refusals: [], flags: ['no_cpuset'] });
+  assert.deepEqual(reservationFacts({ pilot: false, cpuset: '4,12', start, end: { cpus: '5', label: 'reserved' } }).refusals, ['generator_list_changed']);
+});
+
+test('the open work of an append workload ends at the end of each admitted arrival', () =>
+{
+  // Each second, one arrival is rejected 2 ms after it: the open work does not grow. Before, only
+  // a commit ended an arrival, so the open work was 1, 2, 3, 3.
+  const records = Array.from({ length: 4 }, (_, k) => ({ k, scheduled: k * 1000, queued: false, sent: k * 1000, done: k * 1000 + 2, outcome: 'rejected' }));
+  const report = holdReport({ records, from: 0, to: 4000, rate: 1, lifecycle: false, criteria: { backlog_growth: null }, applies: ['backlog_growth'], limits: { s1: null, s2: null, s3: null, s4: null } });
+  assert.deepEqual(report.open_work.map(({ open }) => open), [1, 1, 1, 0]);
 });
