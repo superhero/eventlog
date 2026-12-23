@@ -191,7 +191,8 @@ async function makeUncached(client)
 
 // The counters before the window and after the drain, for the cause search (item 17): the
 // database cgroup, the host (with no span, RFC 0072) and the checkpointer.
-const CHECKPOINTER = "SELECT\n  num_timed,\n  num_requested,\n  num_done,\n  write_time,\n  sync_time,\n  buffers_written\nFROM\n  pg_catalog.pg_stat_checkpointer;";
+// The counts are BIGINT, which pg gives as text, so they are cast to numbers.
+const CHECKPOINTER = "SELECT\n  num_timed::FLOAT8 AS num_timed,\n  num_requested::FLOAT8 AS num_requested,\n  num_done::FLOAT8 AS num_done,\n  write_time,\n  sync_time,\n  buffers_written::FLOAT8 AS buffers_written\nFROM\n  pg_catalog.pg_stat_checkpointer;";
 async function windowCounters(client)
 {
   const { rows: [checkpointer] } = await client.query(CHECKPOINTER);
