@@ -16,13 +16,13 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Stopped:** 2026-12-23, P and R wait until items 9 and 20 have run alone on sds-01, so
-  that R can get class A (R5 of RFC 0061). S1 and S2 passed.
-- **Next step:** Continue with the pilot P, then the reference R, with the database on
-  `7,15` and the generator on `6,14`, or other free pairs (RFC 0061, "Session of 2026-12-22:
-  rules of item 17", section of the commands). S1 and S2 passed ("Smoke S1 and the probe of
-  4 writers"). The developer decides if the latency smoke needs a disk of its own (the two
-  probes do not explain the slow flushes). No limit changes.
+- **Started:** 2026-12-23
+- **Next step:** Test the hypothesis of the checkpoint before each latency window with one
+  latency run, the fourth that R2 allows (RFC 0061, "Rule of the test of the checkpoint
+  before each window"). Then continue with the pilot P, then the reference R, with the
+  database on `7,15` and the generator on `6,14`, or other free pairs, after items 9 and 20
+  have run alone on sds-01 (R5). The developer decides if the latency smoke needs a disk of
+  its own. No limit changes.
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.

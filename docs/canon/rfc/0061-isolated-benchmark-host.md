@@ -870,6 +870,54 @@ commit one after the other.
   slower after an idle span, with 1 and 4 writers, never above 20 ms), and the hypothesis of
   the checkpoint before each window. No limit changes.
 
+### Rule of the test of the checkpoint before each window (2026-12-23)
+
+Committed before the run and before the code. The test is of the hypothesis of "Smoke S1 and
+the probe of 4 writers": each window starts on a new copy of a template database, the copy
+forces a checkpoint just before the window, and after a checkpoint the first change of each
+page writes a full-page image to the WAL. Thus the first commits of a window write more WAL.
+
+- **Run.** One latency run through the adapter on sds-01, `latency --cpuset 7,15
+  --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`. It is the fourth latency
+  run of R2, so no other latency run follows for the item. It is a smoke by R2 and R3 too.
+- **The first commits.** The first K commit records of the window that have the transaction
+  of a change to a block of the database copy, K = the number of writers of the condition.
+  Thus each writer commits once, when no call fails first.
+- **The measure.** From the WAL position at the window start to the end of commit record K:
+  the count of full-page images of blocks of the database copy (pg_walinspect,
+  `pg_get_wal_block_info`, read after the drain). This is exact: it does not depend on the
+  time of a read in the window. The bytes of the images, the WAL bytes, and the same values
+  after 1 and 2 × K commits and for all the window are records, not the measure.
+- **Group.** The windows of the same section (whole writes or engines), the same condition
+  and the same template. The design (cached or uncached) does not change the pages.
+- **A window with a long event** has a long event of R1 (`long_events` not empty).
+- **Outcome.**
+  - `holds`: each window with a long event has more full-page images in its first commits
+    than the largest value of the windows of its group with no long event.
+  - `does not hold`: a window with a long event has a count at or below that largest value.
+  - `not tested`: no window with a long event, or such a window or its group has no value
+    (for example, the read of the WAL failed).
+- **Other records of each window.** The changes of `pg_stat_wal` (`wal_records`, `wal_fpi`,
+  `wal_bytes`, `wal_buffers_full`). PostgreSQL 18 has no `wal_sync` or `wal_sync_time` in
+  `pg_stat_wal`, so the record has the WAL rows of `pg_stat_io` (`writes`, `fsyncs`, and
+  `write_time` and `fsync_time` only when `track_wal_io_timing` is on; it is off in the image
+  of the run, and the report records that). The time of the last checkpoint against the
+  window start (`pg_control_checkpoint()`, a resolution of 1 s, on the server clock), the WAL
+  bytes from its redo position to the window start, and the full-page images of the copy in
+  that range (the warm-up and the priming). These records do not decide the outcome.
+  `pg_stat_wal` is a total for the cluster, and a backend reports to it with a delay, so its
+  change is not the measure.
+- **A record never fails the run.** A failed read of the WAL or of a counter gives null with
+  the error, and the window continues.
+- **Use of the outcome.**
+  - `holds`: the slow flushes come with the full-page images after the checkpoint that the
+    copy forces, a property of the harness. The question of a disk of its own does not go to
+    the developer as it is. A change of the harness is a backlog item (SOP 0005), with its
+    own rule. It is not part of this run.
+  - `does not hold` or `not tested`: the question of the disk goes to the developer, with
+    this fact.
+  - No limit of the latency workload changes in any case.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
