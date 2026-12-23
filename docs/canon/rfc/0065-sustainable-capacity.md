@@ -39,7 +39,7 @@ below saturation.
 ## Decision
 
 The developer accepted the direction. This RFC defines the terms. The
-steady-state criteria have no value yet.
+steady-state criteria have values since `2fd60c1` (see "Steady-state criteria").
 
 ### Four rates
 
@@ -168,7 +168,7 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   (see below). A pair with no known quiet value has no limit, and its S1 only records.
 - A run with a criterion value needs `CPUSET` and a generator with the label `reserved`, else it
   stops before the database starts. The run reads the CPU list of the generator again at the
-  end; a change is a problem of the run. A pilot only flags each hold (`no_cpuset`,
+  end. A change is a problem of the run. A pilot only flags each hold (`no_cpuset`,
   `generator_not_reserved`, `generator_list_changed`).
 - Records only: the frequency each second, the thermal counters, and the I/O pressure of the
   database.
@@ -211,8 +211,8 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   counts in the errors (`not_finalized`), not in the committed count. The commit rate still
   counts its commit.
 - A hold whose log does not have each committed event one time (`log_count_differs`) is not
-  valid, whatever its verdict.
-- The open work: for a lifecycle workload, the commits less the finalizations; for an append
+  valid, also when its verdict is held.
+- The open work: for a lifecycle workload, the commits less the finalizations. For an append
   workload, the admitted arrivals less the arrivals that ended (committed, rejected or failed),
   each at the time that it ended.
 - The verdict judges the criteria of the workload: an append workload has no finalization
@@ -284,12 +284,12 @@ database path `bridge`. Each report has the status `complete`.
 | Run                                        | Result                                                                                                                                                                                               |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P1, closed loop, 15 s (`1d84677a`)         | `lifecycle-independent`: 239.1, 327.1, 332.6, 419.1 and 471.3 commits/s at 1, 2, 4, 8 and 16 writers. The database used 38.6, 82.5, 89.0, 90.3 and 88.96 % of its CPUs. Generator 0.05 to 0.08 core. |
-| Hold of 120 s at 236/s (`facf37f2`)        | Held. Four rates 236/s each. Commit p99 8.2 ms, finalization p99 15.2 ms, lag p99 1.6 ms, growth 0. Flat 10 s rates from the warm-up on. Database 34 % of its CPUs.                                  |
-| P3, 2 holds of 120 s at 566/s (`848fad47`) | Overload. Commits 394.8 and 445.2/s, finalizations 205.8 and 232.1/s, errors 74.7 and 72.7 %, growth 0.54 and 0.58, commit p99 2.58 and 1.52 s. Database 96.8 and 96.0 % of its CPUs.                |
+| Hold of 120 s at 236/s (`848fad47`)        | Held. Four rates 236/s each. Commit p99 8.2 ms, finalization p99 15.2 ms, lag p99 1.6 ms, growth 0. Flat 10 s rates from the warm-up on. Database 34 % of its CPUs.                                  |
+| P3, 2 holds of 120 s at 566/s (`facf37f2`) | Overload. Commits 394.8 and 445.2/s, finalizations 205.8 and 232.1/s, errors 74.7 and 72.7 %, growth 0.54 and 0.58, commit p99 2.58 and 1.52 s. Database 96.8 and 96.0 % of its CPUs.                |
 
 - `K` = 471.3/s: the closed-loop rate at the maximum of 16 writers. In P1 the database used
   88.96 % of its CPUs at `K`, below the 90 % rule, so P1 alone does not confirm `K` as the knee
-  of the database; the writer count can be the limit. P3 shows that `1.2K` overloads the
+  of the database. The writer count can be the limit. P3 shows that `1.2K` overloads the
   database (96 to 97 % of its CPUs). Thus `K` = 471.3 is the basis of the pilot
   (Claude Code, 2026-12-23, with the coordinator).
 - Finding: under overload, the finalizations fall to about 210 to 230/s, because the commits
@@ -344,7 +344,8 @@ status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
 | P3, 2 holds of 120 s at 486/s (`8df7a21b`) | Overload. Commits 316.1 and 465.1/s, finalizations 188.9 and 241.3/s, errors 66.0 and 63.9 %, growth 0.41 and 0.64, commit p99 3.90 and 1.18 s. Database 96.6 and 95.7 % of its CPUs. Hold 1 is quiet, hold 2 is disturbed (S4 1.45 CPU). |
 | P2, 4 holds of 600 s at 203/s (`aaea787c`) | See below.                                                                                                                                                                                                                                |
 
-- `K` = 405.2/s, at 4 writers, so `C` = 8 writers. From 4 writers on, the database uses about
+- `K` = 405.2/s, at 4 writers. The measured run uses `C` = 8 writers, 2 times the writers at
+  `K` (no committed rule gives `C`). From 4 writers on, the database uses about
   88 to 91 % of its CPUs, and more writers do not give a higher rate. `0.5K` = 203/s, `1.2K` =
   486/s, `0.25K` = 101/s (rounded).
 - Finding: with the new seeds, `lifecycle-independent` is slower at 4 to 16 writers (`K` 405.2
@@ -362,7 +363,7 @@ status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
 | 4       | quiet    | 203.0     | 203.0           | 0      | -0.0000009 | 13.6 ms    | 26.2 ms          | 1.09 ms | 31.0 %   |
 
 - Hold 1 dropped 311 arrivals. Hold 2 is quiet, but its finalizations have a p99 of 1.9 s and a
-  maximum of 5.7 s; the assignments (205.9/s) include events that were committed before the
+  maximum of 5.7 s. The assignments (205.9/s) include events that were committed before the
   held span. Generator 0.04 core in each hold.
 - Duration: each held span has 2 timed checkpoints and 7 autovacuums of `log`. The quiet holds
   have flat 10 s rates (2,022 to 2,048 commits). The rule of 2 times `checkpoint_timeout`
@@ -380,14 +381,18 @@ status `complete`. Item 17 ran on `6,14` and `7,15` at the same time.
   and a commit sets it before the next measured run. The values of `2fd60c1` stay as they are
   for the run that they judged.
 - Controls: 7 of the 8 controls of each type are quiet. Open loop at 101/s: 4,319 to 4,533 µs
-  for each event, median 4,393 µs, range 4.9 % of the median. Closed loop: 4,150 to 5,900 µs,
-  range 28 %, in two groups (about 4,150 to 4,200 µs with 6,450 to 6,750 events, and about
-  5,480 to 5,530 µs with about 5,000 events). So the open loop at 101/s is the control type to
-  keep. Its range is near the 5 % rule.
+  for each event, median 4,393 µs, range 4.9 % of the median. Closed loop, quiet controls: 3,983
+  to 5,532 µs, range 28 %, in two groups (about 3,980 to 4,200 µs with 6,450 to 6,750 events,
+  and about 5,480 to 5,530 µs with about 5,000 events). The control of 5,900 µs is not quiet.
+  Correction (2026-12-23, after the review): an earlier text gave 4,150 to 5,900 µs. So the open
+  loop at 101/s is the control type to keep. Its range is near the 5 % rule.
 - S1 in the quiet intervals of P2 and P3 (208 intervals): up to 0.084 for `4,12` and up to
   0.49 for `5,13`. The S1 limit of `5,13` (the generator, with little CPU time) is large,
   because of the tick noise.
-- S3 in the quiet intervals: up to 15,994,880 bytes and 460 write operations in 10 s.
+- S3 in the quiet intervals: up to 15,994,880 bytes and 460 write operations in 10 s. This
+  largest value is from one quiet interval of the disturbed P2 hold 1, immediately after the
+  neighbor ended. The three quiet holds alone give up to 2,498,560 bytes. The rule permits the
+  value (note of 2026-12-23, after the review).
 - The pilot has 7 quiet controls of each type and 3 quiet holds at `0.5K`, so it has enough
   quiet values.
 
@@ -410,7 +415,18 @@ The recommendation of "Rules of the steady-state values", from this pilot:
 
 - The backlog growth and the errors use the quiet P2 holds only, as the signal limits use the
   quiet intervals only: hold 1 lost 311 arrivals while a neighbor used 1.42 CPU. With hold 1,
-  the errors limit is 0.51 % (2 times 0.26 %); the growth limit stays at its floor.
+  the errors limit is 0.51 % (2 times 0.26 %). The growth limit stays at its floor.
+- **Correction (2026-12-23, after the review):** hold 1 dropped its 311 arrivals in the first
+  10 s of the held span, at the end of the stall of the warm-up, with S4 0.47 there. For the
+  next 430 s, S4 was 0.56 to 1.42 CPU with no drop. So the neighbor alone did not cause the
+  drops. The stall together with the neighbor is possible. The rule text ("the full pilot
+  holds") gives 0.51 %. The value of 0.17 % is stricter, and the verdict of the measured run
+  does not depend on it (1.94 %).
+- **Notes (2026-12-23, after the review):** two times the largest lag p99 of the quiet holds
+  (1.5912 ms) is 3.1824 ms. The value 3.19 ms is rounded up to two decimals, and `lagLimit`
+  does not round. No committed rule gives the rates of the measured run (`0.7K`, `0.85K` and
+  `K`). The coordinator chose them, so the sweep started above `0.5K`, the only rate that the
+  pilot held.
 - Check of the values: each quiet hold at `0.5K` (holds 2, 3 and 4) passes each criterion.
   Each hold at `1.2K` fails (errors 66.0 and 63.9 %, growth 0.41 and 0.64, finalization p99
   above 5 s). The check passes.
@@ -421,7 +437,8 @@ The coordinator, before the measured run:
 
 - **Errors.** "The full pilot holds at `0.5K`" means the holds of full length (600 s), and the
   limit uses the quiet ones only. This agrees with the signal limits, which use quiet intervals
-  only, and a disturbed hold measures the neighbor. The floor of 0.17 % already permits one stop
+  only, and a disturbed hold measures the neighbor (but see the correction of hold 1 in
+  "Proposed values"). The floor of 0.17 % already permits one stop
   of 1 s. The other reading, with the disturbed hold 1 (0.26 %), gives 0.51 %. The value stays
   0.17 %.
 - **Schedule lag.** The limit of 3.19 ms stays, from the quiet P3 hold at 486/s. The measured
@@ -441,20 +458,23 @@ has the status `complete`, no environment problem, and the `criteria` block of t
   held rate). The limit of the run is `database`.
 - The first hold, 284/s, is not held and not disturbed. Its four rates: commits 279.0/s,
   assignments, notifications and finalizations 279.9/s each. It fails three criteria: commit p99
-  1,754 ms (limit 1,000), finalization p99 27,950 ms (limit 5,000), errors 1.94 % (limit 0.17 %;
+  1,754 ms (limit 1,000), finalization p99 27,950 ms (limit 5,000), errors 1.94 % (limit 0.17 %,
   3,303 arrivals dropped, no rejected or failed). Backlog growth 0.27 % passes. The database
-  used 95.1 % of its CPUs, so `limitOf` gives `database`. The sweep stopped; 344 and 405/s did not
-  run.
-- Signals: S1 0.012 for `4,12` (limit 0.17), S2 0.026 (limit 0.07; controls at 101/s 4,507 and
+  used 95.1 % of its CPUs, so `limitOf` gives `database`. The sweep stopped, and 344 and 405/s did
+  not run.
+- Signals: S1 0.012 for `4,12` (limit 0.17), S2 0.026 (limit 0.07, controls at 101/s 4,507 and
   4,360 µs for each event), S3 1,757,184 bytes, S4 0. Lag p99 1.58 ms. Generator 0.05 core.
 - **Early stall.** The 10 s counts of commits and finalizations show a stall early in the hold,
   as in the warm-up of P2 holds 1 and 2. From 20 to 90 s after the start of the warm-up, the
-  finalizations fall to about 940 to 1,240 for each 10 s (2,840 offered), and the commits to
-  1,700. A second dip of the finalizations follows at 140 to 210 s (1,870 to 2,120). After
-  210 s, the finalizations keep up (about 2,900 for each 10 s), and the open work falls from
-  5,500 to 3,400. The drops and the latency failures come from the stall. The held span has
-  8 autovacuums of `log` and 10 of `consumer_queues`, and no timed checkpoint (2 requested
-  ones); the database grew from 73 to 732 MB. The cause is not known (backlog item
+  finalizations decrease to 936 to 1,992 for each 10 s (2,840 offered), and the commits to
+  about 1,700 to 1,900. A second decrease of the finalizations follows at 150 to 210 s (1,871
+  to 2,116). After 210 s, the finalizations keep the rate (about 2,900 for each 10 s). The open
+  work is 5,297 at 210 s (the largest is 5,988) and 3,212 at the end. The drops and the latency
+  failures come from the stall. The held span has 8 autovacuums of `log` and 10 of
+  `consumer_queues`, and no timed checkpoint. `pg_stat_checkpointer` has `num_requested` 6 at
+  the start and 9 at the end, and `num_done` 6 and 8. The database grew from 73 to 732 MB.
+  Correction (2026-12-23, after the review): an earlier text gave 940 to 1,240, 140 to 210 s,
+  5,500 to 3,400 and 2 requested checkpoints. The cause is not known (backlog item
   `capacity-early-stall`).
 - **More facts of the measured run (2026-12-23, after the review):**
   - CPU time for each event: 6,817 µs (1.902 CPU for 167,382 commits). The quiet P2 holds 3 and
@@ -486,8 +506,10 @@ has the status `complete`, no environment problem, and the `criteria` block of t
 - The pilot held 203/s (`0.5K`) in 3 quiet holds. That is a pilot result, not a measured lower
   bound.
 - Findings of the pilot, for the record:
-  1. In P2 holds 1 and 2, the finalizations fell to 870 to 1,442 for each 10 s in the warm-up
-     (30 to 60 s after the start), then caught up. The disturbance signals do not cover the
+  1. In P2 holds 1 and 2, the finalizations decreased to 972 to 1,822 for each 10 s in the
+     warm-up (30 to 60 s after the start), then increased above the offered rate. Correction
+     (2026-12-23, after the review): an earlier text gave 870 to 1,442. The 870 is at 60 to
+     70 s of hold 1. The disturbance signals do not cover the
      warm-up.
   2. The closed-loop controls have two modes, about 4,150 and 5,500 µs for each event, on the
      new seeds.
@@ -498,7 +520,7 @@ has the status `complete`, no environment problem, and the `criteria` block of t
 - Observed use: database 1.90 CPU of 2 (95.1 %), generator 0.05 core, the run 12.3 minutes
   (14:11:59 to 14:24:17 UTC), the database 73 to 732 MB in one hold, a log count of 547,785
   coordination rows in 1.2 s. Cycles 5 and 6 of item 21 used about 2 hours of process time
-  (13:40 to 15:40 local time). The AI work was not measured exactly.
+  (13:40 to 15:40 local time). The AI work is unknown.
 
 ### Seeds of the pilot and the measured run (2026-12-23)
 

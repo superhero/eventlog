@@ -1,4 +1,4 @@
-As the developer of this project, I want to know why the lifecycle stalls early in a capacity
+As the developer of this project, I want to know why the lifecycle has a stall early in a capacity
 hold, so that a measured sweep can give a lower bound of the sustainable capacity.
 
 The measured run of RFC 0065 (`be9b81d4`) held no rate. Its first hold, 284/s (`0.7K`), failed
