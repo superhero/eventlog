@@ -1040,6 +1040,10 @@ CPUs. The test: at the defaults, do the rendered definitions add work to a write
 If the developer keeps the baseline, the item gets `Blocked by:
 capacity-and-latency-on-reserved-cpus`, and that item gets the same `Blocks`.
 
+Note (2026-12-23): the item `capacity-and-latency-on-reserved-cpus` is done. If the developer
+keeps the baseline, it is `capacity/main-2026-12-23.json` (RFC 0061, "Capacity reference R"),
+and no `Blocked by` applies.
+
 ### Documents that change with the build
 
 These documents describe the built system. They change with the build, not now (SOP 0014,
