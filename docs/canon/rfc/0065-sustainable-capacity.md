@@ -152,8 +152,23 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   each range is above 5 %, S2 only records.
 - A signal with a limit and a value that is not known is `unknown`. A failed hold with an unknown
   signal is not valid, as a disturbed one. A passed hold stays held.
+- A signal with a limit and no value (no interval, or no control) is `unknown`. S3 and S4 are
+  not known when the run has no slice, or when the directory of its slice cannot be read. An
+  interval with no other container in the slice gives an S4 of 0.
+- A run with an S2 limit and no control of the reference type in `CONTROL` stops before the
+  database starts.
 - Records only: the frequency each second, the thermal counters, and the I/O pressure of the
   database.
+- S1 and the tick (smoke of 2026-12-23, run `0638f21e`, commit `a86619a`, tag
+  `run/cap21-smoke`): one interval of 5 s gave S1 = -0.045 for the database pair `4,12` at 0.37
+  CPU, and 0.39 for the generator pair `5,13` at 0.07 CPU. A negative S1 is possible, because
+  `/proc/stat` counts the busy time in ticks of 10 ms, by sampling, and `cpu.stat` counts the CPU
+  time of the container exactly. The error is relative to the CPU time of the container, so it is
+  large on a short interval and on a pair with little CPU time. The pilot uses intervals of 10 s,
+  and `sampleTimes` drops a last interval below 1 s. The pilot records the range of S1 in the
+  quiet intervals of each pair. Its limit is 2 times the largest quiet value, so it includes this
+  noise. If the noise of a pair is so large that the limit is not useful, the pilot record says
+  so, and S1 of that pair only records.
 
 | Hold                                 | Result                                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -179,6 +194,11 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
 - The stop ends the arrivals at the end of the held span. The queue and the open operations then
   drain, up to a limit. Each arrival that the drain does not finish fails, so it counts in the
   errors. After the drain, not sent and in flight are 0.
+- In a lifecycle workload, a committed event that is not finalized after the drain is failed: it
+  counts in the errors (`not_finalized`), not in the committed count. The commit rate still
+  counts its commit.
+- A hold whose log does not have each committed event one time (`log_count_differs`) is not
+  valid, whatever its verdict.
 - The open work: for a lifecycle workload, the commits less the finalizations; for an append
   workload, the admitted arrivals less the commits.
 - The verdict judges the criteria of the workload: an append workload has no finalization
@@ -197,6 +217,23 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   `time`.
 - Pilot: no criterion has a value, so each rate of `RATES` runs in the given order, repeated
   rates too, with no stop and no second hold.
+
+### Records of a hold
+
+- The path to the database: the runner connects to the bridge address of the database
+  container, so `docker-proxy` is not in the query path (`environment.database_path`). When the
+  bridge address does not answer, the run uses the published port, and each hold has the flag
+  `proxy_in_path`. The closed loop and the open loop use the same path.
+- The two log rates (assignments and finalizations) come from a count in SQL for the held span.
+  The full lifecycle report reads each coordination row of the hold into the generator: a hold
+  of 600 s at 300 events/s has about 600,000 rows. So it runs only when the rows are at most
+  `--lifecycle-rows` (default 100,000). The hold records the rows, the time of each read and the
+  memory of the generator before and after the full read. An error of a read gives the flag
+  `lifecycle_count_failed` or `lifecycle_report_failed`, not a failed run.
+- The records of the duration rule: at the start and at the end of the held span, the row of
+  `pg_stat_checkpointer`, the vacuum and analyze counts of `log` and `consumer_queues` over all
+  their partitions, and the size of the database. The commits and the finalizations of each
+  10 s from the start of the warm-up. The pilot uses them to decide the duration rule.
 
 ### Rules of the steady-state values
 

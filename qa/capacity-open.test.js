@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdReport, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, signalLimits, slope, summary, sweep, verdict, wholePercentUp } from './capacity-open.js';
+import { LAG_FLOOR_MS, MIN_CONTROLS, S4_LIMIT, arrivalTime, controlLimits, disturbance, dueArrivals, generatorFlags, holdCounts, holdReport, holdLatency, holdMeasures, holdResult, lagLimit, limitOf, openLoop, openWork, outcomeOf, queueSize, quiet, signalLimits, slope, summary, sweep, verdict, wholePercentUp, DRAIN_MS, SETUP_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdTimes, isPilot, openRefusals, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
 
 // The open-loop generator with a given clock (SOP 0021, step 2). The send function keeps each
 // operation; the test completes it. No timer runs.
@@ -76,10 +76,10 @@ test('an arrival gets an idle connection, else a place in the queue, else it is 
   clock.now = 20;
   assert.equal(loop.tick(), 0);
   const counts = holdCounts(loop.records, 0, 9);
-  assert.deepEqual(counts, { offered: 9, admitted: 7, dropped: 2, committed: 1, rejected: 2, failed: 1, not_sent: 1, in_flight: 2 });
+  assert.deepEqual(counts, { offered: 9, admitted: 7, dropped: 2, committed: 1, rejected: 2, failed: 1, not_finalized: 0, not_sent: 1, in_flight: 2 });
   assert.equal(counts.offered, counts.admitted + counts.dropped);
   assert.equal(counts.admitted, counts.committed + counts.rejected + counts.failed + counts.not_sent + counts.in_flight);
-  assert.deepEqual(holdCounts(loop.records, 2, 5), { offered: 3, admitted: 2, dropped: 1, committed: 0, rejected: 1, failed: 1, not_sent: 0, in_flight: 0 });
+  assert.deepEqual(holdCounts(loop.records, 2, 5), { offered: 3, admitted: 2, dropped: 1, committed: 0, rejected: 1, failed: 1, not_finalized: 0, not_sent: 0, in_flight: 0 });
 });
 
 test('after the stop the queue drains, and abandon fails each arrival with no outcome (RFC 0065)', () =>
@@ -93,11 +93,11 @@ test('after the stop the queue drains, and abandon fails each arrival with no ou
   assert.equal(loop.tick(), 0);
   sent[0](null);
   assert.equal(sent.length, 2, 'the queue drains after the stop');
-  assert.deepEqual(holdCounts(loop.records, 0, 10), { offered: 4, admitted: 4, dropped: 0, committed: 1, rejected: 0, failed: 0, not_sent: 2, in_flight: 1 });
+  assert.deepEqual(holdCounts(loop.records, 0, 10), { offered: 4, admitted: 4, dropped: 0, committed: 1, rejected: 0, failed: 0, not_finalized: 0, not_sent: 2, in_flight: 1 });
   loop.abandon();
   sent[1](null);
   const counts = holdCounts(loop.records, 0, 10);
-  assert.deepEqual(counts, { offered: 4, admitted: 4, dropped: 0, committed: 1, rejected: 0, failed: 3, not_sent: 0, in_flight: 0 });
+  assert.deepEqual(counts, { offered: 4, admitted: 4, dropped: 0, committed: 1, rejected: 0, failed: 3, not_finalized: 0, not_sent: 0, in_flight: 0 });
   assert.equal(holdMeasures({ counts, latency: { from_arrival: { p99_ms: 1 } }, growth: 0, heldSeconds: 1 }).errors, 0.75, 'the abandoned arrivals count in the errors');
   assert.equal(holdLatency(loop.records, 0, 10).from_arrival.samples, 1);
 });
@@ -188,7 +188,7 @@ test('a null limit only records, a criterion that does not apply is left out, an
 
 test('the measures of a hold: errors are dropped, rejected and failed work over the offered work', () =>
 {
-  const counts = { offered: 1000, admitted: 990, dropped: 10, committed: 985, rejected: 3, failed: 2, not_sent: 0, in_flight: 0 };
+  const counts = { offered: 1000, admitted: 990, dropped: 10, committed: 985, rejected: 3, failed: 2, not_finalized: 0, not_sent: 0, in_flight: 0 };
   const latency = { from_arrival: { p99_ms: 12 }, to_finalization: { p99_ms: 40 } };
   assert.deepEqual(holdMeasures({ counts, latency, growth: 0.001, heldSeconds: 600 }), { duration_seconds: 600, backlog_growth: 0.001, commit_p99_ms: 12, finalization_p99_ms: 40, errors: 0.015 });
   assert.equal(holdMeasures({ counts, latency: { from_arrival: { p99_ms: 12 } }, growth: 0, heldSeconds: 1 }).finalization_p99_ms, undefined);
@@ -407,8 +407,204 @@ test('the report of a hold joins the counts, the measures, the verdict, the sign
   // The same hold with a neighbor above S4 is not valid, with no limit.
   const disturbed = holdReport({ ...base, records: slow, lifecycle: true, applies: Object.keys(base.criteria), intervals: [{ ...calm, s4: { other: 0.2 } }] });
   assert.deepEqual([disturbed.result, disturbed.disturbed, disturbed.limit], ['not valid', true, null]);
-  // A lifecycle that never finalizes: the open work grows by the rate, so growth is 1.
+  // A lifecycle that never finalizes: the open work grows by the rate, so growth is 1, and each
+  // event that is not finalized after the drain is failed.
   const stuck = holdReport({ ...base, records: records.map(record => ({ ...record, finalized: undefined })), lifecycle: true, applies: Object.keys(base.criteria) });
   assert.equal(stuck.measures.backlog_growth, 1);
-  assert.deepEqual(stuck.verdict.failed, ['backlog_growth', 'finalization_p99_ms']);
+  assert.deepEqual(stuck.verdict.failed, ['backlog_growth', 'finalization_p99_ms', 'errors']);
+});
+
+test('a run with no criterion value is a pilot, and one value ends the pilot', () =>
+{
+  assert.equal(isPilot({ duration_seconds: null, errors: null }), true);
+  assert.equal(isPilot({ duration_seconds: null, errors: 0.01 }), false);
+});
+
+test('the times of a hold come from the server settings, unless WARM and HOLD give them', () =>
+{
+  const settings = { autovacuum_naptime: 60, checkpoint_timeout: 300 };
+  assert.deepEqual(holdTimes({ settings }), { warm_seconds: 60, hold_seconds: 600, warm_source: 'autovacuum_naptime', hold_source: '2 x checkpoint_timeout' });
+  assert.deepEqual(holdTimes({ warmSeconds: 2, holdSeconds: 5, settings }), { warm_seconds: 2, hold_seconds: 5, warm_source: 'WARM', hold_source: 'HOLD' });
+  // A warm-up of 0 is valid; a setting that is not known and not given stops the run.
+  assert.equal(holdTimes({ warmSeconds: 0, settings }).warm_seconds, 0);
+  assert.throws(() => holdTimes({ settings: { autovacuum_naptime: 60 } }), /not known: warm-up 60, held span null/);
+  // The budget: the setup, the warm-up and the held span, the drain, and each control two times.
+  assert.equal(controlSeconds('closed'), 15);
+  assert.equal(controlSeconds(250), 30);
+  assert.equal(holdBudgetMs({ warm_seconds: 60, hold_seconds: 600 }), SETUP_MS + 660000 + DRAIN_MS);
+  assert.equal(holdBudgetMs({ warm_seconds: 60, hold_seconds: 600 }, [250, 'closed']), SETUP_MS + 660000 + DRAIN_MS + 2 * (SETUP_MS + 30000 + DRAIN_MS + SETUP_MS + 15000 + DRAIN_MS));
+});
+
+test('the signals are sampled each 10 s of the held span, and a short last interval is not', () =>
+{
+  assert.deepEqual(sampleTimes(1000, 31000), [1000, 11000, 21000, 31000]);
+  // A remainder of 1 s is an interval; one of 999 ms is not.
+  assert.deepEqual(sampleTimes(0, 21000), [0, 10000, 20000, 21000]);
+  assert.deepEqual(sampleTimes(0, 20999), [0, 10000, 20000]);
+  // A span below one step is one interval, if it is long enough.
+  assert.deepEqual(sampleTimes(0, 5000), [0, 5000]);
+  assert.deepEqual(sampleTimes(0, 500), [0]);
+});
+
+test('a control gives the database CPU time for each event, and a ratio only with a reference', () =>
+{
+  const before = { type: 'closed', when: 'before', usecBefore: 1000, usecAfter: 51000, events: 100, quiet: true };
+  assert.deepEqual(controlResult(before), { type: 'closed', when: 'before', events: 100, cpu_per_event: 500, ratio: null, quiet: true });
+  assert.equal(controlResult({ ...before, reference: 400 }).ratio, 1.25);
+  // No event, or a counter that went down (a new cgroup), gives no measure.
+  assert.equal(controlResult({ ...before, events: 0, reference: 400 }).cpu_per_event, null);
+  assert.equal(controlResult({ ...before, usecAfter: 500, reference: 400 }).ratio, null);
+  // Only the controls of the reference type count; a control with no ratio is NaN, so S2 is unknown.
+  const controls = [{ type: 'closed', ratio: 1.01 }, { type: 250, ratio: 0.5 }, { type: 'closed', ratio: null }];
+  assert.deepEqual(controlRatios(controls, { type: 'closed', cpu_per_event: 400 }), [1.01, NaN]);
+  assert.deepEqual(controlRatios(controls, { type: null, cpu_per_event: null }), []);
+  const ratios = controlRatios(controls, { type: 'closed', cpu_per_event: 400 });
+  assert.deepEqual(disturbance([calm], ratios, { ...limits, s2: 0.02 }).unknown, ['s2']);
+});
+
+test('the four rates of a hold count each stage in the held span only', () =>
+{
+  // Commits at 999 and 3000 are outside [1000, 3000); three commits are in it.
+  const records = [999, 1000, 2000, 2999, 3000].map(done => ({ outcome: 'committed', done })).concat([{ outcome: 'failed', done: 1500 }]);
+  const log = { assignments: 6, finalizations: 4 };
+  assert.deepEqual(fourRates({ records, from: 1000, to: 3000, log, notices: [999, 1000, 2999, 3000] }), { commits: 1.5, assignments: 3, notifications: 1, finalizations: 2 });
+  // A count of the log that is not known gives a null rate, not a failed hold.
+  assert.deepEqual(fourRates({ records, from: 1000, to: 3000, log: { assignments: null, finalizations: null }, notices: [1000] }), { commits: 1.5, assignments: null, notifications: 0.5, finalizations: null });
+  // An append workload has no consumer group, so only the commits.
+  assert.deepEqual(fourRates({ records, from: 1000, to: 3000 }), { commits: 1.5, assignments: null, notifications: null, finalizations: null });
+});
+
+// The driver of runLoop with a given clock: wait(ms) moves the clock, and completes each send
+// latency ms after it. A send on a connection in hang never completes.
+function fakeRun({ rate, writers, latency, hang = [] })
+{
+  const clock = { now: 0 };
+  const open = [];
+  const loop = openLoop({ rate, writers, t0: 0, clock: () => clock.now, send: (connection, record, done) => open.push({ connection, record, done }) });
+  const wait = async ms =>
+  {
+    for (let step = 0; step < ms; step++)
+    {
+      clock.now++;
+      for (const item of open.filter(({ connection, record }) => !hang.includes(connection) && record.sent + latency <= clock.now)) item.done(null);
+      open.splice(0, open.length, ...open.filter(({ record }) => record.done === null && record.outcome === null));
+    }
+  };
+  return { clock, loop, wait };
+}
+
+test('runLoop ticks to the stop, drains the open work, and fails each arrival that the drain did not finish', async () =>
+{
+  const { clock, loop, wait } = fakeRun({ rate: 100, writers: 2, latency: 3 });
+  const done = await runLoop(loop, { clock: () => clock.now, wait, stopAt: 1000, drainMs: 50 });
+  // Arrivals 0 to 99 are before the stop; each commits.
+  assert.equal(loop.records.length, 100, `records ${loop.records.length}`);
+  assert.equal(holdCounts(loop.records, 0, 1000).committed, 100);
+  assert.deepEqual(done.abandoned, 0);
+  assert.ok(done.drain_ms <= 5, `drain ${done.drain_ms} ms`);
+  // A connection that hangs: its operation and the queue behind it fail at the drain limit.
+  const hung = fakeRun({ rate: 100, writers: 1, latency: 3, hang: [0] });
+  const end = await runLoop(hung.loop, { clock: () => hung.clock.now, wait: hung.wait, stopAt: 1000, drainMs: 50 });
+  const counts = holdCounts(hung.loop.records, 0, 1000);
+  assert.ok(end.drain_ms >= 50 && end.drain_ms < 60, `drain ${end.drain_ms} ms`);
+  assert.equal(counts.not_sent + counts.in_flight, 0);
+  assert.equal(counts.failed, end.abandoned);
+  assert.equal(counts.offered, counts.dropped + counts.failed, JSON.stringify(counts));
+  // settled() keeps the drain open, for example until each finalization.
+  const slow = fakeRun({ rate: 100, writers: 2, latency: 3 });
+  let finalizedAt = 1030;
+  const settled = await runLoop(slow.loop, { clock: () => slow.clock.now, wait: slow.wait, stopAt: 1000, drainMs: 50, settled: () => slow.clock.now >= finalizedAt });
+  assert.ok(settled.drain_ms >= 30 && settled.drain_ms < 40, `drain ${settled.drain_ms} ms`);
+  finalizedAt = Infinity;
+  const never = fakeRun({ rate: 100, writers: 2, latency: 3 });
+  assert.ok((await runLoop(never.loop, { clock: () => never.clock.now, wait: never.wait, stopAt: 1000, drainMs: 50, settled: () => false })).drain_ms >= 50);
+});
+
+test('a cancel in wait stops runLoop with the error', async () =>
+{
+  const { clock, loop } = fakeRun({ rate: 100, writers: 2, latency: 3 });
+  const wait = async ms =>
+  {
+    clock.now += ms;
+    if (clock.now >= 10) throw new Error('capacity run canceled');
+  };
+  await assert.rejects(runLoop(loop, { clock: () => clock.now, wait, stopAt: 1000 }), /canceled/);
+});
+
+test('runSweep runs one hold for each step of sweep, and returns the end of the sweep', async () =>
+{
+  const clock = { now: 0 };
+  const run = results => async next =>
+  {
+    clock.now += 100;
+    const result = results[next.rate];
+    return { result, limit: result === 'not held' ? 'database' : null };
+  };
+  // 100 and 200 are held, 300 is not: the sweep stops, and 200 is held a second time.
+  clock.now = 0;
+  const swept = await runSweep({ rates: [300, 100, 200], pilot: false, deadline: 10000, holdMs: 100, clock: () => clock.now, hold: run({ 100: 'held', 200: 'held', 300: 'not held' }) });
+  assert.deepEqual(swept.holds.map(({ rate, reason }) => [rate, reason]), [[100, 'sweep'], [200, 'sweep'], [300, 'sweep'], [200, 'second hold']]);
+  assert.deepEqual([swept.limit, swept.lower_bound, swept.lower_bound_reason], ['database', 200, null]);
+  // A pilot runs each rate in the given order, repeated rates too, with no stop.
+  clock.now = 0;
+  const pilot = await runSweep({ rates: [50, 50, 120], pilot: true, deadline: 10000, holdMs: 100, clock: () => clock.now, hold: run({ 50: 'held', 120: 'not held' }) });
+  assert.deepEqual(pilot.holds.map(({ rate }) => rate), [50, 50, 120]);
+  assert.deepEqual([pilot.limit, pilot.lower_bound], ['pilot', null]);
+  // The deadline: the second hold does not fit, so the limit is time.
+  clock.now = 0;
+  const late = await runSweep({ rates: [100, 200], pilot: false, deadline: 250, holdMs: 100, clock: () => clock.now, hold: run({ 100: 'held', 200: 'held' }) });
+  assert.deepEqual(late.holds.map(({ rate }) => rate), [100, 200]);
+  assert.deepEqual([late.limit, late.lower_bound, late.lower_bound_reason], ['not reached', null, 'time']);
+});
+
+test('a committed event that is not finalized after the drain is failed in a lifecycle workload (RFC 0065)', () =>
+{
+  const records = [
+    { scheduled: 0, outcome: 'committed', sent: 0, done: 1, finalized: 5 },
+    { scheduled: 1, outcome: 'committed', sent: 1, done: 2, finalized: undefined },
+    { scheduled: 2, outcome: 'rejected', sent: 2, done: 3 },
+  ];
+  assert.deepEqual(holdCounts(records, 0, 10, true), { offered: 3, admitted: 3, dropped: 0, committed: 1, rejected: 1, failed: 1, not_finalized: 1, not_sent: 0, in_flight: 0 });
+  assert.deepEqual(holdCounts(records, 0, 10), { offered: 3, admitted: 3, dropped: 0, committed: 2, rejected: 1, failed: 0, not_finalized: 0, not_sent: 0, in_flight: 0 });
+  // The commit rate stays the count of the commits.
+  assert.equal(fourRates({ records, from: 0, to: 1000 }).commits, 2);
+  const report = holdReport({ records, from: 0, to: 1000, rate: 3, lifecycle: true, criteria: { errors: null }, applies: ['errors'], limits: { s1: null, s2: null, s3: null, s4: null } });
+  assert.equal(report.measures.errors, 2 / 3);
+});
+
+test('a hold with log_count_differs is not valid whatever its verdict', () =>
+{
+  const records = [{ scheduled: 0, outcome: 'committed', sent: 0, done: 1 }];
+  const base = { records, from: 0, to: 1000, rate: 1, lifecycle: false, criteria: { errors: null }, applies: ['errors'], limits: { s1: null, s2: null, s3: null, s4: null } };
+  assert.equal(holdReport(base).result, 'held');
+  const invalid = holdReport({ ...base, invalid: ['log_count_differs'] });
+  assert.equal(invalid.result, 'not valid');
+  assert.equal(invalid.limit, null);
+  assert.deepEqual(invalid.invalid, ['log_count_differs']);
+});
+
+test('a signal with a limit and no value is not known; an empty S4 record is 0', () =>
+{
+  const limits = { s1: 0.03, s2: 0.02, s3: { write_bytes: 1000, write_ops: 10 }, s4: S4_LIMIT };
+  assert.deepEqual(disturbance([], [], limits).unknown, ['s1', 's2', 's3_bytes', 's3_ops', 's4']);
+  assert.deepEqual(disturbance([], [], { s1: null, s2: null, s3: null, s4: null }).unknown, []);
+  const alone = disturbance([{ s1: { '4,12': 0 }, s3: { write_bytes: 0, write_ops: 0 }, s4: {} }], [1], limits);
+  assert.deepEqual(alone.unknown, []);
+  assert.equal(alone.signals.s4.measure, 0);
+  assert.ok(disturbance([{ s1: { '4,12': 0 }, s3: null, s4: null }], [1], limits).unknown.includes('s4'));
+  assert.equal(quiet({ s4: null }), false);
+});
+
+test('the counts of each step of 10 s start at the warm-up', () =>
+{
+  assert.deepEqual(stepCounts([0, 9999, 10000, 25000, 25001, undefined, -1, 25002], 0, 25002), [{ from_ms: 0, ms: 10000, count: 2 }, { from_ms: 10000, ms: 10000, count: 1 }, { from_ms: 20000, ms: 5002, count: 2 }]);
+  assert.deepEqual(stepCounts([], 5, 5), []);
+});
+
+test('an S2 limit needs a control of the reference type (RFC 0065)', () =>
+{
+  const limits = { s1: null, s2: 0.02, s3: null, s4: S4_LIMIT };
+  assert.equal(openRefusals({ limits, reference: { type: 'closed' }, control: [250] }).length, 1);
+  assert.deepEqual(openRefusals({ limits, reference: { type: 'closed' }, control: [250, 'closed'] }), []);
+  assert.deepEqual(openRefusals({ limits: { ...limits, s2: null }, reference: { type: null }, control: [] }), []);
 });

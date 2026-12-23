@@ -776,13 +776,23 @@ export function ownCgroup(root = cgroupRoot(), text = read('/proc/self/cgroup'))
 // directory of the container on it> }, for example the database and the generator. The other
 // containers are the directories of bench.slice that are not one of the pairs. S3 reads io.stat
 // of system.slice, user.slice and of each other container; S4 reads cpu.stat of each other
-// container.
-export function signalCounters(pairs, { root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
+// container. slice: the slice of the run. With no slice, or a slice directory that cannot be
+// read, the other containers are not known (null): S3 and S4 are then not known, and no interval
+// is quiet.
+export function signalCounters(pairs, { slice = 'bench.slice', root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
 {
   const ticks = cpuTimes(stat());
   const own = Object.values(pairs).filter(Boolean);
-  const others = list(join(root, 'bench.slice')).map(name => join(root, 'bench.slice', name))
-    .filter(path => existsSync(join(path, 'cgroup.procs')) && !own.includes(path));
+  let names = null;
+  try
+  {
+    names = slice ? readdirSync(join(root, slice)) : null;
+  }
+  catch
+  {
+    names = null;
+  }
+  const others = names?.map(name => join(root, slice, name)).filter(path => existsSync(join(path, 'cgroup.procs')) && !own.includes(path)) ?? null;
   return {
     at_ms: performance.now(),
     pairs: Object.fromEntries(Object.entries(pairs).map(([cpus, directory]) => [cpus, {
@@ -790,7 +800,7 @@ export function signalCounters(pairs, { root = cgroupRoot(), cpuFiles = cpuRoot(
       usage_usec: directory ? usageUsec(read(join(directory, 'cpu.stat'))) : null,
     }])),
     slices: Object.fromEntries(['system.slice', 'user.slice'].map(slice => [slice, ioWrites(read(join(root, slice, 'io.stat')))])),
-    others: Object.fromEntries(others.map(path => [relative(root, path), { usage_usec: usageUsec(read(join(path, 'cpu.stat'))), ...ioWrites(read(join(path, 'io.stat'))) }])),
+    others: others && Object.fromEntries(others.map(path => [relative(root, path), { usage_usec: usageUsec(read(join(path, 'cpu.stat'))), ...ioWrites(read(join(path, 'io.stat'))) }])),
   };
 }
 
@@ -799,9 +809,11 @@ export function signalCounters(pairs, { root = cgroupRoot(), cpuFiles = cpuRoot(
 // container, divided by that CPU time; null when a value is not known or the container used no
 // CPU time. S3: the write bytes and operations of the slices and the other containers. S4: the
 // CPU time of each other container, as a share of one CPU. A container that is new in the
-// interval counts from 0; one that ended does not count.
+// interval counts from 0; one that ended does not count. When the other containers are not
+// known in one of the two reads, S3 and S4 are null (not known).
 export function signalInterval(before, after, ticksPerSecond = 100)
 {
+  const known = Boolean(before.others && after.others);
   const ms = after.at_ms - before.at_ms;
   const delta = (a, b) => typeof a === 'number' && typeof b === 'number' && b >= a ? b - a : null;
   const s1 = Object.fromEntries(Object.entries(after.pairs).map(([cpus, last]) =>
@@ -814,13 +826,13 @@ export function signalInterval(before, after, ticksPerSecond = 100)
     return [cpus, (busy - usage) / usage];
   }));
   const writes = (first, last) => ({ write_bytes: delta(first?.write_bytes ?? 0, last?.write_bytes ?? 0) ?? 0, write_ops: delta(first?.write_ops ?? 0, last?.write_ops ?? 0) ?? 0 });
-  const parts = [...Object.entries(after.slices).map(([name, last]) => writes(before.slices[name], last)),
-    ...Object.entries(after.others).map(([name, last]) => writes(before.others[name], last))];
+  const parts = known ? [...Object.entries(after.slices).map(([name, last]) => writes(before.slices[name], last)),
+    ...Object.entries(after.others).map(([name, last]) => writes(before.others[name], last))] : [];
   return {
     ms,
     s1,
-    s3: { write_bytes: parts.reduce((total, part) => total + part.write_bytes, 0), write_ops: parts.reduce((total, part) => total + part.write_ops, 0) },
-    s4: Object.fromEntries(Object.entries(after.others).map(([name, last]) =>
+    s3: known ? { write_bytes: parts.reduce((total, part) => total + part.write_bytes, 0), write_ops: parts.reduce((total, part) => total + part.write_ops, 0) } : null,
+    s4: !known ? null : Object.fromEntries(Object.entries(after.others).map(([name, last]) =>
     {
       const usage = delta(before.others[name]?.usage_usec ?? 0, last.usage_usec);
       return [name, usage === null || !(ms > 0) ? null : usage / (ms * 1000)];

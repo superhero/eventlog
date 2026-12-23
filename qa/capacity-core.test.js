@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, signalLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -554,6 +554,8 @@ const flagCases = [
   ['insufficient_p99_samples', ['p99_ms'], ['rate -30%', 'cpu/event +50%']],
   ['pace_window_exceeded', [], ['rate -30%', 'cpu/event +50%']],
   ['pace_delivered_below_90_percent', [], ['rate -30%', 'cpu/event +50%']],
+  ['log_count_differs', [], ['rate -30%', 'cpu/event +50%']],
+  ['drain_abandoned', [], ['rate -30%', 'cpu/event +50%']],
   // A flag with no rule: no decision exists, so no metric is valid.
   ['a_new_flag', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
 ];
@@ -651,7 +653,7 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
 {
   const base = ['--profile', 'capacity', '--only', 'lifecycle-independent', '--writers', '8'];
   assert.deepEqual(capacityOptions([...base, '--rates', '50,100,100', '--hold-seconds', '600', '--warm-seconds', '60', '--control', '25,closed', '--queue', '0']),
-    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0 });
+    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0, lifecycleRows: 100000 });
   assert.deepEqual(capacityOptions(base).rates, null);
   assert.deepEqual(capacityOptions([]).control, []);
   for (const [args, message] of [
@@ -665,9 +667,11 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
     [[...base, '--rates', '50', '--control', 'open'], /control must be/u],
     [[...base, '--rates', '50', '--queue', '1.5'], /queue must be/u],
     [[...base, '--hold-seconds', '600'], /need rates/u],
+    [[...base, '--lifecycle-rows', '10'], /lifecycle-rows need rates/u],
+    [[...base, '--rates', '50', '--lifecycle-rows', '1.5'], /lifecycle-rows must be/u],
     [[...base, '--queue', '10', '--control', 'closed'], /control, queue need rates/u],
   ]) assert.throws(() => capacityOptions(args), message, JSON.stringify(args));
-  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null });
+  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null });
 });
 
 test('the criteria and the signal limits have no value before the pilot; S4 has its fixed limit', () =>
@@ -675,6 +679,7 @@ test('the criteria and the signal limits have no value before the pilot; S4 has 
   assert.deepEqual(Object.values(steadyState), [null, null, null, null, null]);
   assert.deepEqual(signalLimits, { s1: null, s2: null, s3: null, s4: 0.05 });
   assert.equal(scheduleLagLimit, null);
+  assert.deepEqual(controlReference, { type: null, cpu_per_event: null });
 });
 
 test('make bench-compare ignores the open-loop holds', () =>

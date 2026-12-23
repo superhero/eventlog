@@ -198,7 +198,7 @@ These items stay open. The developer: record them, and take them up later.
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OL1 | The quick profile after the merge flags `publish-history-1000` and `publish-history-1000000` at 4 writers: CPU for each event +32 % and +28 % against `main-2026-11-29.json`, and +32 % and +31 % in a second run. An A/B on these cells, limits set before the run (regression when both runs of `97755b5` cost more than both runs of `aa25120`, by more than 2 times the spread of one commit): confirmed. `aa25120` 1169 and 1136 µs, 1218 and 1240 µs. `97755b5` 1427 and 1406 µs, 1482 and 1514 µs. About +22 %. `dfacad5` (A5 alone) 1307 and 1173 µs, 1306 and 1247 µs, within the spread of `aa25120`, so A5 is not the cause. The likely cause is A1 (`599e0db`): the waiting queries with the group as a range, or the due batch. Host load 2–9 during the runs. Reports `capacity/ol1-*.json`. | Cause found and fixed. A/B: `publish-history-1000` passes, `publish-history-1000000` no decision (−7 %). See "OL1: cause and fix" below. Retired (2026-12-16).                                                                                                                                                                                                                                                                                                                                                  |
 | OL2 | B1, the pace row against a count over a queue index: closed 2026-12-11. Run 3 on sds-01 is valid; keep the pace row (RFC 0035, "Result of run 3").                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | None.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| OL3 | The cells with an empty queue at the start switch between two costs. M5 reports `main-2026-11-28-night.json` and `main-2026-11-29.json`: at 1 writer, `publish-single-group` and `publish-patterns-10000` take about 0.83 or 1.24 ms of database CPU for each event, and `publish-fanout` about 3.9 or 5.7 ms. `publish-patterns-100`, `-1000`, `publish-large-body`, `publish-distinct-groups`, `publish-churn-*` and `publish-unassigned` also switch, also at 2 and 4 writers. The history cells do not switch. Both quick runs flag the cells against the full run.                                                                                                                                                                                                                                    | Find what switches between the two modes. See "OL3: limits, set before the run" and its revision of 2026-12-22 below.                                                                                                                                                                                                                                                                                                                                                                                           |
+| OL3 | The cells with an empty queue at the start switch between two costs. M5 reports `main-2026-11-28-night.json` and `main-2026-11-29.json`: at 1 writer, `publish-single-group` and `publish-patterns-10000` take about 0.83 or 1.24 ms of database CPU for each event, and `publish-fanout` about 3.9 or 5.7 ms. `publish-patterns-100`, `-1000`, `publish-large-body`, `publish-distinct-groups`, `publish-churn-*` and `publish-unassigned` also switch, also at 2 and 4 writers. The history cells do not switch. Both quick runs flag the cells against the full run.                                                                                                                                                                                                                                    | Find what switches between the two modes. See "OL3: limits, set before the run" and its revisions below. Cause confirmed for `publish-fanout` (rare); not reproduced for `publish-single-group` and `publish-patterns-10000` (2026-12-23). The developer decides where the fix goes ("OL3: options for the fix").                                                                                                                                                                                               |
 | OL4 | A due backlog after downtime still costs about D²/(2k) row reads, for k choices in each step (RFC 0035, "Limits that remain"). With one free consumer the batch gains nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Measured (2026-12-12 and 2026-12-13, RFC 0035, "Result of the measured runs" and "Result of part A after change 13"). The reads follow D²/(2k), times 2 with 100 consumers and times 3 with 200. No step was longer than 750 ms. The Plan row fails: from 10,000 due rows the batch read leaves `consumer_queues_due`. Resolved by RFC 0062 (2026-12-14): the step reads due work in the order of the due times, the reads for each step do not grow with D, and 100000x1 drains in 297 s against 998 s.        |
 | OL5 | The refill of the due batch, after 100 choices in one step, has no test. It needs more than 100 free consumers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Resolved (2026-11-29). pgTAP `due-work.sql`, "when a full due batch is used up, the step reads the next batch after its last event ID, and assigns in event order with the waiting work". The test creates the assignment again with a batch of 2, in its rolled-back transaction. One step with 5 consumers chooses 2 due rows, a waiting row between the batches, and 2 due rows after the refill. It fails when the keyset bound is removed, or when the step never reads a second batch. No product change. |
 | OL6 | After a cluster start, paced and due work waits for the first pacer run, because pg_cron does not start a job in the minute when its scheduler starts. The first run is at the next minute boundary: up to about 1 minute, largest measured 50 s. The pacer probe allows 2 minutes. Live work is not affected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Decided (developer, 2026-11-29): accepted. Documented for operators in RFC 0035 ("The job") and SOP 0010, step 6.                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -668,6 +668,143 @@ change.
 - **Stage 5:** it runs with no other benchmark container on the host, as stage 4. Reason:
   L8 judges a margin of 25 %. In stage 1, the `bench` neighbor on `5,13` made one sample 88 %
   higher and the medians up to 8 % higher.
+
+### OL3: result of the repeat of stage 1 and of the pair at the quota (2026-12-23)
+
+All runs: sds-01, database on `6,14` in `bench.slice` with 1 GiB, run commit `86844aa`, the
+worktree and the commands of the revision of 2026-12-22, `--max-load 12`. The reports are in
+`.agents/benchmarks/capacity/`, with the names below. CPU values are the database CPU for
+each event at 1 writer, in µs.
+
+**Stage 1, repeated (09:21 to 09:40 UTC).** 10 runs, `ol3-r-13` to `ol3-r-22`. Each run is
+valid by L1.
+
+| Run      | Receipt    | Label          | Neighbors seen         | Busy % of 4 / 12 | H (3 samples) | Rule D |
+| -------- | ---------- | -------------- | ---------------------- | ---------------- | ------------- | ------ |
+| ol3-r-13 | `0b8f88df` | alone          | none                   | 0 / 0            | 273, 272, 270 | counts |
+| ol3-r-14 | `e4bc9d12` | with neighbors | `bench` on `4,12,5,13` | 2 / 3            | 272, 272, 272 | counts |
+| ol3-r-15 | `35986c97` | with neighbors | `bench` on `4,12,5,13` | 0 / 0            | 273, 271, 272 | counts |
+| ol3-r-16 | `b4ea5638` | alone          | none                   | 0 / 0            | 273, 271, 272 | counts |
+| ol3-r-17 | `a2b7cbe4` | alone          | none                   | 0 / 0            | 272, 273, 271 | counts |
+| ol3-r-18 | `f5c852d6` | alone          | none                   | 0 / 0            | 273, 272, 272 | counts |
+| ol3-r-19 | `6a78ac5a` | alone          | none                   | 0 / 0            | 272, 271, 270 | counts |
+| ol3-r-20 | `9c8761df` | alone          | none                   | 0 / 0            | 273, 272, 272 | counts |
+| ol3-r-21 | `12bcdeb1` | alone          | none                   | 0 / 0            | 273, 271, 271 | counts |
+| ol3-r-22 | `4ae60e8e` | alone          | none                   | 0 / 0            | 272, 271, 271 | counts |
+
+- F_H = 270.6 (the first 10 valid runs of this repeat; stage 1: 270.9), so the limit of rule
+  D is 303.0. No sample of H is above it. No run is disturbed, and no run is replaced.
+- The busy share of CPUs 5, 7, 13 and 15 was 0 % in each run. The I/O pressure (some, avg60)
+  was 0.0 to 3.8 %. `generator_event_loop_p99_ms` was 10.6 to 11.5 in each sample. In
+  `ol3-r-17` to `ol3-r-21` the 1-minute load went up to 9.7 with no benchmark neighbor seen.
+
+| Cell (30 samples that count) | F      | Fast | Slow | Between | Median | Min    | Max    |
+| ---------------------------- | ------ | ---- | ---- | ------- | ------ | ------ | ------ |
+| H `publish-no-subscriptions` | 270.6  | 30   | 0    | 0       | 271.7  | 269.7  | 273.3  |
+| `publish-single-group`       | 2433.7 | 30   | 0    | 0       | 2446.6 | 2426.6 | 2469.0 |
+| `publish-fanout`             | 9016.9 | 30   | 0    | 0       | 9098.9 | 6252.8 | 9201.8 |
+| `publish-patterns-10000`     | 2428.4 | 30   | 0    | 0       | 2446.1 | 2422.9 | 2597.5 |
+| P `publish-history-1000`     | 1974.1 | 30   | 0    | 0       | 1989.7 | 1971.8 | 2123.5 |
+
+- **L3: not reproduced.** P has 30 of 30 fast, and each of the three cells has 0 slow
+  samples. Stage 1 gave "no decision", so this is the second result, and it is "not
+  reproduced" also by the rule of the revision of 2026-12-22.
+- **The other mode.** As in stage 1, L2 counts it as fast. Two samples of `publish-fanout`:
+  `ol3-r-13` repetition 3 (6253, autoanalyze of `consumer_queues` at 869 ms, `reltuples` 0 to
+  552) and `ol3-r-15` repetition 3 (6293, at 889 ms, `reltuples` 0 to 596). No other window
+  had an autoanalyze of `consumer_queues`.
+- **Frequency of the autoanalyze in the window.** This repeat: 2 of 90 queue windows that
+  count, both `publish-fanout`. Stage 1 and the repeat: 3 of 180 queue windows that count, all
+  `publish-fanout`. With the disturbed run `ol3-r-05` there are 4 in all, each in repetition
+  3. This record does not judge why.
+
+**The pair at the quota (09:40 to 09:57 UTC).** Arm N: `ol3-probe-q-none-1` to `-4`. Arm A:
+`ol3-probe-q-analyze-1` to `-4`. Order N, A, A, N, N, A, A, N. All 8 runs alone (no neighbor
+seen, busy share of CPUs 4, 5, 7, 12, 13 and 15 0 %), all valid by L1. Receipts: `21c7e7e6`,
+`4466ed07`, `da56d437`, `9c6a161b`, `a5a3ff2e`, `94a0e99b`, `512f80c1` and `c6f7c191`, in the
+order of the runs.
+
+- The quota is in effect: each report has `cpu_quota` 0.5 on `6,14`, and each sample of the
+  four cells with a queue or history has `cpu_quota_saturated`. H does not.
+- In arm A, `probe_analyze.started_ms` was 500.0 to 501.6, and no window had an autoanalyze.
+  `reltuples` of `consumer_queues` after the window was 28 to 100 (no quota: 192 to 368). In
+  arm N it stayed 0.
+- "Two modes" uses F of arm N of this pair (rule of the branch): H 270.2,
+  `publish-single-group` 3216.5, `publish-fanout` 10967.7, `publish-patterns-10000` 3193.4,
+  P 2973.8.
+
+| Cell                         | Median N | Median A | Ratio | Range N        | Range A        | Modes (N / A) | L5        |
+| ---------------------------- | -------- | -------- | ----- | -------------- | -------------- | ------------- | --------- |
+| H `publish-no-subscriptions` | 271.2    | 271.7    | 1.002 | 270 to 272     | 271 to 274     | one / one     | No switch |
+| `publish-single-group`       | 3245.4   | 3262.6   | 1.005 | 3140 to 3315   | 3089 to 3401   | one / one     | No switch |
+| `publish-fanout`             | 11132.5  | 11845.0  | 1.064 | 10850 to 12723 | 10991 to 12253 | one / one     | No switch |
+| `publish-patterns-10000`     | 3212.5   | 3263.5   | 1.016 | 3158 to 3292   | 3133 to 3383   | one / one     | No switch |
+| P `publish-history-1000`     | 3019.5   | 3179.4   | 1.053 | 2961 to 3156   | 2986 to 3297   | one / one     | No switch |
+
+- At the quota, the analyze at 500 ms does not make any cell faster, also not
+  `publish-fanout`. The queue at the analyze is smaller (28 to 100 rows), and no explain pass
+  ran at the quota, so this record does not know the plans after that analyze.
+- At the quota the costs of the four cells with a queue or history are 1.2 to 1.5 times the
+  costs with no quota (for example
+  `publish-single-group` 3245 against 2447). The M5 values (0.83 and 1.24 ms) are of an older
+  structure and are history only.
+
+**Result of the branch "not reproduced".**
+
+- `publish-fanout`: the pair with no quota shows a switch (L5, cause confirmed), and stage 1
+  shows the other mode in 3 of 180 queue windows that count. The cause is real and rare.
+- `publish-single-group` and `publish-patterns-10000`: no switch with no quota ("H1 not
+  decided", ratio 1.16 and 1.15) and no switch at the quota. In the 20 runs that count of stage 1
+  and its repeat, only `publish-single-group` had slow samples (3), all in runs with the `bench`
+  neighbor on `5,13`. The
+  switch of the M5 reports is not reproduced on this host and structure.
+- The branch then runs stage 5. Stage 5 waits: the revision of 2026-12-23 gives it no other
+  benchmark container, and its commit is the commit of the fix (revision of 2026-12-22). Thus
+  the developer decides first, with the options below.
+
+**Runtime and use.** The 18 runs of this record ran from 10:21 to 10:57 local time, serial on
+`6,14`. Each report took about 2 minutes.
+
+### OL3: options for the fix (2026-12-23)
+
+**The cause, as measured.** Each measurement copies a seed in which `consumer_queues` was
+analyzed while it was empty (`reltuples` 0). With these statistics, the queue statements of
+the PL/pgSQL functions read the whole queue with sequential scans: the consumer choice
+(lineage 0027), the confirmation, and the checks of closed connections (for example lineage
+0057, 0073 and 0179). Thus the cost of each event grows with the queue in the window. An
+ANALYZE of `consumer_queues` in the window gives index plans. The plan after the analyze
+depends on the statistics at that time, so there is not one fast mode. With no quota:
+
+- `publish-fanout`: the analyze at 500 ms makes the cell 26 % to 32 % faster (2 levels).
+  Autovacuum did that analyze in 3 of 180 queue windows that count.
+- `publish-single-group` and `publish-patterns-10000`: the analyze at 500 ms makes the cell
+  7 % to 19 % faster (4 levels). This is below the 1.25 of L5, so H1 is not decided for these
+  cells. Autovacuum did not analyze `consumer_queues` in their windows that count.
+
+At the quota (the condition of M5) the analyze at 500 ms changes no cell. The two modes of
+`publish-single-group` and `publish-patterns-10000` in the M5 reports are not reproduced.
+
+**Production, not measured.** The same plans can occur in production when the queue was empty
+at its last analyze: until autovacuum analyzes it again, each event reads the whole queue.
+With the PostgreSQL defaults (the project sets no autovacuum setting), autovacuum analyzes a
+table after more than 50 changed rows plus 10 % of its rows, and it starts a worker for each
+database about once a minute.
+
+| Option | Where   | Change                                                                                                                                                                                                                | Effect on the benchmark                                                                                       | Effect on production                                                                       | Risk                                                                                                                                                                                |
+| ------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A      | Harness | Seed `consumer_queues` with the statistics of a queue with rows: analyze it with rows, then remove the rows before the template is frozen.                                                                            | Each window starts with index plans. A change of `seedTemplate` gives a new seed version and a new reference. | None.                                                                                      | The cells then measure the plans of the seeded statistics, not the state of a queue that was empty at its last analyze.                                                             |
+| B      | Harness | Run each capacity window with no autovacuum (the `no-autovacuum` probe as the default).                                                                                                                               | No window has the other mode.                                                                                 | None.                                                                                      | The cells measure only the sequential-scan plans. Production has them only until the next analyze.                                                                                  |
+| C      | Product | Give the functions with the queue statements above a setting that makes the index plans independent of the statistics, as RFC 0033 and OL1 did with `SET enable_sort = OFF` (for example `SET enable_seqscan = OFF`). | Each window has index plans from the start.                                                                   | A queue that was empty at its last analyze no longer reads the whole queue for each event. | The setting applies to all statements of the function. The full set of functions is not yet known. Stage 4 (alone, L6 and L7) must show that no cell costs more, also at the quota. |
+| D      | None    | Close the item for `publish-single-group` and `publish-patterns-10000` (not reproduced), and keep only the `publish-fanout` switch as a known rare event.                                                             | The rare fast sample of `publish-fanout` stays.                                                               | The sequential-scan plans stay until the next analyze.                                     | A quick run can still flag `publish-fanout` when its reference or the run has the rare window.                                                                                      |
+
+**Recommendation: C.** It removes the cause in the product and in the benchmark at the same
+time, and the project already uses function settings for the same kind of plan problem (RFC
+0033, OL1). A and B hide the cause only in the benchmark. D accepts the sequential scans in
+production. C is a recommendation, not a measured result: stage 4 (alone, L6 and L7) and
+stage 5 (alone, L8) judge it.
+
+**Next step: The developer decides where the fix goes.** Stage 4 and stage 5 wait for that
+decision, and both run with no other benchmark container on sds-01.
 
 ### OL1: cause and fix (2026-11-29)
 
