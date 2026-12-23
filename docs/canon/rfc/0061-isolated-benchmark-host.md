@@ -296,18 +296,19 @@ tick at 300 Hz), which fits work that runs each second. The cause is not proven.
 gate at 8 refused no run in this session, but it can refuse a start for about 3 minutes in
 each 25 minutes.
 
-**What stays open.** The list of 2026-12-12, with its state on 2026-12-16:
+**What stays open.** The list of 2026-12-12. Each item gives its state on 2026-12-16, or on
+the date that it names:
 
-- `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). The CPU
-  list (M8), the smokes S1 and S2, the generator on its own pair (`--runner-cpuset`, R3), and
-  a capacity reference of main in report format 2, class A (`capacity/main-2026-12-23.json`,
-  "Capacity reference R"). Open for the developer: the cause of the slow WAL flushes of the
-  latency smoke, and if the latency smoke needs a disk of its own ("Test of the checkpoint
-  before each window"), M21 and the item `latency-disk-decision`. The latency smoke can fail
-  again while a WAL flush stalls. Also open: 10 read-history cells are `generator_limited`
-  in each measurement of the reference, and 3 of them are in the profile `quick`, so a quick
-  compare gives no verdict for them ("Capacity reference R", item
-  `capacity-generator-limited-reads`).
+- `make bench` and `make bench-latency` on reserved CPUs: done (item 17, 2026-12-23). Done:
+  the CPU list (M8), the smokes S1 and S2, and the generator on its own pair
+  (`--runner-cpuset`, R3). The capacity reference of main is in report format 2, class A
+  (`capacity/main-2026-12-23.json`, "Capacity reference R"). Open for the developer: the
+  cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of
+  its own ("Test of the checkpoint before each window"), M21 and the item
+  `latency-disk-decision`. The latency smoke can fail again while a WAL flush stalls. Also
+  open: 10 read-history cells are `generator_limited` in each measurement of the reference,
+  and 3 of them are in the profile `quick`, so a quick compare gives no verdict for them
+  ("Capacity reference R", item `capacity-generator-limited-reads`).
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
   threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
@@ -995,14 +996,15 @@ adapter, `bench main-pilot-2026-12-23 --profile capacity --memory 1 --cache ref1
 --timeout 110 --deadline 120`. The capacity seeds changed at `be607c8` (item 9), so P built
 new seeds. No other run used sds-01.
 
-- **A refused first start.** At 16:31 CET the first start (run ID `15bfc09a`, no receipt)
-  stopped after 53 s: the controller call `ssh ... touch .qa-runtime/go` passed its limit of 30 s
-  (`spawnSync ssh ETIMEDOUT`). Thus the runner task waited for `go` and did no work: no `go`
-  file, no database container, no service and no report stayed. Five ssh calls then took
-  0.14 to 0.18 s. The same command started again at 16:33. This start is not a try of P. The
-  values come from the output of the controller and a read of the remote directory
-  `/tmp/eventlog-qa-15bfc09a-...` (only `request.json` and an empty `worker.log`). That
-  directory stays on sds-01: the adapter README gives no step to remove it.
+- **A first start that stopped.** At 16:31 CET the first start (run ID `15bfc09a`, no
+  receipt) stopped after 53 s: the controller call `ssh ... touch .qa-runtime/go` passed its
+  limit of 30 s (`spawnSync ssh ETIMEDOUT`). Thus the runner task waited for `go` and did no
+  work: no `go` file, no database container, no service and no report stayed. Five ssh calls
+  then took 0.14 to 0.18 s. The same command started again at 16:33. This start does not
+  count as a run of P. The values come from the output of the controller and a read of the
+  remote directory `/tmp/eventlog-qa-15bfc09a-...` (only `request.json` and an empty
+  `worker.log`). That directory stays on sds-01: the adapter README gives no step to remove
+  it.
 - **The run.** Receipt `089ba93f` from 15:33:21 to 16:35:24 UTC (16:33 to 17:35 CET). The
   report from 15:33:29 to 16:35:23 UTC, 61.9 minutes. The seeds took 1,073 s (34 templates,
   four of 10,000,000 rows at 203 to 218 s each). Report
@@ -1074,8 +1076,8 @@ worktree, through the adapter, the command of P with the name `main-2026-12-23`.
     verdict for them. The backlog item `capacity-generator-limited-reads` holds the work.
 - **Spread of two full runs.** `make bench-compare REFERENCE=<R> REPORT=<P>`: 133 cells at the
   margin of 25 %, 0 flagged, 10 cells with a rate or a CPU for each event that is not valid
-  (the `generator_limited` cells above). It exits 1 with no verdict for these 10 cells, as
-  the target does. It gives no verdict for the item, because P built the seeds.
+  (the `generator_limited` cells above). The target exits 1, because these 10 cells have no
+  verdict. The compare gives no verdict for the item, because P built the seeds.
 
 | Resource | Configured limit                                       | Expected peak                                        | Observed use (P / R)                                                                                                                                                                     |
 | -------- | ------------------------------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

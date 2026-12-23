@@ -27,4 +27,4 @@ object. The developer decided on 2026-12-21 that they are build settings (issue 
   - AI work: 500k to 1,000k tokens.
 
 If the developer keeps the capacity baseline, it is `capacity/main-2026-12-23.json`
-(RFC 0061, "Capacity reference R"; item `capacity-and-latency-on-reserved-cpus` is done).
+(RFC 0061, "Capacity reference R"). Item `capacity-and-latency-on-reserved-cpus` is done.
