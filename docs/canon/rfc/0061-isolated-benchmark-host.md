@@ -858,9 +858,10 @@ commit one after the other.
     database, and a CPU time (579,622 to 47,408,798 µs). `environment.neighbors` gives no
     other work in `bench.slice` (−0.00004 CPU, the rounding of the counters) and 1.0 package
     throttle event for each minute.
-  - The records: 151 windows of the class `none`, 17 `IO:WalSync`, 101 samples. Two long
-    events in window 137 (whole writes, `shared-4-held`): the first calls of writers 0 and 1
-    ended at 392 and 398 ms, with no failure; the sample at 351 ms names writer 0 in
+  - The records: 151 windows of the class `none`, 17 `IO:WalSync`, 101 samples. Two long events
+    in window 137 (engines, `shared-2-held`, uncached Ajv. Correction of 2026-12-23, after the
+    review: an earlier text gave whole writes and `shared-4-held`): the first calls of writers 0
+    and 1 ended at 392 and 398 ms, with no failure; the sample at 351 ms names writer 0 in
     `IO:WalSync` as the blocker. The checkpoint counts are numbers now.
   - Latency runs of the item: L1, the first try of S2 and S2: 3 of the 4 of R2.
 - **The probe of 4 writers after a held lock.** Commit `17c9159` (tag
