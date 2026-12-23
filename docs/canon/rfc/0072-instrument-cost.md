@@ -1,7 +1,8 @@
 # RFC 0072: Cost of the benchmark instruments
 
 2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
-the idle pilot done (2026-12-23), the busy pilot failed on a harness defect
+the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, and the defect is
+fixed (2026-12-23)
 
 ## Job
 
@@ -346,10 +347,83 @@ No problem, `reserved` at the start and the end, the gate passed, 19 of 19 rows 
   environment record, but not the rows.
 - **Cause (harness defect):** the session of the busy call grows in each call. The smoke of
   2026-12-22 had 640 MB of anon memory after 7 rows; the pilot reached the limit of 1 GiB
-  after 14 rows. Each call of `qa_micro_instrument_busy` prepares two plans and does not free
-  them, and keeps the session for each call.
+  after 14 rows. The plans that are not freed are not the cause: see "Cause of the OOM kill".
 - The thresholds, K and the window of the busy cell wait for a busy pilot that passes. Fix
   the defect first (SOP 0005, "Defects"), then run the busy pilot again with sds-01 alone.
+
+### Cause of the OOM kill (2026-12-23)
+
+Measured on the workstation, in temporary containers of `eventlog-qa-postgres:local` with a
+memory limit of 1 GiB and no swap, with the init SQL of the worktree and the contract
+`qa-micro`. Each call of the busy function had n = 250,000, as in the smoke (248,818). After
+each call, the probe read `RssAnon` of the server process of the session, the `anon` of the
+container cgroup, the sum of `pg_backend_memory_contexts`, and `plv8.memory_usage()`.
+
+| Function, one session                | `RssAnon` of the session after the call (MB)                    | Contexts | V8 heap  |
+| ------------------------------------ | --------------------------------------------------------------- | -------- | -------- |
+| Pilot function (53077e5), 45 calls   | call 1: 31, 2: 323, 14: 336, 15: 431, 27: 517, 39: 609, 45: 621 | 2 to 3   | about 11 |
+| The same, each plan freed, 30 calls  | call 2: 323, 15: 431, 27: 516, 30: 536                          | 2.1      | about 11 |
+| Chunks of 10,000 (the fix), 32 calls | call 1: 48, 10: 122, 20: 205, 32: 300                           | 2.1      | about 11 |
+
+- **One call holds about 1.2 kB for each CALL.** A memory context dump in the first call of
+  the pilot function gave `SPI Proc` 293,601,280 bytes (288 MB used). That memory goes back at
+  the end of the call, but `malloc` keeps it in the process: after call 2 the session stays at
+  about 323 MB.
+- **Each CALL also keeps about 30 bytes until the server process ends.** The growth is about
+  8 MB for each call of 250,000 in each variant. It is in no memory context (the sum stays near
+  2 MB) and not in the V8 heap. 6 calls in a row give about 48 MB for each row. With the
+  1.2 kB of one call and the other processes, the limit of 1 GiB comes after about 14 rows.
+- **The plans are not the cause.** Each call leaked 6 plan contexts (about 13 kB), but the
+  function that frees its plans grew the same: 536 against 537 MB after 30 calls (a second
+  session of the pilot function).
+- **The leak is in plv8.** Loops of 100,000 in one function, 12 calls, growth from call 2:
+
+  | Loop                                                  | Growth for each iteration |
+  | ----------------------------------------------------- | ------------------------- |
+  | JavaScript only, no SPI                               | 0 bytes                   |
+  | Prepared `SELECT 1`, and `SELECT $1::jsonb` with body | 0 bytes                   |
+  | plv8 `CALL` of an empty plpgsql procedure             | 0 bytes                   |
+  | plv8 `CALL` of an empty plv8 procedure                | 31.5 bytes                |
+  | plv8 `CALL contract_validate`                         | 31.5 bytes                |
+  | plpgsql `CALL` of the empty plv8 procedure            | 30.4 bytes                |
+  | plpgsql `CALL contract_validate`                      | 29.4 bytes                |
+  | plv8 3.2.5 (research image), the empty plv8 procedure | 32.5 bytes (plv8 caller)  |
+
+  So each CALL of a plv8 procedure keeps about 30 bytes in the server process, in plv8 3.2.4
+  and 3.2.5, from a plv8 or a plpgsql caller. A plpgsql caller does not hold the 1.2 kB.
+  Calls of a plv8 function (not a procedure) were not measured.
+
+**Fix (SOP 0005, "Defects", item 1), in `qa/instrument-steps.js`:**
+
+- **A new session for each row.** Only the end of the server process frees the 30 bytes. The
+  six windows of a row use one session, so the paired difference of a row keeps its method. A
+  session for each call would add a cold session to each window. The main session only sets n.
+- **One call that is not timed** in each new session, before the first window. The first call
+  of 1,000 in a new session took 64 to 85 ms, the next ones 42 to 66 ms, so a cold session costs
+  more than the control band. The row records its time as `session_warmup_us`. This is a change
+  of the method of the busy cell, before the first busy pilot that passes.
+- **Chunks of 10,000.** `qa_micro_instrument_busy` calls `qa_micro_instrument_chunk`, which does
+  at most 10,000 CALLs and frees their 1.2 kB when it returns. One call of 250,000 then has
+  about 50 MB in place of about 310 MB. This keeps one call below the limit with the window of
+  8 s of pilot rule 4 (n about 500,000, about 580 MB with no chunks). It adds one `SELECT` for
+  each 10,000 CALLs to the work. It does not stop the growth of a session.
+- **Plans freed:** each function frees its prepared plans.
+- **Record:** each window has `anon_bytes`, the anon memory of the database at its end. The
+  cell has `memory`: the largest `anon_bytes` of each row, and the growth from the first row to
+  the largest later row. `grows` is true above 64 MiB (`memoryGrowth` in
+  `qa/instrument-cost.js`, with a test on each side of the limit). With one session for the
+  cell, the growth is about 48 MB for each row, so `grows` is true from row 3.
+
+**Check of the fix (workstation, 250,000, the function text of the worktree):** 6 rows, each
+with a new session, one call that is not timed and 6 timed calls. The anon of the container
+after the 6 timed calls of each row: 110, 111, 111, 111, 108 and 111 MB; the session went from
+54 to 96 MB in each row. With one session, the chunked function grew from 48 to 300 MB in 32
+calls (the table above). `make format`, `make lint` and `make check` pass.
+
+**Risk outside this item:** each long session that calls plv8 procedures grows by about
+30 bytes for each CALL, also in production (for example, a pooled session that appends
+events). This item does not fix it. The developer decides on a backlog item (SOP 0005,
+"Defects", item 3).
 
 ## Not measured
 
