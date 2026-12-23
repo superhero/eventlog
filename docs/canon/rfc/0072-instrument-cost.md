@@ -283,6 +283,9 @@ This is a method change, after the measured runs.
   not, move them to the client, around the call.
 - The paused shares of `watcher-idle`, `job-interval` and `watcher-loop` have 2 `exec` reads
   now. So absolute shares do not cross this change. Net shares and ratios do.
+- **Correction (2026-12-23, after the review):** "Net shares and ratios do" is true by design
+  only. The check run did not confirm it: its net medians are about two times those of
+  RFC 0070 ("Check run"). Item `job-interval-two-levels` holds this.
 
 ### Change of the edge reads (stage 4, 2026-12-23)
 
@@ -322,6 +325,8 @@ The collector is `host` ("Decision on the collector"). No edge read keeps `exec`
   `exec` state of the idle cell, which reads 15 files with `sh`. The meter read only
   `cat cpu.stat`. The check run gives a difference of 0.059 % of one core from RFC 0070, with
   the limits that "Check run" gives.
+- **Correction (2026-12-23, after the review):** "Net shares [...] cross this change" is true
+  by design only. The check run did not confirm it ("Check run", "Net shares").
 - `qa/plv8-threads.js` keeps its `pg_read_file` reads: it reads counts and sizes, not a span.
 - **Tests** (`qa/environment.test.js`): a record of `sql` or `exec` with `CPUSET` is a problem,
   at the start and at the end, and not with no `CPUSET`; `runCollector`; `counterDelta`, with
@@ -673,6 +678,14 @@ sds-01.
   no CPU of the database. The windows have no frequency (rule 11), so the run cannot show if
   the frequency changed. The check run does not find the cause. Its purpose is the collector
   and the control.
+- **Net shares (correction, 2026-12-23, after the review):** the net medians are about two
+  times those of RFC 0070: `alter_job` 0.077 % against 0.037 %, `fixed_skip` 0.798 % against
+  0.384 %. The control is valid, because the level changes between rows, not in a row. So a
+  valid control does not protect a net share. The largest net row of `fixed_skip` is 0.90 %
+  (row 6), near the removal limit of 1 % of RFC 0058 ("Upper limits"). The run of RFC 0070
+  had one such row too (`fixed_skip`, row 8, 0.856 % absolute). So "net shares cross this
+  change" ("Edge reads", "What does not cross this change") is true by design only. Item
+  `job-interval-two-levels` holds the cause.
 - **Time:** 14 minutes 25 s for the adapter (RFC 0070: 852 s). Database memory peak 120 MiB.
 
 ### Record of the item
@@ -708,4 +721,6 @@ After the runs:
 - The busy cell with a valid control (item 41).
 - The event loop monitor and `pg_stat_statements` of `qa/capacity.js` (item
   `capacity-monitor-cost`).
-- The cause of the step of the job states in the check run.
+- The cause of the two levels of the check run: the absolute share of each state, `paused`
+  and `control` too, and thus the net shares of `alter_job` and `fixed_skip` (item
+  `job-interval-two-levels`).
