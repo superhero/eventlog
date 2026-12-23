@@ -303,7 +303,9 @@ the date that it names:
   list (M8), the smokes S1 and S2, and the generator on its own pair (`--runner-cpuset`, R3). The
   capacity reference of main is in report format 2, class A (`capacity/main-2026-12-23.json`,
   "Capacity reference R"). Correction (2026-12-23): that reference measured the reseeded cells with
-  lost statistics, and it is replaced ("Capacity reference R replaced"). Open for the developer: the
+  lost statistics, and it is replaced ("Capacity reference R replaced"). The reference is now
+  `capacity/main-2026-12-23b.json`, class A ("Pilot P and capacity reference R, at the seeds of
+  item 9"). Open for the developer: the
   cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of its
   own ("Test of the checkpoint before each window"). M21 and the item `latency-disk-decision` hold
   this question. The latency smoke can fail again while a WAL flush stalls. Also open: 10
@@ -1145,6 +1147,107 @@ not the seeds of `main`. The 12 recover samples have no such values.
 - Until then, `main-2026-12-23` is not a reference for a cell with option A. Its other cells
   measured seeds that the fix does not change, but the new seed version builds each seed
   again. R2 to R5 do not change.
+- Done (2026-12-23): `main-2026-12-23b`, class A, is the reference ("Pilot P and capacity
+  reference R, at the seeds of item 9").
+
+### Pilot P and capacity reference R, at the seeds of item 9 (2026-12-23)
+
+Commit `c44a376` of main (tag `run/p17-reference-2`; the narrowing of option A and the fix of
+item 9 are `94d0dcc`), from a clean detached worktree with its own `node_modules`, through the
+adapter, alone on sds-01, the command of item 17:
+`bench <name> --profile capacity --memory 1 --cache ref17 --max-seconds 6300 --cpuset 4,12
+--runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8 --timeout 110 --deadline 120`.
+Before P, sds-01 had 454 GiB free on `/` (a read-only `df`). The adapter saw 53.3 GiB available.
+
+| Run                        | Receipt    | Report, UTC                        | Templates built |
+| -------------------------- | ---------- | ---------------------------------- | --------------- |
+| P `main-pilot-2026-12-23b` | `85cffe7f` | 21:34:46 to 22:37:26, 62.7 minutes | 35, in 1,120 s  |
+| R `main-2026-12-23b`       | `1c22ca23` | 22:37:58 to 23:20:58, 43.0 minutes | 0               |
+
+P removed the templates of `b2b72539` in the volume `ref17` and built the seeds of
+`8443691e`. Only the three seeds of option A have the suffix `_stats`
+(`seed_8443691e_1_2_0_0_0_stats`, `_4_2_0_0_0_stats` and `_1_2_0_0_0_p10000_stats`).
+
+**P.**
+
+- **R2: passed.** Exit 0, status `complete`, format 2, no problem, the label `reserved` at the
+  start and the end, the CPU list `4,12` in effect at the start and the end, swap limit 0, health
+  check `none`.
+- **R3: passed.** `environment.generator` has `5,13`, the label `reserved`, no CPU of the
+  database, its cgroup in `bench.slice`, and a CPU time (324,910 to 555,265,699 µs).
+- **R4: not a reference, as planned.** `cache.templates_built` has 35 templates. Each other
+  condition of R4 is true: the commit `c44a376` and the image inputs `fc1d26474a3a9171` are in the
+  receipt, and the database container has `image.id` (`sha256:1be59b7c...`).
+- **R5: class A conditions.** The receipt label is `alone`, with no neighbor seen.
+  `environment.neighbors` gives −0.00006 CPU of other work in `bench.slice`. 2.3 package throttle
+  events for each minute (not hot).
+
+**R, the reference of `make bench-compare`.** It replaces `main-2026-12-23`.
+
+- **R2: passed.** As P.
+- **R3: passed.** `5,13`, `reserved`, no CPU of the database, its cgroup in `bench.slice`, a CPU
+  time (352,998 to 556,527,084 µs).
+- **R4: passed.** Format 2, status `complete`, `cache.templates_built` empty, the receipt has the
+  commit `c44a376` and the image inputs `fc1d26474a3a9171`, and the database container has
+  `image.id` (`sha256:1be59b7c...`).
+- **R5: class A, alone.** The receipt label is `alone`, with no neighbor seen.
+  `environment.neighbors` gives −0.00008 CPU of other work in `bench.slice`. 3.1 package throttle
+  events for each minute (not hot). Each valid metric is a reference value.
+- **Flagged cells (R4).** 369 measurements, no SQL or consumer error (the 188,505 handled errors
+  are all in `append-failing`, as designed). In a flagged measurement, the metrics that its flag
+  names are not valid in the reference (SOP 0006, step 6). No rerun replaces a cell.
+  - `insufficient_p95_samples`: `append-failing` with 1, 2 and 4 writers (9 measurements).
+  - `insufficient_p99_samples`: `append-failing` with 1, 2 and 4 writers, and `publish-fanout`
+    with 2 writers (12 measurements).
+  - `generator_limited`: the same 10 cells as in `main-2026-12-23`, each with 2 and 4 writers
+    (22 measurements): `ongoing-read-history-1000000-unfinished-10000`,
+    `ongoing-read-history-10000000-unfinished-100000`,
+    `unconfirmed-read-history-1000000-stuck-5000`,
+    `unassigned-read-history-1000000-unfinished-10000` and
+    `unassigned-read-history-10000000-unfinished-100000`. The backlog item
+    `capacity-generator-limited-reads` holds the work.
+  - No measurement of P or R has the flag `seed_statistics_lost`.
+- **Spread of two full runs.** `make bench-compare REFERENCE=<R> REPORT=<P>`: 133 cells at the
+  margin of 25 %, 0 flagged, 10 cells with a rate or a CPU for each event that is not valid (the
+  `generator_limited` cells). The target exits 2, because these 10 cells have no verdict.
+
+**The fix of item 9 held over the full runs.** In each of the 27 samples of the three cells with
+option A in P and in R, `consumer_queues` had `reltuples` 1000 (4000 in `publish-fanout`) and
+`relpages` 16 (62) before the window, and 0 sequential scans. P built the three templates at
+about 21:36 UTC. R used them in windows from 22:39 to 23:11 UTC, up to about 95 minutes after
+their build. With the old code, P lost the statistics in 73 of 90 samples and R in 90 of 90
+("Capacity reference R replaced"). In some windows of these cells, autovacuum analyzed or
+vacuumed `consumer_queues` while it had the rows of the window (12 autoanalyzes and 10
+autovacuums in P and R together), as in the reference of item 9.
+
+**Change against `main-2026-12-23`, for the record.** These are facts, not a verdict: the old R
+measured other seeds.
+
+| Cell (median CPU for each event, µs) | 1 writer: old / new | 2 writers    | 4 writers    |
+| ------------------------------------ | ------------------- | ------------ | ------------ |
+| `publish-single-group`               | 2211 / 1929         | 3015 / 2630  | 3523 / 2768  |
+| `publish-fanout`                     | 9077 / 6026         | 10600 / 7330 | 10056 / 7248 |
+| `publish-patterns-10000`             | 2222 / 1932         | 3024 / 2631  | 3498 / 2721  |
+| `lifecycle-churn-100000`             | 2408 / 2493         | 2955 / 3028  | 3540 / 3699  |
+| `publish-large-body`                 | 2306 / 2471         | 3080 / 3386  | 3554 / 4117  |
+| `publish-churn-1000`                 | 2479 / 2643         | 3186 / 3476  | 3861 / 4292  |
+
+- The three cells with option A cost 13 % to 34 % less than with the lost statistics of the old
+  R.
+- The cells that the narrowing took off option A cost 3 % to 16 % more than in the old R. In the
+  old R, their seeds had the column statistics of the 1000 rows with 0 pages. Now they have the
+  statistics of an empty queue from the seed. The cause of the difference is not measured. It is
+  a fact for item 36 (`queue-plans-after-empty-analyze`).
+
+| Resource | Configured limit                                       | Observed use (P / R)                                                                                                                       |
+| -------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| CPU      | Database `4,12`, no quota. Generator `5,13`, no quota. | Average: database 0.88 / 0.96 CPU (3,318 s in 3,756 s / 2,468 s in 2,576 s), generator 0.15 / 0.22 CPU. Largest: 1.94 / 1.94, 1.11 / 1.12. |
+| RAM      | Database 1 GiB, no swap. Generator 2 GiB.              | Database at its limit in both: peak 1,074 MB, 2,529,498 / 1,684,779 limit events, no OOM. Generator: not recorded.                         |
+| Storage  | none. The adapter needs 50 GiB free.                   | The cache volume `ref17` is 39.7 GB after R. 454 GiB free on `/`.                                                                          |
+| Time     | 6300 s for P and R, adapter timeout 110 minutes.       | P 62.7 minutes (1,120 s of seeds), R 43.0 minutes.                                                                                         |
+| I/O      | none                                                   | Database read 358 / 295 GB and wrote 435 / 228 GB. I/O pressure full 595 s / 334 s.                                                        |
+
+- **AI work.** Not counted for this cycle.
 
 ## Host commands
 
