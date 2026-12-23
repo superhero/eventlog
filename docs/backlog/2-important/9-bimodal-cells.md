@@ -10,9 +10,9 @@ result of the repeat of stage 1 and of the pair at the quota").
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
 - **Started:** 2026-12-23
-- **Next step:** When sds-01 has no other run, run the smoke of the branch `ol3-option-a2`,
-  then the rest of stage 4 in its order. B goes to `main` only when stage 4 accepts it. Then
-  run stage 5 (RFC 0036, "OL3: revision of 2026-12-23, before the smoke of option A").
+- **Next step:** Stage 4 accepted B (`3f8da81`, branch `ol3-option-a2`). Move it to `main`.
+  Then run stage 5 alone at the commit on `main` (RFC 0036, "OL3: result of stage 4, option
+  A").
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
 - **Estimate:**

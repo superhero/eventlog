@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait, queueStatisticsRows } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
 import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, reservationFacts, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
@@ -575,6 +575,39 @@ FROM
     }
     await seeder.query("SET statement_timeout = '15min';");
     await seeder.query({ query_timeout: 900000, text: "VACUUM (FREEZE, ANALYZE) log,\naggregates,\nconsumer_queues,\nconsumers,\nconsumer_groups,\nconsumer_group_routes,\nconnections,\nconnections_closed;" });
+    // Option A of RFC 0036 (OL3): a seed with live consumers and no queue rows gets the
+    // statistics of a queue with work, so the plans of a window do not change when autovacuum
+    // analyzes the queue. The rows are written as a window writes them: event IDs in order, the
+    // same events in each group unless each group has its own aggregate, assigned in turn and
+    // confirmed. They are analyzed and removed. VACUUM keeps the column statistics, and with
+    // TRUNCATE FALSE it keeps the empty pages, because the planner reads the real number of
+    // pages: with 0 pages it estimates 0 rows (RFC 0036, "OL3: revision of 2026-12-23, before
+    // the smoke of option A"). VACUUM sets the sizes to 0, so pg_restore_relation_stats sets
+    // the sizes of the ANALYZE again, for the table and each of its indexes.
+    const statisticsRows = queueStatisticsRows(test);
+    if (statisticsRows)
+    {
+      const groups = membersOf(test);
+      await seeder.query("BEGIN;");
+      await seeder.query("SET LOCAL session_replication_role = REPLICA;");
+      await seeder.query("CREATE TEMPORARY TABLE statistics_events ON COMMIT DROP AS\nSELECT\n  n,\n  uuidv7 () AS event_id\nFROM\n  generate_series(1, $1::INTEGER) AS n;", [statisticsRows * (test.distinctGroups ? groups.length : 1)]);
+      for (const [group, members] of groups.entries()) await seeder.query("INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event)\nSELECT\n  $1,\n  e.event_id,\n  ($2::TEXT[])[1 + e.n % pg_catalog.cardinality($2::TEXT[])],\n  ($3::UUID[])[1 + e.n % pg_catalog.cardinality($3::UUID[])],\n  pg_catalog.now() + e.n * INTERVAL '1 millisecond',\n  pg_catalog.now() + e.n * INTERVAL '1 millisecond' + INTERVAL '500 microseconds'\nFROM\n  statistics_events AS e\nWHERE\n  e.n > $4::INTEGER\n  AND e.n <= $4::INTEGER + $5::INTEGER\nORDER BY\n  e.n;", [`capacity-group-${group}`, test.distinctGroups ? [`capacity-${group}`] : aggregates, members, test.distinctGroups ? group * statisticsRows : 0, statisticsRows]);
+      await seeder.query("COMMIT;");
+      await seeder.query("ANALYZE consumer_queues;");
+      const sizes = "SELECT\n  c.relname::TEXT AS name,\n  c.relnamespace::REGNAMESPACE::TEXT AS schema,\n  c.relpages,\n  c.reltuples,\n  (pg_catalog.pg_relation_size(c.oid) / pg_catalog.current_setting('block_size')::INTEGER)::INTEGER AS blocks\nFROM\n  pg_catalog.pg_class AS c\nWHERE\n  c.oid = 'consumer_queues'::REGCLASS\n  OR c.oid IN (\n    SELECT\n      i.indexrelid\n    FROM\n      pg_catalog.pg_index AS i\n    WHERE\n      i.indrelid = 'consumer_queues'::REGCLASS)\nORDER BY\n  c.relname;";
+      const analyzed = (await seeder.query(sizes)).rows;
+      await seeder.query("BEGIN;");
+      await seeder.query("SET LOCAL session_replication_role = REPLICA;");
+      await seeder.query("DELETE FROM consumer_queues;");
+      await seeder.query("COMMIT;");
+      await seeder.query("VACUUM (FREEZE, TRUNCATE FALSE) consumer_queues;");
+      for (const size of analyzed) await seeder.query("SELECT\n  pg_catalog.pg_restore_relation_stats('schemaname', $1::TEXT, 'relname', $2::TEXT, 'relpages', $3::INTEGER, 'reltuples', $4::REAL);", [size.schema, size.name, size.relpages, size.reltuples]);
+      const seeded = (await seeder.query(sizes)).rows;
+      const rows = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues;")).rows[0].count;
+      const columns = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  pg_catalog.pg_stats\nWHERE\n  tablename = 'consumer_queues';")).rows[0].count;
+      const table = seeded.find(size => size.name === 'consumer_queues');
+      assert.ok(rows === 0 && columns > 0 && table.reltuples > 0 && table.blocks > 0 && seeded.every((size, i) => size.name === analyzed[i].name && size.relpages === analyzed[i].relpages && size.reltuples === analyzed[i].reltuples), `the empty queue keeps its pages and the statistics of a queue with work: ${JSON.stringify({ rows, columns, analyzed, seeded })}`);
+    }
   }
   finally
   {

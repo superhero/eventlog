@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -130,6 +130,20 @@ test('wait again when the timer of the analyze fires before its offset (ol3-smok
   assert.equal(analyzeWait(500.3, 500), 0);
   assert.equal(analyzeWait(0, 500), 500);
   assert.equal(analyzeWait(250.5, 500), 250);
+});
+
+test('a seed with live consumers and no queue rows gets the statistics of a queue with work (RFC 0036, OL3)', () =>
+{
+  const all = new Map(['smoke', 'quick', 'capacity', 'history'].flatMap(profile => workloads(profile).map(test => [test.name, test])));
+  const seeded = [...all.values()].filter(test => queueStatisticsRows(test)).map(test => test.name).sort();
+  // The full list: each change of it changes the seeds, and thus the references, of more cells.
+  assert.deepEqual(seeded, ['lifecycle-churn-100000', 'publish-churn-1000', 'publish-churn-100000', 'publish-distinct-groups', 'publish-fanout', 'publish-large-body', 'publish-patterns-100', 'publish-patterns-1000', 'publish-patterns-10000', 'publish-single-group', 'recover-crash-socket', 'recover-crash-terminate', 'recover-quiet-group-socket', 'recover-quiet-group-terminate']);
+  for (const name of seeded) assert.equal(queueStatisticsRows(all.get(name)), 1000, name);
+  // The controls keep their seeds: H has no group, P has queue rows, and a group with no
+  // consumer has no work that a window assigns.
+  for (const name of ['publish-no-subscriptions', 'publish-history-1000', 'publish-unassigned']) assert.equal(queueStatisticsRows(all.get(name)), 0, name);
+  assert.equal(queueStatisticsRows({ members: [[0, 1], [1, 2]] }), 1000);
+  assert.equal(queueStatisticsRows({ members: [[0]], backlog: 10 }), 0);
 });
 
 test('the change of the statistics across a window, and the commits in each second', () =>
