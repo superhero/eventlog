@@ -17,12 +17,12 @@ format 1.
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
 - **Started:** 2026-12-23
-- **Next step:** Continue with an integration probe (SOP 0021) of the first commit after an
-  idle span of 250 ms against a commit in a steady sequence, through the adapter on sds-01,
-  before the question of the disk goes to the developer (RFC 0061, "Search run L1"). When
-  item 21 adds `--runner-cpuset`, the adapter must also set `QA_GENERATOR_CGROUP` in the
-  runner. Then S1 and S2, then the pilot P and the reference R (RFC 0061, "Session of
-  2026-12-22: rules of item 17"). No limit changes.
+- **Next step:** The probe of the first commit after an idle span is done: 0.3 ms slower, no
+  commit above 20 ms (RFC 0061, "Probe of the first commit after an idle span"). The
+  developer decides if the latency smoke needs a disk of its own; until then the rules R1 to
+  R6 stay. Then S1 and S2 with `--runner-cpuset` (the adapter now sets
+  `QA_GENERATOR_CGROUP`: check that `environment.generator` has a CPU time), then the pilot P
+  and the reference R (RFC 0061, "Session of 2026-12-22: rules of item 17"). No limit changes.
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.
