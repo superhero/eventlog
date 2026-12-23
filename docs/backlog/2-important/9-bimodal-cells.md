@@ -9,9 +9,9 @@ not switch (RFC 0036, "OL3: result of the repeat of stage 1 and of the pair at t
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
 - **Started:** 2026-12-23
-- **Next step:** The developer decides where the fix goes (RFC 0036, "OL3: options for the
-  fix (2026-12-23)", recommendation C). Option D closes the item with "Done when" not met.
-  Stage 4 (after a revision of L6 and L7) and stage 5 wait for that decision.
+- **Next step:** Implement option A in `qa/capacity.js` and commit it. Then run the smoke,
+  stage 4 and stage 5 alone on sds-01 (RFC 0036, "OL3: decision, option A, and the revision
+  of stage 4").
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
 - **Estimate:**
@@ -19,6 +19,7 @@ not switch (RFC 0036, "OL3: result of the repeat of stage 1 and of the pair at t
     revision of 2026-12-22, before the first run"). Measured: 34 reports of stages 1 to 3 in
     2795 s, 30 to 100 s each ("OL3: result of the smoke and stages 1 to 3"). The repeat of
     stage 1 and the pair at the quota: 18 reports from 09:21 to 09:56 UTC, 83 to 86 s each
-    ("OL3: result of the repeat of stage 1 and of the pair at the quota"). The rest: stage 5,
-    and stage 4, which is not known before the decision.
+    ("OL3: result of the repeat of stage 1 and of the pair at the quota"). The rest: stage 4
+    (23 runs, about 40 minutes) and stage 5 (about 20 minutes), both alone, and the new seeds
+    (unknown).
   - AI work: 300k to 500k tokens for each cycle. Used: unknown.
