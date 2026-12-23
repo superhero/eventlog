@@ -17,7 +17,7 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Stopped:** 2026-12-23, the cycle has no time left for stage 4 and its check run (SOP 0020)
+- **Started:** 2026-12-23
 - **Next step:** Stage 4 of RFC 0072 ("Decision on the collector"): SOP 0006 and SOP 0019 name
   `host`; each edge read that uses `exec` or `sql` changes to `host`, or the RFC shows that its
   cost is below the limit (`containerCpu`, the meter of `watcher-idle`, `job-interval`,
