@@ -159,3 +159,17 @@ test('the memory growth of a cell: the largest row peak after the first row less
   // A window or a row with no value.
   assert.deepEqual(memoryGrowth([{ none: { anon_bytes: null } }, row(100 * MB)]), { row_peaks: [null, 100 * MB], growth_bytes: null, grows: null });
 });
+
+test('a cell whose memory grows above the limit is a problem of the run, and no other cell is', async () =>
+{
+  const { MEMORY_GROWTH_LIMIT, memoryProblems } = await import('./instrument-cost.js');
+  const MiB = 2 ** 20;
+  const cell = (growth, grows) => ({ memory: { row_peaks: [], growth_bytes: growth, grows } });
+  // The counterexample: one session for all rows, 96 MiB from the first row.
+  assert.deepEqual(memoryProblems({ instrument_busy: cell(96 * MiB, true) }), [`instrument_busy: the anon memory increased by 96 MiB from the first row, above the limit of ${MEMORY_GROWTH_LIMIT / MiB} MiB`]);
+  // At the limit, with no value, and with no memory record: no problem.
+  assert.deepEqual(memoryProblems({ instrument_busy: cell(MEMORY_GROWTH_LIMIT, false), instrument_idle: cell(null, null), other: {} }), []);
+  assert.deepEqual(memoryProblems({}), []);
+  // Only the cell that grows gives a problem.
+  assert.equal(memoryProblems({ instrument_idle: cell(0, false), instrument_busy: cell(65 * MiB, true) }).length, 1);
+});

@@ -450,7 +450,7 @@ const change = (start, end, key) =>
 export const counterDelta = (before, after, key) => change({ database: before }, { database: after }, key);
 
 // The collector that a run must use: host with a CPU list (SOP 0019, RFC 0072, rule 12), so a
-// run that cannot read the host files fails at its start. With no CPU list, the reader picks.
+// run that cannot read the host files fails at its start. With no CPU list, the reader selects.
 export const runCollector = limits => limits?.cpuset ? 'host' : null;
 
 // The counters that a run on a CPU list must have, from each collector (SOP 0019). Without
@@ -482,9 +482,10 @@ export function environmentProblems(limits, start, end)
     }
     if (limits.cpuset) for (const key of mandatoryCounters.filter(name => database[name] === null || database[name] === undefined)) problems.push(`at the ${moment}, the mandatory counter ${key} is not known`);
     // With a CPU list, each record uses the host collector (SOP 0019, RFC 0072, rule 12): the sql
-    // and exec reads add work to the database.
-    if (limits.cpuset && typeof database.collector === 'string' && database.collector !== 'host')
-      problems.push(`at the ${moment}, the counters come from the ${database.collector} collector, not from the host collector`);
+    // and exec reads add work to the database. A record with no collector cannot show that it is
+    // from the host, so it is a problem too.
+    if (limits.cpuset && database.collector !== 'host')
+      problems.push(`at the ${moment}, the counters come from the ${typeof database.collector === 'string' ? database.collector : 'unknown'} collector, not from the host collector`);
     if (limits.cpuset && JSON.stringify(expand(database.cpuset_effective)) !== JSON.stringify(expand(limits.cpuset)))
       problems.push(`at the ${moment}, the CPU list in effect is ${database.cpuset_effective ?? 'not known'}, not the list asked, ${limits.cpuset}`);
     // Docker inspect also checks the swap limit, so only a value that is not 0 is a problem.

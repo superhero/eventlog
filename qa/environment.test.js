@@ -24,7 +24,7 @@ const quotaFiles = {
   memory_pressure: 'some avg10=0.00 avg60=0.11 avg300=0.09 total=2121620\nfull avg10=0.00 avg60=0.11 avg300=0.09 total=2119596\n',
 };
 const reservedFiles = { ...quotaFiles, cpuset_effective: '4-6\n', cpu_max: 'max 100000\n' };
-const record = files => ({ host: {}, database: parseDatabaseCounters(files) });
+const record = files => ({ host: {}, database: { ...parseDatabaseCounters(files), collector: 'host' } });
 const throttled = (files, count) => ({ ...files, cpu_stat: files.cpu_stat.replace(/nr_throttled \d+/u, `nr_throttled ${count}`) });
 
 test('a CPU list is checked', () =>
@@ -116,15 +116,18 @@ test('a reserved run has a problem when the CPU list, the swap or the quota diff
 });
 
 // RFC 0072, rule 12: with a CPU list, each record must come from the host collector. The sql and
-// exec records are the counterexamples; a record with no collector (a fixture) is not judged.
+// exec records are the counterexamples. A record with no collector is a problem too.
 test('a reserved run has a problem when a record does not come from the host collector', () =>
 {
   const from = (collector, files = reservedFiles) => ({ database: { ...parseDatabaseCounters(files), collector } });
   assert.deepEqual(environmentProblems(reserved, from('host'), from('host')), []);
   assert.match(environmentProblems(reserved, from('sql'), from('host')).join(), /at the start, the counters come from the sql collector, not from the host collector/u);
   assert.match(environmentProblems(reserved, from('host'), from('exec')).join(), /at the end, the counters come from the exec collector, not from the host collector/u);
-  // With no CPU list, each collector is allowed.
+  assert.match(environmentProblems(reserved, from(undefined), from('host')).join(), /at the start, the counters come from the unknown collector, not from the host collector/u);
+  assert.match(environmentProblems(reserved, from('host'), from(null)).join(), /at the end, the counters come from the unknown collector/u);
+  // With no CPU list, each collector is allowed, and a record with no collector too.
   assert.deepEqual(environmentProblems(defaults, from('sql', quotaFiles), from('exec', quotaFiles)), []);
+  assert.deepEqual(environmentProblems(defaults, from(undefined, quotaFiles), from(undefined, quotaFiles)), []);
 });
 
 test('a run on a CPU list forces the host collector, and a run with no CPU list does not', () =>
@@ -304,7 +307,7 @@ test('a wrong mask: another slice can use a reserved CPU, or an ancestor does no
     for (const root of [reservedRoot, wrongRoot, emptyRoot]) rmSync(root, { recursive: true, force: true });
   }
   const pair = { ...reserved, cpuset: '4,12' };
-  const ancestors = cpuset => ({ host: {}, database: { ...parseDatabaseCounters({ ...reservedFiles, cpuset_effective: '4,12\n' }), ancestors: [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: cpuset }] } });
+  const ancestors = cpuset => ({ host: {}, database: { ...parseDatabaseCounters({ ...reservedFiles, cpuset_effective: '4,12\n' }), collector: 'host', ancestors: [{ path: 'bench.slice', cpu_max: 'max', memory_max: 'max', swap_max: null, cpuset_effective: cpuset }] } });
   assert.deepEqual(environmentProblems(pair, ancestors('4-7,12-15'), ancestors('4-7,12-15')), []);
   assert.match(environmentProblems(pair, ancestors('4-7'), ancestors('4-7')).join(), /the ancestor bench.slice has the CPUs 4-7, not each CPU asked/u);
 });

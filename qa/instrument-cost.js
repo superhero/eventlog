@@ -117,3 +117,12 @@ export function memoryGrowth(rows, limit = MEMORY_GROWTH_LIMIT)
   const growth = Math.max(...known.slice(1)) - known[0];
   return { row_peaks: peaks, growth_bytes: growth, grows: growth > limit };
 }
+
+// The problems of the instrument cells of a run: a cell whose memory grows above the limit
+// from row to row. The session of the busy call then increases again (RFC 0072, "Cause of the
+// OOM kill"), so the run fails. A cell with grows false or null gives no problem.
+export function memoryProblems(cells, limit = MEMORY_GROWTH_LIMIT)
+{
+  const MiB = 2 ** 20;
+  return Object.entries(cells).filter(([, cell]) => cell?.memory?.grows === true).map(([key, cell]) => `${key}: the anon memory increased by ${Math.round(cell.memory.growth_bytes / MiB)} MiB from the first row, above the limit of ${limit / MiB} MiB`);
+}

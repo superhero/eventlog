@@ -14,7 +14,7 @@ import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
 import { instrumentStep } from './instrument-steps.js';
-import { MEMORY_GROWTH_LIMIT } from './instrument-cost.js';
+import { memoryProblems } from './instrument-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName } from './environment.js';
@@ -5730,8 +5730,8 @@ FROM
   const shownMaxConnections = (await client.query("SHOW max_connections;")).rows[0].max_connections;
   const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   // A growth of the memory from row to row above the limit is a problem: the session of the busy
-  // call grows again (RFC 0072, "Cause of the OOM kill").
-  for (const [key, cell] of Object.entries(instrumentReport)) if (cell.memory?.grows) problems.push(`${key}: the anon memory increased by ${Math.round(cell.memory.growth_bytes / 2 ** 20)} MB from the first row, above the limit of ${MEMORY_GROWTH_LIMIT / 2 ** 20} MB`);
+  // call increases again (RFC 0072, "Cause of the OOM kill").
+  problems.push(...memoryProblems(instrumentReport));
   // Registration (RFC 0038, audit B3), last, in a server of its own on the same CPUs. The main
   // server stops first, so the step has the same conditions alone and in a full run (RFC 0072).
   // Then the failure path does not read or stop the main server again. The block of the step is
