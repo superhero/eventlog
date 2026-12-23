@@ -731,9 +731,12 @@ test('the criteria and the signal limits have the values of the pilot at the new
   assert.deepEqual(controlReference, { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } });
 });
 
-test('the values pass the quiet pilot holds at 0.5K and fail the holds at 1.2K (RFC 0065)', () =>
+test('the values pass the quiet pilot holds 2, 3 and 4 at 0.5K and fail the holds at 1.2K (RFC 0065)', () =>
 {
   const held = { duration_seconds: 600, backlog_growth: -0.0000014, commit_p99_ms: 14.2, finalization_p99_ms: 26.2, errors: 0 };
+  // Hold 2 is nearest to a limit: its finalization p99 is 1,889 ms. Hold 4 is as hold 3.
+  assert.equal(verdict({ duration_seconds: 600, backlog_growth: -0.0004, commit_p99_ms: 28.9, finalization_p99_ms: 1889, errors: 0 }, steadyState).passed, true);
+  assert.equal(verdict({ duration_seconds: 600, backlog_growth: -0.0000009, commit_p99_ms: 13.6, finalization_p99_ms: 26.2, errors: 0 }, steadyState).passed, true);
   const overload = { duration_seconds: 120, backlog_growth: 0.41, commit_p99_ms: 3897.1, finalization_p99_ms: 70720.5, errors: 0.66 };
   assert.equal(verdict(held, steadyState).passed, true);
   assert.deepEqual(verdict(overload, steadyState).failed, ['duration_seconds', 'backlog_growth', 'commit_p99_ms', 'finalization_p99_ms', 'errors']);

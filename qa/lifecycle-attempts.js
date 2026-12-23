@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
-import { lifecycleEventsQuery, lifecycleAttempts, lifecycleReport } from './capacity-core.js';
+import { holdStatsQuery, lifecycleCountsQuery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport } from './capacity-core.js';
 
 // The lifecycle report pairs the stages of each delivery attempt from the committed events
 // (issue #24). A recovery and a release clear the times of the queue row, so the report reads
@@ -115,6 +115,23 @@ export async function validateLifecycleAttempts(client, connectionUri)
       assert.ok(attempts.every(attempt => attempt.consumer_group_name === group), `the attempts of ${group} are its own`);
     }
     assert.ok(rows.every(row => groups.includes(row.consumer_group_name)), 'the read returns only the named groups');
+    // E: the count in SQL of a hold (lifecycleCountsQuery) gives the counts of the full read in the
+    // same span, and the duration record (holdStatsQuery) has a count of each table. A first form
+    // of the duration record gave null counts, and only a smoke found it (RFC 0065).
+    const to = Date.now() + 3_600_000;
+    const counts = (await client.query(lifecycleCountsQuery, [groups, 0, to, lower])).rows[0];
+    const assignments = rows.filter(row => row.event === 'event queued' || row.event === 'event assigned').length;
+    const finalizations = rows.filter(row => row.event === 'event finalized').length;
+    assert.deepEqual([counts.assignments, counts.finalizations, counts.rows], [assignments, finalizations, rows.length], 'the count in SQL agrees with the full read');
+    assert.ok(assignments > 0 && finalizations > 0, 'the span has assignments and finalizations');
+    const none = (await client.query(lifecycleCountsQuery, [groups, 0, 1, lower])).rows[0];
+    assert.deepEqual([none.assignments, none.finalizations, none.rows], [0, 0, rows.length], 'a span with no event counts no stage, and the rows stay');
+    const stats = (await client.query(holdStatsQuery)).rows[0];
+    assert.equal(typeof stats.checkpointer?.num_timed, 'number', 'the checkpointer row is known');
+    for (const table of ['log', 'consumer_queues'])
+      for (const key of ['tables', 'autovacuum_count', 'autoanalyze_count', 'vacuum_count', 'analyze_count'])
+        assert.equal(typeof stats.tables?.[table]?.[key], 'number', `the ${key} of ${table} is known`);
+    assert.ok(stats.database_bytes > 0, 'the database size is known');
   }
   finally
   {

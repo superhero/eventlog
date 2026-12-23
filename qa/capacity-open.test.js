@@ -521,6 +521,21 @@ test('runLoop ticks to the stop, drains the open work, and fails each arrival th
   assert.ok((await runLoop(never.loop, { clock: () => never.clock.now, wait: never.wait, stopAt: 1000, drainMs: 50, settled: () => false })).drain_ms >= 50);
 });
 
+// openSettled in qa/capacity.js makes its list of open events at its first call, so it is correct
+// only when runLoop asks it with no arrival in flight or in the queue: then no commit comes later.
+test('runLoop asks settled() only with no arrival in flight or in the queue', async () =>
+{
+  const run = fakeRun({ rate: 100, writers: 2, latency: 3 });
+  const states = [];
+  await runLoop(run.loop, { clock: () => run.clock.now, wait: run.wait, stopAt: 1000, drainMs: 50, settled: () =>
+  {
+    states.push([run.loop.inFlight(), run.loop.waiting()]);
+    return states.length > 3;
+  } });
+  assert.ok(states.length > 0, 'settled() is asked');
+  assert.ok(states.every(([inFlight, waiting]) => !inFlight && !waiting), JSON.stringify(states));
+});
+
 test('a cancel in wait stops runLoop with the error', async () =>
 {
   const { clock, loop } = fakeRun({ rate: 100, writers: 2, latency: 3 });
