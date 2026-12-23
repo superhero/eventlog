@@ -892,7 +892,8 @@ the agents to move forward with no decision gate. This section replaces the next
 seed freezes the statistics of an empty `consumer_queues`. The plans change when autovacuum
 analyzes the queue, at about 67.6 s after the start of a run. Thus the fix of the benchmark
 goes in the harness: each seed with live consumers and no queue rows gets the statistics of
-a queue with rows, so that each window starts with the plans of a queue with work.
+a queue with rows. Each window is then expected to start with the plans of a queue with work
+(not shown: see "OL3: revision of 2026-12-23, before the smoke of option A").
 
 The product question stays open in its own item ("Queue plans after an empty analyze",
 `docs/backlog/2-important/36-queue-plans-after-empty-analyze.md`), with option C as its
@@ -960,6 +961,143 @@ revision of 2026-12-22.
 unknown for the quick runs with 4 writers, about 40 minutes serial. The new seeds: unknown,
 built once. Stage 5: about 20 minutes (revision of 2026-12-22). `make format`, `make lint`
 and `make check`: about 15 minutes (RFC 0061). AI work: 300k to 500k tokens for the cycle.
+
+### OL3: revision of 2026-12-23, before the smoke of option A
+
+The coordinator decided this revision on 2026-12-23, after a review of `b8049b4` and
+`acf1432`, and before any run of stage 4. It replaces "The change (B)" and "Stage 4, revised"
+of "OL3: decision, option A, and the revision of stage 4". No run used the text that it
+replaces.
+
+**Authority and reason.** The developer wrote in the session on 2026-12-23: "if you have
+failed in your process and see how to resolve it best, then we should ofc move forward and do
+that, right?". The coordinator took this as the authority to decide the fix. A, and not C,
+because A fixes the benchmark: the switch comes from the frozen seed, and a harness change
+does not change the product. C changes the product, so it continues in item 36, with its own
+RFC and measurement.
+
+**Main and the branch.** `acf1432` changed the seeds of 14 workloads for each item before
+stage 4 accepted it. `68c712b` took it off `main`. The change is now on the branch
+`ol3-option-a2` (worktree `/home/erik/Development/eventlog-ol3-a2`). It goes to `main` only
+after stage 4 accepts it.
+
+**Why `acf1432` did not do it.** The planner reads the real number of pages of a table.
+VACUUM after the removal truncated the heap to 0 pages, so the first plan estimated 1 row and
+read the queue with sequential scans, as at A. A try on a temporary local PostgreSQL 18.6
+container (`consumers` and `consumer_queues` of lineage 0017 and 0026 with their 30 indexes,
+2 live consumers, the consumer choice of lineage 0027 as a prepared statement, custom and
+generic plans):
+
+| Seed                                  | relpages / reltuples / pages | `SELECT *` estimate | Consumer choice                                                                           |
+| ------------------------------------- | ---------------------------- | ------------------- | ----------------------------------------------------------------------------------------- |
+| A, analyzed while empty               | 0 / 0 / 0                    | 1 row               | Seq Scan of `consumer_queues` (3)                                                         |
+| `acf1432`, empty                      | 16 / 1000 / 0                | 1 row               | Seq Scan of `consumer_queues` (3)                                                         |
+| `acf1432`, 300 rows added             | 16 / 1000 / 5                | 312 rows            | Index Only Scans: `unconfirmed_consumer`, `last_assigned` and `last_confirmed` (backward) |
+| VACUUM with TRUNCATE FALSE            | 16 / 1000 / 16               | 1000 rows           | Index Only Scans: `unconfirmed_consumer`, `last_assigned` and `last_confirmed` (backward) |
+| Its copy (CREATE DATABASE … TEMPLATE) | 16 / 1000 / 16               | 1000 rows           | Index Only Scans, the same                                                                |
+
+In a PL/pgSQL function, a cached plan stays until an invalidation, for example an ANALYZE.
+Thus with `acf1432` a window probably keeps the sequential scans that it plans at its start.
+This is an inference, not measured.
+
+**The change (B), on the branch.**
+
+- `queueStatisticsRows` (`qa/capacity-core.js`) gives 1000 rows for each group to a seed
+  with live consumers and no queue rows, otherwise 0. These are 14 workloads:
+  `lifecycle-churn-100000`, `publish-churn-1000`, `publish-churn-100000`,
+  `publish-distinct-groups`, `publish-fanout`, `publish-large-body`, `publish-patterns-100`,
+  `publish-patterns-1000`, `publish-patterns-10000`, `publish-single-group`,
+  `recover-crash-socket`, `recover-crash-terminate`, `recover-quiet-group-socket` and
+  `recover-quiet-group-terminate` (all profiles). H, P and `publish-unassigned` keep the
+  content of their seeds.
+- `seedTemplate` writes the rows as a window writes them: event IDs from `uuidv7` in order,
+  the same events in each group (each group has its own events when each group has its own
+  aggregate), assigned to the live consumers in turn, and confirmed. The triggers are off.
+- Then it analyzes the queue, removes the rows, and runs `VACUUM (FREEZE, TRUNCATE FALSE)`.
+  The empty pages stay. `pg_restore_relation_stats` sets the `relpages` and `reltuples` of the
+  ANALYZE again for the table and for each of its indexes.
+- The seed asserts: 0 rows, rows in `pg_stats`, the table has pages and `reltuples` above 0,
+  and the sizes of the table and each index are those of the ANALYZE.
+- The test (`node --test qa/capacity-core.test.js`) asserts the full list of the 14
+  workloads, and 0 rows for H, P and `publish-unassigned`.
+- The text of `seedTemplate` changes, so `seedVersion` changes. The first run at B builds the
+  new seeds of all cells in the volume of `6,14`. Each reference with one of the 14 workloads
+  needs a new reference after the merge. Stage 5 gives the new reference of C5.
+- The SQL of the branch, read from `qa/capacity.js`, ran on the temporary container: 1000
+  rows gave `relpages` 16 and `reltuples` 1000. After the change, the table had 0 rows, 16
+  pages, 13 rows in `pg_stats`, and the sizes of the ANALYZE. A copy with `CREATE DATABASE …
+  TEMPLATE` kept them, and the consumer choice in the copy used the Index Only Scans.
+
+**Expected, not shown.** Each window is expected to start with the plans of a queue with
+work. The smoke on sds-01 shows it or not. The local try is not the workload.
+
+**Limits.**
+
+- A vacuum in a window can truncate the empty pages at the end of the table, so the
+  estimates fall. Autovacuum starts a vacuum after more than 1000 inserted rows plus 20 % of
+  `reltuples` (PostgreSQL defaults). The smoke records `autovacuum_count` of
+  `consumer_queues` in each window. A window with a vacuum and sequential scans in its plans
+  is a failure of the smoke.
+- No arm at the quota. The quota is the condition of M5, and stage 4 does not test it. The
+  revision does not claim a result at the quota.
+
+**Stage 4, in this order.** A is `68c712b`, the parent of the branch. B is `3f8da81`, the
+commit of the branch. Each side runs from a clean detached worktree at its commit, with its own
+`node_modules` and `.agents` linked to the `.agents` of the main tree. All runs on `6,14`
+with no quota, with no other container with the label `eventlog.qa.run` on the host. `C5`,
+`B` and `A` are the variables of the revision of 2026-12-22.
+
+| Step                       | Command                                                                                                                                   | Runs | Order                        | Runs when             |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---- | ---------------------------- | --------------------- |
+| 1 Smoke at B, not measured | `$S ol3-smoke-seed --profile quick --only $C5 --writers 1 --repetitions 1 --explain $A`                                                   | 1    | first                        | always                |
+| 2 The H1 pair at B (L10)   | `$S ol3-b-none-K $B --probe no-autovacuum $A` and `$S ol3-b-analyze-K $B --probe no-autovacuum --autoanalyze-offset-ms 500 $A`, both at B | 4+4  | N, A, A, N, N, A, A, N       | the smoke passes      |
+| 3 A/B at 1 writer          | `$S ol3-ab-a-K $B $A` at A, `$S ol3-ab-b-K $B $A` at B                                                                                    | 5+5  | A, B, B, A, A, B, B, A, A, B | L10 gives "no switch" |
+| 4 A/B, quick (1 and 4)     | `$S ol3-abq-a-K --profile quick --only $C5 $A` at A, `$S ol3-abq-b-K --profile quick --only $C5 $A` at B                                  | 2+2  | A, B, B, A                   | after step 3          |
+
+**The smoke.** It passes when the report is `complete`, the label is `reserved`, and each of
+the three queue cells has index plans. A cell has index plans when both:
+
+- `consumer_queues_last_assigned` and `consumer_queues_last_confirmed` have index scans in
+  the window (`diagnostics.indexes`), and the explain pass shows `Index Only Scan` of them in
+  the consumer choice;
+- the sequential scans of `consumer_queues` are below the lowest of arm N of stage 3 for that
+  cell: 17,988 (`publish-single-group`), 25,551 (`publish-fanout`) and 17,954
+  (`publish-patterns-10000`). In arm N, each of the 72 samples used only the index
+  `waiting`, except one sample of `publish-fanout`.
+
+The smoke also records `reltuples` and `relpages` of `consumer_queues` before the window, and
+its `autovacuum_count`. When one queue cell or more has no index plans, B fails: stage 4
+stops, the record gives the plans and the scans of each cell, and the item stops for a new
+decision. A mixed result (index plans in some cells only) is also a failure.
+
+**Replacement.** L1 of the revision of 2026-12-22 applies, and rule D with F_H of the runs of
+A. A run with the receipt label "with neighbors" does not count: replace it. L1, D and the
+label together replace at most 3 runs in stage 4. At the fourth, stop.
+
+| ID  | Rule                                                                                                                                                                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L6  | No change. F and the fast samples of A use L2 on the 15 samples of A in each cell.                                                                                                                                                                                                  |
+| L7  | Replaced. At 1 writer: B is removed when, in a queue cell, its median is above 1.12 times the median of A. At 4 writers (2 samples for each side): B is removed only when both samples of B are above both samples of A and the ratio of the medians is above 1.12.                 |
+| L9  | The controls. In H and P, the ratio of the medians of B and A is below 1.03 at 1 writer and at 4 writers. Otherwise the comparison is not valid: run steps 3 and 4 one more time. A second failure stops stage 4.                                                                   |
+| L10 | One mode at B, from the pair of step 2 (12 samples for each arm). Each queue cell must give "no switch" of L5: the ratio of the medians below 1.12, and no arm with two modes (F of arm N). A ratio from 1.12 to 1.25, a "switch" or a "no decision" removes B. There is no repeat. |
+
+- **Reason for L7.** A has no slow samples in stage 1 and its repeat, so "the median of the
+  slow samples of A" does not exist. The usual mode of A is the mode of the frozen empty seed.
+  B must not cost more than that mode.
+- **Reason for L9.** B does not change the content of the seeds of H and P. Stage 1 alone
+  gave a spread below 1.5 % in each cell. 1.03 is twice that.
+- **B is accepted** when the smoke passes, L10 gives "no switch" in each of the three queue
+  cells, L7 does not remove B, and L9 holds. L6 then tells whether B is also cheaper, or
+  equally fit. Then B goes to `main`, and stage 5 runs alone at the commit on `main` (L8 does
+  not change).
+- When B is removed, stage 5 does not run, B stays on the branch, and the item stops for a
+  new decision.
+
+**Estimate (RFC 0064).** Stage 4: 23 runs at most (1 + 8 + 10 + 4), about 85 s each at 1
+writer (the record of the repeat of stage 1), and unknown for the quick runs with 4 writers:
+about 40 minutes serial. The new seeds: unknown, built once in the smoke. Stage 5: about 20
+minutes. `make format`, `make lint` and `make check` on the branch: about 16 minutes
+(measured on 2026-12-23: 75 s, 186 s and 714 s). AI work: 300k to 500k tokens for the cycle.
 
 ### OL1: cause and fix (2026-11-29)
 

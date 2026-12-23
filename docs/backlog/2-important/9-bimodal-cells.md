@@ -3,15 +3,16 @@ at 1 writer, so that the quick runs flag only real regressions.
 
 In the M5 reports of 2026-11-28 and 2026-11-29, `publish-single-group`, `publish-fanout` and
 `publish-patterns-10000` took about 0.83 or about 1.24 ms of database CPU for each event, and
-both quick runs flagged them against the full run. These values are history only. On sds-01 at
-`86844aa`, only `publish-fanout` switches, and only in a rare window. The two other cells do
-not switch (RFC 0036, "OL3: result of the repeat of stage 1 and of the pair at the quota").
+both quick runs flagged them against the full run. These values are history only. On sds-01
+at `86844aa`, only `publish-fanout` switches: in the window that is open about 67.6 s after
+the start of a run, in 3 of 20 runs. The two other cells do not switch (RFC 0036, "OL3:
+result of the repeat of stage 1 and of the pair at the quota").
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
 - **Started:** 2026-12-23
-- **Next step:** Implement option A in `qa/capacity.js` and commit it. Then run the smoke,
-  stage 4 and stage 5 alone on sds-01 (RFC 0036, "OL3: decision, option A, and the revision
-  of stage 4").
+- **Next step:** When sds-01 has no other run, run the smoke of the branch `ol3-option-a2`,
+  then the rest of stage 4 in its order. B goes to `main` only when stage 4 accepts it. Then
+  run stage 5 (RFC 0036, "OL3: revision of 2026-12-23, before the smoke of option A").
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
 - **Estimate:**
