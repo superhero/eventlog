@@ -1,8 +1,8 @@
 # RFC 0065: Sustainable capacity
 
 2026-12-16 to 2026-12-23 · Developer and Claude Code · Outcome: Accepted as a definition; the
-rules of a parallel run and of the steady-state criteria are set before the pilot, and the values
-come from the pilot at the new seeds
+rules of a parallel run and of the steady-state criteria are set before the pilot, the values
+come from the pilot at the new seeds, and the measured run held no rate
 
 ## Job
 
@@ -408,9 +408,53 @@ The coordinator, before the measured run:
   run goes up to `K`, so a limit from a higher rate fits better than one from the `0.5K` holds
   only (2.48 ms).
 
+### Measured run (2026-12-23)
+
+Run `be9b81d4` (`cap21-m1`), from the commit `2fd60c1` on `main` (tag `run/cap21-measured`), which
+sets the values before the run. `lifecycle-independent`, 8 writers, rates 284, 344 and 405/s
+(`0.7K`, `0.85K`, `K`), control 101. Database on `4,12`, generator on `5,13`, the label
+`reserved` for both, database path `bridge`, `--cache 4-12`, seed version `b2b72539`. The report
+has the status `complete`, no environment problem, and the `criteria` block of the table in
+"Steady-state criteria". No neighbor ran (isolation `alone`).
+
+- **Result: no measured rate held, so the run gives no lower bound** (`lower_bound_reason`: no
+  held rate). The limit of the run is `database`.
+- The first hold, 284/s, is not held and not disturbed. Its four rates: commits 279.0/s,
+  assignments, notifications and finalizations 279.9/s each. It fails three criteria: commit p99
+  1,754 ms (limit 1,000), finalization p99 27,950 ms (limit 5,000), errors 1.94 % (limit 0.17 %;
+  3,303 arrivals dropped, no rejected or failed). Backlog growth 0.27 % passes. The database
+  used 95.1 % of its CPUs, so `limitOf` gives `database`. The sweep stopped; 344 and 405/s did not
+  run.
+- Signals: S1 0.012 for `4,12` (limit 0.17), S2 0.026 (limit 0.07; controls at 101/s 4,507 and
+  4,360 µs for each event), S3 1,757,184 bytes, S4 0. Lag p99 1.58 ms. Generator 0.05 core.
+- **Early stall.** The 10 s counts of commits and finalizations show a stall early in the hold,
+  as in the warm-up of P2 holds 1 and 2. From 20 to 90 s after the start of the warm-up, the
+  finalizations fall to about 940 to 1,240 for each 10 s (2,840 offered), and the commits to
+  1,700. A second dip of the finalizations follows at 140 to 210 s (1,870 to 2,120). After
+  210 s, the finalizations keep up (about 2,900 for each 10 s), and the open work falls from
+  5,500 to 3,400. The drops and the latency failures come from the stall. The held span has
+  8 autovacuums of `log` and 10 of `consumer_queues`, and no timed checkpoint (2 requested
+  ones); the database grew from 73 to 732 MB. The cause is not known (backlog item
+  `capacity-early-stall`).
+- The pilot held 203/s (`0.5K`) in 3 quiet holds. That is a pilot result, not a measured lower
+  bound.
+- Findings of the pilot, for the record:
+  1. In P2 holds 1 and 2, the finalizations fell to 870 to 1,442 for each 10 s in the warm-up
+     (30 to 60 s after the start), then caught up. The disturbance signals do not cover the
+     warm-up.
+  2. The closed-loop controls have two modes, about 4,150 and 5,500 µs for each event, on the
+     new seeds.
+  3. The S2 range of the open-loop controls is 4.9 %, near the 5 % rule. Thus a later run can
+     end with `not found: disturbed`.
+  4. The lag limit of 3.19 ms comes from the quiet P3 hold. From the `0.5K` holds only, it is
+     2.48 ms.
+- Observed use: database 1.90 CPU of 2 (95.1 %), generator 0.05 core, the run 12.3 minutes
+  (14:11:59 to 14:24:17 UTC), the database 73 to 732 MB in one hold, a log count of 547,785
+  coordination rows in 1.2 s. Cycles 5 and 6 of item 21 used about 2 hours of process time
+  (13:40 to 15:40 local time). The AI work was not measured exactly.
+
 ## What stays open
 
-- The measured run (`lifecycle-independent`, 8 writers, rates 284, 344 and 405/s, control 101)
-  and its record.
-- The open-loop generator, and the writer limit above 4.
+- A lower bound of the sustainable capacity: the cause of the early stall, and a measured
+  sweep from `0.5K` (backlog item `capacity-early-stall`).
 - The compare of reports from different profiles (issue #14) is a separate topic.

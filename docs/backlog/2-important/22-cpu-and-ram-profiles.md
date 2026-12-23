@@ -10,7 +10,6 @@ matrix.
   [issue #11](https://github.com/superhero/eventlog/issues/11)
 - **Blocked by:**
   - `capacity-and-latency-on-reserved-cpus`
-  - `sustainable-capacity`
 - **Approval:** needs the developer's approval of a wider reservation on sds-01 for the
   profile with 4 cores, or the developer drops that profile.
 - **Next step:** Run the pilot matrix with `make bench PROFILE=quick` on the reserved CPUs,
@@ -50,8 +49,8 @@ Notes:
   buffers and the plv8 process memory. PostgreSQL I/O
   counters cannot tell a cache hit of the operating system from a disk read, so compare them
   with the counters of the operating system.
-- **Saturation:** 4 writers can be below saturation on a larger profile. Use the generator of
-  `sustainable-capacity`. Report the append, assignment and completed lifecycle rates apart,
+- **Saturation:** 4 writers can be below saturation on a larger profile. Use the open-loop
+  generator of RFC 0065. Report the append, assignment and completed lifecycle rates apart,
   with the latency, the backlog, the errors, the CPU for each event, the memory and the I/O.
   Claim a lower bound of capacity only when the run meets the criteria of RFC 0065.
 - **Compare:** a profile compare is not a regression verdict (issue #14). The profiles on one
