@@ -168,3 +168,43 @@ export function serverEvents(text)
   }
   return { cancels: cancels.map(lines => lines.join('\n')), checkpoints };
 }
+
+// The test of the checkpoint before each window (RFC 0061, "Rule of the test of the checkpoint
+// before each window"). The commit counts of the WAL record of a window with K writers: 1, K
+// and 2 × K. The first commits are the first K.
+export const walMarks = writers => [...new Set([1, writers, 2 * writers])];
+
+// The change of each WAL counter of pg_stat_wal and of the WAL rows of pg_stat_io, from before
+// the window to after the drain, or null when one value is not a number. The times of
+// pg_stat_io are null when track_wal_io_timing is off: PostgreSQL does not count them.
+export function walChanges(before, after, timing)
+{
+  const keys = ['wal_records', 'wal_fpi', 'wal_bytes', 'wal_buffers_full', 'writes', 'fsyncs', 'write_time', 'fsync_time'];
+  const number = value => typeof value === 'number' && Number.isFinite(value);
+  return Object.fromEntries(keys.map(key => [key, (timing || !key.endsWith('_time')) && number(before?.[key]) && number(after?.[key]) ? after[key] - before[key] : null]));
+}
+
+// A window of the test: { group, long, fpi }. group: the section, the condition and the
+// template. long: the window has a long event of R1. fpi: the count of full-page images of the
+// database copy in the first commits, or null when it is not known.
+export function checkpointWindow(measurement)
+{
+  return { database: measurement.database, group: measurement.wal?.group ?? null, long: (measurement.long_events?.length ?? 0) > 0, fpi: measurement.wal?.first_commits?.fpi ?? null };
+}
+
+// The outcome: holds when each window with a long event has more full-page images in its
+// first commits than the largest value of the windows of its group with no long event. does
+// not hold when one has a count at or below that value. not tested when no window has a long
+// event, or such a window or its group has no value.
+export function checkpointTest(windows)
+{
+  const known = value => typeof value === 'number' && Number.isFinite(value);
+  const judged = windows.filter(window => window.long).map(window =>
+  {
+    const others = windows.filter(other => !other.long && other.group !== null && other.group === window.group && known(other.fpi)).map(other => other.fpi);
+    return { database: window.database, group: window.group, fpi: window.fpi, others: others.length, others_max: others.length ? Math.max(...others) : null };
+  });
+  if (!judged.length) return { outcome: 'not tested', reason: 'no window with a long event', windows: judged };
+  if (judged.some(window => !known(window.fpi) || window.others_max === null)) return { outcome: 'not tested', reason: 'a window with a long event or its group has no value', windows: judged };
+  return { outcome: judged.every(window => window.fpi > window.others_max) ? 'holds' : 'does not hold', reason: null, windows: judged };
+}
