@@ -106,3 +106,98 @@ export async function idleCommitStep({ client, container, limits })
   return { started_at: startedAt, rounds: ROUNDS, idle_ms: IDLE_MS, steady_calls: STEADY_CALLS, warmup_calls: WARMUP_CALLS, ...result,
     idle: sideFacts(pairs.map(pair => pair.idle_ms)), steady: sideFacts(pairs.map(pair => pair.steady_ms)), wal_before: before ?? null, wal_after: after ?? null, raw: pairs };
 }
+
+// The probe of 4 writers after a held lock (RFC 0061, "Rule of the probe of 4 writers after a
+// held lock"): the shared-4-held pattern of qa/latency.js.
+export const HELD_ROUNDS = 100;
+export const HELD_WRITERS = 4;
+export const LONG_MS = 100;
+
+// The outcome of the second rule from the rounds { held_ms, steady_ms }.
+export function heldOutcome(rounds, { failed = 0 } = {})
+{
+  const base = idleOutcome(rounds.map(round => ({ idle_ms: round.held_ms, steady_ms: round.steady_ms })), { failed, rounds: HELD_ROUNDS });
+  const outcome = { 'slower after idle': 'slower after the hold', 'not slower': 'not slower', 'inconclusive': 'inconclusive' }[base.outcome];
+  const held = rounds.map(round => round.held_ms);
+  const lateShare = held.length ? held.filter(time => time > LATE_MS).length / held.length : null;
+  return { ...base, outcome, late_share: lateShare, explains_late_calls: lateShare !== null && lateShare >= 0.1, explains_long_event: held.some(time => time > LONG_MS) };
+}
+
+// The step: client is the owner session of the micro server.
+export async function heldCommitStep({ client, container, limits })
+{
+  if (!limits.cpuset) throw new Error('idle-commit-4: the step needs CPUSET');
+  await client.query("CREATE ROLE qa_held_writer LOGIN PASSWORD 'qa-only' IN ROLE writer_log;");
+  await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-held\",\"event\":\"created\",\"schema\":{\"type\":\"object\",\"required\":[\"order_id\"],\"properties\":{\"order_id\":{\"type\":\"integer\"}}}}'::JSONB);");
+  const address = new URL(container.getConnectionUri());
+  const holder = new pg.Client({ connectionString: address.toString(), statement_timeout: 10_000 });
+  address.username = 'qa_held_writer';
+  address.password = 'qa-only';
+  const writers = Array.from({ length: HELD_WRITERS }, () => new pg.Client({ connectionString: address.toString(), statement_timeout: 10_000 }));
+  for (const session of [holder, ...writers]) session.on('error', () =>
+  {});
+  await Promise.all([holder, ...writers].map(session => session.connect()));
+  const jobs = [];
+  const rounds = [];
+  let failed = 0;
+  let n = 0;
+  const append = async writer =>
+  {
+    const start = performance.now();
+    await writer.query("CALL log_insert_with_retry ('qa-held', '1', 'created', '1.0', $1::JSONB, NULL);", [JSON.stringify({ order_id: n++ })]);
+    return { start, end: performance.now() };
+  };
+  const startedAt = new Date().toISOString();
+  let before, after;
+  try
+  {
+    await pauseWatcher(client);
+    for (const { jobid } of (await client.query("SELECT\n  j.jobid\nFROM\n  cron.job AS j\nWHERE\n  j.active;")).rows)
+    {
+      await client.query("SELECT\n  cron.alter_job ($1, active => FALSE);", [jobid]);
+      jobs.push(jobid);
+    }
+    for (const writer of writers) for (let call = 0; call < WARMUP_CALLS; call++) await append(writer);
+    before = (await client.query(WAL)).rows[0].counters;
+    for (let round = 0; round < HELD_ROUNDS; round++)
+    {
+      try
+      {
+        await holder.query('BEGIN;');
+        await holder.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('qa-held', 0));");
+        const first = writers.map(writer => append(writer));
+        await delay(IDLE_MS);
+        await holder.query('ROLLBACK;');
+        const released = performance.now();
+        const ends = await Promise.all(first);
+        const held = Math.max(...ends.map(call => call.end)) - released;
+        const tenth = await Promise.all(writers.map(async writer =>
+        {
+          let last = null;
+          for (let call = 0; call < STEADY_CALLS; call++) last = await append(writer);
+          return last.end - last.start;
+        }));
+        rounds.push({ held_ms: held, steady_ms: Math.max(...tenth) });
+      }
+      catch (error)
+      {
+        failed++;
+        await holder.query('ROLLBACK;').catch(() =>
+        {});
+        console.error(`idle-commit-4 round ${round}: ${error.code ?? error.message}`);
+      }
+    }
+    after = (await client.query(WAL)).rows[0].counters;
+  }
+  finally
+  {
+    await Promise.all([holder, ...writers].map(session => session.end().catch(() =>
+    {})));
+    for (const jobid of jobs) await client.query("SELECT\n  cron.alter_job ($1, active => TRUE);", [jobid]);
+    await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
+  }
+  const result = heldOutcome(rounds, { failed });
+  console.log(`idle-commit-4: ${result.outcome}; late share ${result.late_share}; explains late calls ${result.explains_late_calls}; explains a long event ${result.explains_long_event}`);
+  return { started_at: startedAt, rounds: HELD_ROUNDS, writers: HELD_WRITERS, hold_ms: IDLE_MS, steady_calls: STEADY_CALLS, warmup_calls: WARMUP_CALLS, ...result,
+    held: sideFacts(rounds.map(round => round.held_ms)), steady: sideFacts(rounds.map(round => round.steady_ms)), wal_before: before ?? null, wal_after: after ?? null, raw: rounds };
+}

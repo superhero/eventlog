@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IDLE_MS, LATE_MS, ROUNDS, STEADY_CALLS, at, idleOutcome, sideFacts } from './idle-commit.js';
+import { HELD_ROUNDS, HELD_WRITERS, IDLE_MS, LATE_MS, LONG_MS, ROUNDS, STEADY_CALLS, at, heldOutcome, idleOutcome, sideFacts } from './idle-commit.js';
 
 // The rule of the probe of the first commit after an idle span (RFC 0061), with synthetic input
 // on each side of each limit (SOP 0021, step 7).
@@ -43,4 +43,24 @@ test('the facts of a side give the share above 20 ms', () =>
   assert.deepEqual(sideFacts([20, 20.001, 1, 3]), { count: 4, p50_ms: 3, p95_ms: 20, max_ms: 20.001, late_share: 0.25 });
   assert.deepEqual(sideFacts([]), { count: 0, p50_ms: null, p95_ms: null, max_ms: null, late_share: null });
   assert.equal(at([3, 1, 2], 0.5), 2);
+});
+
+test('the held rule: the outcome, and whether it explains the late calls and a long event', () =>
+{
+  const rounds = (held, count = HELD_ROUNDS) => held.slice(0, count).map(value => ({ held_ms: value, steady_ms: 5 }));
+  assert.deepEqual([HELD_ROUNDS, HELD_WRITERS, LONG_MS], [100, 4, 100]);
+  // 10 of 100 rounds above 20 ms: explains the late calls. 9: not.
+  const ten = [...Array(90).fill(6), ...Array(10).fill(20.001)];
+  assert.equal(heldOutcome(rounds(ten)).explains_late_calls, true);
+  assert.equal(heldOutcome(rounds([...Array(91).fill(6), ...Array(9).fill(20.001)])).explains_late_calls, false);
+  assert.equal(heldOutcome(rounds([...Array(90).fill(6), ...Array(10).fill(20)])).explains_late_calls, false);
+  // A held value above 100 ms explains a long event; 100 ms does not.
+  assert.equal(heldOutcome(rounds([...Array(99).fill(6), 100.001])).explains_long_event, true);
+  assert.equal(heldOutcome(rounds([...Array(99).fill(6), 100])).explains_long_event, false);
+  // The outcome uses the rule of the first probe, with 100 rounds.
+  assert.equal(heldOutcome(rounds(ten)).outcome, 'slower after the hold');
+  assert.equal(heldOutcome(rounds(Array(100).fill(5))).outcome, 'not slower');
+  assert.equal(heldOutcome(rounds(Array(100).fill(6), 99)).outcome, 'inconclusive');
+  assert.equal(heldOutcome(rounds(ten), { failed: 1 }).outcome, 'inconclusive');
+  assert.equal(heldOutcome([]).late_share, null);
 });
