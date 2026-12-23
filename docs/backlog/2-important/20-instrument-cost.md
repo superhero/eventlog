@@ -17,10 +17,11 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Started:** 2026-12-23
-- **Next step:** Fix the memory growth of the session of the busy call (RFC 0072, "Pilot
-  record"), then run the busy pilot again on `4,12` with `NEIGHBOR=6,14` when sds-01 has no
-  other labeled container. The idle pilot is done.
+- **Stopped:** 2026-12-23, the busy defect is fixed; the busy pilot waits until item 17 ends
+  its runs on sds-01
+- **Next step:** Run the busy pilot again, alone on sds-01: on `4,12` with `NEIGHBOR=6,14`,
+  after item 17 ends its runs there. The idle pilot is done, and the busy defect is fixed
+  (RFC 0072, "Cause of the OOM kill").
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.
