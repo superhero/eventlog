@@ -9,14 +9,10 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Stopped:** 2026-12-23, cycle 5: the measured run (57 to 70 minutes) cannot finish in the
-  limit of the cycle (SOP 0020). The pilot ran again at the new seeds of `be607c8` (RFC 0065,
-  "Pilot at the new seeds"): `K` = 405.2/s at 4 writers, `C` = 8. The values are committed
-  (step 6), with the recommendation, because the developer did not answer within 30 minutes.
-  Continue with step 7: the measured run, `node .agents/qa/swarm.js bench cap21-m1 --only
-  lifecycle-independent --writers 8 --rates 284,344,405 --control 101 --profile capacity
-  --cache 4-12 --cpuset 4,12 --cgroup-parent bench.slice --runner-cpuset 5,13`, from the commit
-  of step 6 or later.
+- **Started:** 2026-12-23, cycle 6: the measured run (step 7) from `2fd60c1`, with the command
+  `node .agents/qa/swarm.js bench cap21-m1 --only lifecycle-independent --writers 8 --rates
+  284,344,405 --control 101 --profile capacity --cache 4-12 --cpuset 4,12 --cgroup-parent
+  bench.slice --runner-cpuset 5,13`.
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,
