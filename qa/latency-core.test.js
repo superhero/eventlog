@@ -6,13 +6,13 @@ import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INT
 // synthetic input on each side of each limit (SOP 0021, step 7).
 
 const call = (writer, submitted, ended, error = null) => ({ writer, submitted, ended, error });
-// The timeline of measurement 162 of 2026-12-16 (RFC 0061, "Timeline of the latency failure"):
-// 4 writers on one shared aggregate, the fixture lock released at 250.9 ms, and the second call
-// of writer 0 canceled at about 1282 ms. The start barrier sends the first calls within
-// microseconds.
+// The timeline of measurement 162 of 2026-12-16 (RFC 0061, "Timeline of the latency failure",
+// corrected on 2026-12-23): 4 writers on one shared aggregate, the fixture lock released at
+// 250.9 ms, and the first call of writer 0 canceled at about 1000.6 ms after a lock timeout and
+// a retry at the end of the queue. The start barrier sends the first calls within microseconds.
 const release = 250.9;
 const timeline = [
-  call(0, 0, 282.0), call(0, 282.0, 1282.6, '57014'), call(0, 1282.6, 1299.1),
+  call(0, 0, 1000.6, '57014'), call(0, 1000.6, 1282.6), call(0, 1282.6, 1299.1),
   call(3, 0.003, 437.3), call(3, 437.3, 1001.5), call(3, 1001.5, 1288.9),
   call(2, 0.002, 657.2), call(2, 657.2, 1126.0), call(2, 1126.0, 1292.7),
   call(1, 0.001, 846.8), call(1, 846.8, 1208.3), call(1, 1208.3, 1296.5),
@@ -48,19 +48,22 @@ test('a long event is a failed call or a call open for more than 100 ms', () =>
   assert.equal(longCall(call(0, 0, null), { end: 100.01 }), true);
 });
 
-test('the timeline of 2026-12-16 gives one passed call: the canceled call of writer 0', () =>
+test('the timeline of 2026-12-16 passes no call: the queue moved in order', () =>
 {
-  const passed = passedCalls(timeline, options);
-  assert.equal(passed.length, 1, JSON.stringify(passed));
-  assert.deepEqual(passed[0], { ...call(0, 282.0, 1282.6, '57014'), passed_by: 3 });
-  assert.equal(windowClass(timeline, [], options), 'passed');
+  assert.deepEqual(passedCalls(timeline, options), []);
+  assert.equal(windowClass(timeline, [], options), 'none');
 });
 
-test('the same timeline with no canceled call passes no call, and the start barrier passes none', () =>
+test('the canceled call in second place, as in the first record, is passed three times', () =>
 {
-  const control = timeline.filter(one => one.error === null);
-  assert.deepEqual(passedCalls(control, options), []);
-  assert.equal(windowClass(control, [], options), 'none');
+  // The placement of 388e2f3: the second call of writer 0, from 282.0 to 1282.6 ms.
+  const second = [call(0, 0, 282.0), call(0, 282.0, 1282.6, '57014'), call(0, 1282.6, 1299.1), ...timeline.filter(one => one.writer !== 0)];
+  const passed = passedCalls(second, options);
+  assert.equal(passed.length, 1, JSON.stringify(passed));
+  assert.deepEqual(passed[0], { ...call(0, 282.0, 1282.6, '57014'), passed_by: 3 });
+  assert.equal(windowClass(second, [], options), 'passed');
+  // With no canceled call, no call is passed, and the start barrier passes none.
+  assert.deepEqual(passedCalls(second.filter(one => one.error === null), options), []);
 });
 
 test('a passer starts more than 1 ms later, ends first, and is another writer of a shared aggregate', () =>
@@ -121,8 +124,9 @@ test('rule R1 finds the cause from the probe, or from a passed or canceled long 
   assert.equal(searchResult([{ ...passed, class: 'IO:WALSync' }]).by, 'samples');
   // A late call with a blocker, no cancel and no pass: not found.
   assert.deepEqual(searchResult([{ ...call(0, 0, 150), class: 'none', blocker }]), { found: false, by: null, event: null, classes: ['none'] });
-  // The third call of writer 1 took 88 ms, so the timeline has 9 long events.
-  assert.deepEqual(longEvents(timeline, [], options).map(one => [one.writer, one.class]), [[0, 'passed'], [3, 'passed'], [3, 'passed'], [3, 'passed'], [2, 'passed'], [2, 'passed'], [2, 'passed'], [1, 'passed'], [1, 'passed']]);
+  // The third call of writer 1 took 88 ms and the third call of writer 0 16.5 ms, so the
+  // timeline has 10 long events.
+  assert.deepEqual(longEvents(timeline, [], options).map(one => [one.writer, one.class]), [[0, 'none'], [0, 'none'], [3, 'none'], [3, 'none'], [3, 'none'], [2, 'none'], [2, 'none'], [2, 'none'], [1, 'none'], [1, 'none']]);
 });
 
 test('the calls of the raw values of 2026-12-16 start after the delay that follows each call', () =>
