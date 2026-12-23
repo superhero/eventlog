@@ -5,9 +5,10 @@ Now the two targets have `CPUSET`, `CGROUP_PARENT`, `CPU` and `MEMORY`, use the 
 database container, and record the environment (issue #12). On sds-01 on 2026-12-16, with
 the reservation, the `make bench` smoke passed. The `make bench-latency` smoke stopped in its
 last engine condition: one write passed the statement timeout of 1000 ms. The other writers
-did not stop: the queue of the aggregate lock moved in order, one write each 75 to 220 ms,
-because each commit waited for the flush of the WAL (RFC 0061, "Timeline of the latency
-failure" and "Search run L1"). The capacity references are from the earlier host, in report
+did not stop. In a model that agrees with each end time, the queue of the aggregate lock moved
+in order, one write each 75 to 220 ms. In search run L1, the same sequence came again, and
+each commit waited for the flush of the WAL (RFC 0061, "Timeline of the latency failure" and
+"Search run L1"). The capacity references are from the earlier host, in report
 format 1.
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "What stays open"
@@ -15,15 +16,12 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Stopped:** 2026-12-23, the smokes and the reference need `--runner-cpuset` of the
-  adapter (rule R3 of RFC 0061), which item 21 adds. The cause search is done (RFC 0061,
-  "Search run L1").
-- **Next step:** When item 21 adds `--runner-cpuset`, continue with S1 and S2, then the pilot
-  P and the reference R (the plan of RFC 0061, "Session of 2026-12-22: rules of item 17").
-  The cause of the canceled write is a slow WAL flush (H1), so the
-  latency smoke can fail again. The developer decides if the latency smoke needs a disk of
-  its own; until then the rules R1 to R6 stay. Before S1, make the CPU time of the generator
-  known in its runner (RFC 0061, "Search run L1", the generator record).
+- **Started:** 2026-12-23
+- **Next step:** Fix the findings of the review of 2026-12-23 (RFC 0061, "Search run L1").
+  Then run an integration probe (SOP 0021) of the first commit after an idle span of 250 ms
+  against a commit in a steady sequence, before the question of the disk goes to the
+  developer. Then, when item 21 adds `--runner-cpuset`, S1 and S2, then the pilot P and the
+  reference R (RFC 0061, "Session of 2026-12-22: rules of item 17"). No limit changes.
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.

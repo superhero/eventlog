@@ -300,9 +300,9 @@ each 25 minutes.
 
 - `make bench` and `make bench-latency` on reserved CPUs: the CPU list is done (M8), and the
   `make bench` smoke passed on sds-01 ("Session of 2026-12-16"). Open: the `make bench-latency`
-  smoke, which stopped after one canceled write ("Timeline of the latency failure"); the
-  runner on its own core; and a new
-  capacity reference of main in report format 2.
+  smoke, which stopped after one canceled write ("Timeline of the latency failure"); a probe
+  of the first commit after an idle span ("Search run L1", 2026-12-23); the runner on its own
+  core; and a new capacity reference of main in report format 2.
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
   threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
@@ -473,9 +473,10 @@ after the end of the call before it.
   comes from the server: the writers set `statement_timeout`, not a timeout of the client.
 - **Correction (2026-12-23).** The first version of this section (`388e2f3`) put the
   canceled call second for writer 0, and said that three calls of other writers passed it.
-  That was wrong. The sums give the length of the canceled call, not its place. Search run
-  L1 showed the same sequence with the samples of each backend ("Search run L1"). The
-  bullets below are the corrected record.
+  That was wrong. The sums give the length of the canceled call, not its place. The bullets
+  below are the corrected record. The place of the canceled call is a model that agrees with
+  each end time. In its own window, search run L1 recorded the same sequence with the
+  samples of each backend ("Search run L1"). That is not a proof for 2026-12-16.
 - **The canceled call.** The sums of writers 1 to 3 come to 3000 ms less 0.8 to 3.1 ms, which
   is the part of their last call in the window. The sum of writer 0 comes to 3000 ms less
   1003.1 ms. Thus the canceled call took about 1000 ms. It was the first call of writer 0,
@@ -490,14 +491,14 @@ after the end of the call before it.
   750 ms the lock timeout of writer 0 (750 ms) ended its wait. The retry paused for 20 ms and
   waited again at the end of the queue, behind the second calls of writers 3 and 2. The
   statement timeout canceled it at about 1000.6 ms. The next call of writer 0 waited behind
-  the second call of writer 1 and ended at 1282.6 ms (282.0 ms). Each end time above follows
-  from this order. Thus no call was passed, and the other writers did not stop: the queue of
-  the aggregate lock moved slowly, one write each 75 to 220 ms.
+  the second call of writer 1 and ended at 1282.6 ms (282.0 ms). In the model, each end time
+  above follows from this order. Thus in the model no call was passed, and the other writers
+  did not stop: the queue of the aggregate lock moved slowly, one write each 75 to 220 ms.
 - **Why each write was slow.** The report of 2026-12-16 has no samples, so it does not show
-  it. In L1 the same sequence came with each holder of the lock in `IO:WalSync`: the commit
-  waited for the flush of the WAL (H1, "Search run L1"). After about 1283 ms the writes were
-  fast again. The end of the slow flushes came near the cancel, but L1 shows that a cancel
-  does not end them.
+  it. In the window of L1 with the same sequence, each holder of the lock waited in
+  `IO:WalSync`: the commit waited for the flush of the WAL (H1, "Search run L1"). After about
+  1283 ms the writes were fast again. The end of the slow flushes came near the cancel. In
+  L1 the slow commits continued after the cancel, so a cancel does not end them.
 - **The other windows.** 16 of the 161 other windows have calls of 21 to 57 ms, apart from
   the first call of each writer in a held window. In 11 of them each writer of the window has
   such a call. 6 are held windows, with the calls at 258 to 333 ms. No evidence connects them
@@ -631,11 +632,13 @@ The records of each window come from `qa/latency.js` and the pure rules of
 
 ### Search run L1 (2026-12-22)
 
-Commit `15b2d00` (the rules), through the adapter, `--cpuset 4,12 --cgroup-parent bench.slice
---max-load 8`, with no `--runner-cpuset` (item 21 adds it), so the generator ran in the
-runner service on `0-3,8-11` (`environment.generator`: label `pinned`, no CPU of the
-database). The reservation was active (read back at 21:38 CET). 22:13 to 22:25 CET, 12.3
-minutes. Report `latency/p17-latency-l1-2026-12-22.json` (partial), receipt
+Commit `15b2d00` (the rules; the local tag `run/p17-latency-l1` keeps it, because no branch
+holds it after a rebase; main has the same change as `30f3a74`), through the adapter,
+`--cpuset 4,12 --cgroup-parent bench.slice --max-load 8`, with no `--runner-cpuset` (item 21
+adds it), so the generator ran in the runner service on `0-3,8-11` (`environment.generator`:
+label `pinned`, no CPU of the database). The reservation was active (read back at 21:38
+CET). 22:13 to 22:25 CET, 12.0 minutes from the start to the end of the receipt. Report
+`latency/p17-latency-l1-2026-12-22.json` (partial), receipt
 `27721ebf-2f95-4689-a798-e9f17cffa4e0`. It is a search run, not a smoke (R3).
 
 - **Environment.** The label of the receipt is `alone`, with no neighbor seen. The start gate
@@ -664,6 +667,8 @@ minutes. Report `latency/p17-latency-l1-2026-12-22.json` (partial), receipt
     about 1002 ms.
   - From before the window to after the drain, the database waited for I/O for 1.31 s
     (`io.pressure` some; full 1.25 s), against 0.01 s for the CPU and 0 for the memory. The
+    18 other `shared-4-held` windows had 0.50 to 0.65 s. The pressure is a total for the
+    window. The evidence for the cause is the samples, not the pressure. The
     host had 0.49 s of full I/O stall. `write_time` and `sync_time` of the checkpointer did
     not change in the window. The checkpoint counts are text in the report (`bigint`), so
     the window changes leave them out: a defect of the record, for the next harness change.
@@ -675,6 +680,14 @@ minutes. Report `latency/p17-latency-l1-2026-12-22.json` (partial), receipt
   queue of the aggregate lock was in order, and its holder waited for the WAL. The canceled
   call of 2026-12-16 fits the same cause: the writes of 75 to 220 ms one at a time are the
   queue behind slow commits.
+- **The slow flush follows the hold.** 14 of the 19 `shared-4-held` windows of L1 have late
+  calls of 20 to 47 ms that started 6 to 68 ms after the release of the fixture lock. Only 8
+  of the 24 `shared-4` windows (no hold) have late calls, and they start at times with no
+  pattern. The long events of windows 139 and 163 start with the first commit after the
+  release. On 2026-12-16, 6 of the 16 windows with calls of 21 to 57 ms are held windows,
+  with the calls at 258 to 333 ms. Thus the slow flushes come after the hold, an idle span
+  of 250 ms with no WAL flush. They are not random stalls of the host. A probe compares the
+  first commit after an idle span with a commit in a steady sequence ("What stays open").
 - **Host or harness: not separated.** The I/O stall of the database does not grow over the
   run: the median of each 20 windows is 0.50 to 1.01 s, and window 163 had the largest value,
   1.31 s. The 18 windows of the class `IO:WalSync` are at 49 to 56 and at 117 to 163. The
@@ -685,12 +698,19 @@ minutes. Report `latency/p17-latency-l1-2026-12-22.json` (partial), receipt
   report. The statement timeout of 1000 ms, the lock timeout and each limit stay. The
   latency smoke can fail again on sds-01 while a WAL flush stalls for hundreds of
   milliseconds. This is a question for the developer: for example a disk of its own for the
-  database, or the latency smoke as it is now, with the risk of this failure. No L2: R1
-  found a cause in L1. The report names the commit `15b2d00`; main has it as `30f3a74`.
+  database, or the latency smoke as it is now, with the risk of this failure. First, the
+  probe of the first commit after an idle span gives the facts for this question. No L2: R1
+  found a cause in L1. The report names the commit `15b2d00` (tag `run/p17-latency-l1`).
+  After a run, the branch of the item only merges main. It does not rebase.
 - **The generator record.** `environment.generator` had `cgroup: null` and no CPU time in the
   runner service: the runner sees only its own cgroup. When item 21 puts the generator in
   `bench.slice`, its CPU time must be known, or R5 counts it as neighbor work. Correct this
   before S1.
+- **The sampler.** 23 of the 163 windows had samples, 185 in total. A read took 3.4 ms
+  (p50), 6.2 ms (p95) and 14.2 ms at most. A window with no late call has only the timer
+  each 10 ms. S2 counts with the sampler on, so its cost is part of each window of S2.
+- **Runs.** Each benchmark run of the item uses the adapter on sds-01, never the
+  workstation. The local mechanics run of 2026-12-22 is not a result.
 
 ## Host commands
 
