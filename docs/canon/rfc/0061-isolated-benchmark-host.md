@@ -809,6 +809,67 @@ commit one after the other.
 - **Validity.** As for the first probe. One run. No rerun replaces it. No limit of the latency
   workload changes.
 
+### Smoke S1 and the probe of 4 writers (2026-12-23)
+
+- **S1, the `bench` smoke.** Commit `7049a18` (tag `run/p17-s1`), through the adapter,
+  `bench --cache ref17 --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice
+  --max-load 8`. 48 s from the start to the end of the receipt `6cfdc52a`. Report
+  `capacity/p17-smoke-bench-2026-12-23.json`.
+  - R2: passed. Status `complete`, format 2, no problem, the label `reserved` at the start
+    and the end, the CPU list `7,15` in effect, swap limit 0, health check `none`.
+  - R3: passed. `environment.generator` has the CPU list `6,14`, the label `reserved`, no CPU
+    of the database, its cgroup in `bench.slice`, and a CPU time (338,320 to 4,368,161 µs).
+  - The host was hot. The receipt label is `with neighbors` (a `bench` run of item 21 on
+    `4,12`, its runner on `5,13`). `environment.neighbors` gives 0.79 CPU of other work in
+    `bench.slice` and 249 package throttle events for each minute, far above the limit of 5
+    of R5.
+- **S2, first try.** Commit `17c9159` (tag `run/p17-s2`), `latency --cpuset 7,15
+  --runner-cpuset 6,14`. It stopped before the first window: the runner container on its
+  own pair has no `git`, and `qa/latency.js` read the commit with git. Partial report
+  `latency/p17-smoke-latency-2026-12-23.json`, receipt `4c394e73`. `environment.generator`
+  had `6,14`, the label `reserved` and a CPU time. The adapter now gives the runner
+  `QA_COMMIT` and `QA_DIRTY`, and the harness uses them (`runCommit`). It counts as one of
+  the 4 latency runs of R2.
+- **S2, the `latency` smoke.** Commit `d412f5f` (tag `run/p17-s2b`), `latency --cpuset 7,15
+  --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`. 12.5 minutes from the
+  start to the end of the receipt `c47403f8`, label `alone`. Report
+  `latency/p17-smoke-latency-2026-12-23-b.json`.
+  - R2: passed. Exit 0, no problem, the label `reserved` at the start and the end, the CPU list
+    `7,15`, swap limit 0, health check `none`. The report has the commit `d412f5f` and
+    `dirty: false`.
+  - The done-when proof: 7 conclusive comparisons in `whole_writes` and 7 in `engines`, no
+    `error`.
+  - R3: passed. `environment.generator` has `6,14`, the label `reserved`, no CPU of the
+    database, and a CPU time (579,622 to 47,408,798 µs). `environment.neighbors` gives no
+    other work in `bench.slice` (−0.00004 CPU, the rounding of the counters) and 1.0 package
+    throttle event for each minute.
+  - The records: 151 windows of the class `none`, 17 `IO:WalSync`, 101 samples. Two long
+    events in window 137 (whole writes, `shared-4-held`): the first calls of writers 0 and 1
+    ended at 392 and 398 ms, with no failure; the sample at 351 ms names writer 0 in
+    `IO:WalSync` as the blocker. The checkpoint counts are numbers now.
+  - Latency runs of the item: L1, the first try of S2 and S2: 3 of the 4 of R2.
+- **The probe of 4 writers after a held lock.** Commit `17c9159` (tag
+  `run/p17-idle-commit-4`), `micro idle-commit-4 --cpuset 7,15`, 43 s from the start to the
+  end of the receipt `066a68dc`, label `with neighbors` (item 21 on `4,12` and `5,13`).
+  Report `micro/p17-idle-commit-4-2026-12-23.json`, the label `reserved` at the start and
+  the end, no problem.
+  - Outcome: `slower after the hold`. 100 rounds, no failed call. The differences had the
+    p25 0.18 ms, the p50 0.33 ms and the p75 0.50 ms.
+  - Held: 2.64 ms (p50), 3.72 ms (p95) and 4.65 ms at most from the release to the last of
+    the 4 first appends. Steady: 2.32 ms (p50) and 7.84 ms at most. No round above 20 ms.
+  - By the rule, the probe explains neither the late calls nor a long event. Thus the two
+    probes do not explain the slow flushes of L1.
+- **What the probes do not have.** In `qa/latency.js` each window starts on a new copy of a
+  template database (`CREATE DATABASE ... STRATEGY FILE_COPY`), and that copy forces a
+  checkpoint just before the window. After a checkpoint, the first change of each page
+  writes a full page image to the WAL, so the first commits of a window write more WAL. The
+  probes have no checkpoint before their rounds. This is a hypothesis. No run tested it.
+- **The question for the developer.** By the rule, it goes to the developer now: a disk of
+  its own for the database of the latency smoke, or the smoke as it is, with the risk of the
+  failure. The facts: H1 (the commits waited for the WAL flush), the two probes (0.3 ms
+  slower after an idle span, with 1 and 4 writers, never above 20 ms), and the hypothesis of
+  the checkpoint before each window. No limit changes.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
