@@ -837,10 +837,13 @@ export function volumeProblems(names, volume)
 
 // The record of the generator of a closed-loop run (item 17, RFC 0061, R3): generatorFacts, not
 // strict, with the cgroup of this process and its CPU time at the start. finishGenerator adds the
-// CPU time at the end.
-export function generatorRecord(databaseCpus, { root = cgroupRoot(), cgroupText = read('/proc/self/cgroup'), ...options } = {})
+// CPU time at the end. A process in a container sees only its own cgroup ("/"), so the caller can
+// give the path of the cgroup under the root in QA_GENERATOR_CGROUP, for example
+// bench.slice/docker-<id>.scope.
+export function generatorRecord(databaseCpus, { root = cgroupRoot(), cgroupText = read('/proc/self/cgroup'), cgroupPath = process.env.QA_GENERATOR_CGROUP || null, ...options } = {})
 {
-  const cgroup = ownCgroup(root, cgroupText);
+  const given = cgroupPath ? join(root, cgroupPath) : null;
+  const cgroup = ownCgroup(root, cgroupText) ?? (given && existsSync(join(given, 'cpu.stat')) ? given : null);
   return { ...generatorFacts(databaseCpus, { root, ...options }), cgroup: cgroup ? relative(root, cgroup) : null, usage_usec_start: cgroup ? usageUsec(read(join(cgroup, 'cpu.stat'))) : null };
 }
 
@@ -856,7 +859,8 @@ export function neighborFacts(span, generatorUsec = 0)
 }
 
 // The end of the generator record, and the neighbors of the block. The CPU time of the generator
-// counts as other work of the slice only when its cgroup is in the slice of the database.
+// counts as other work of the slice only when its cgroup is in the slice of the database. With no
+// known cgroup, the CPU time of the generator is not known, so the neighbor share is null.
 export function finishGenerator(block, limits, root = cgroupRoot())
 {
   if (!block.generator) return block;
@@ -864,6 +868,6 @@ export function finishGenerator(block, limits, root = cgroupRoot())
   block.generator.usage_usec_end = end;
   const used = typeof end === 'number' && typeof block.generator.usage_usec_start === 'number' ? end - block.generator.usage_usec_start : null;
   const inSlice = Boolean(limits.cgroupParent && block.generator.cgroup?.startsWith(`${limits.cgroupParent}/`));
-  block.neighbors = neighborFacts(block.span, inSlice ? used : 0);
+  block.neighbors = neighborFacts(block.span, block.generator.cgroup === null ? null : inSlice ? used : 0);
   return block;
 }
