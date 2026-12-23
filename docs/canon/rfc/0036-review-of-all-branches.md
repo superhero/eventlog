@@ -1209,6 +1209,108 @@ reference ("OL3: revision of 2026-12-23, before the smoke of option A").
 
 **Runtime.** The reference report took 274 s, each quick report 64 to 65 s, serial.
 
+### OL3: check of option A on other reseeded workloads (2026-12-23)
+
+The coordinator set this rule on 2026-12-23, before any run of the check. Issue #27, item 9.
+No rule of this section changes after a run.
+
+**Question.** Does option A (`be607c8`) make some of the reseeded workloads slower? Stage 4
+measured only 3 of the 14 workloads of `queueStatisticsRows`. In the other workloads, a
+window can write other queue rows than the seed: lifecycle rows are finalized, a churn group
+has many offline consumers, and a recover window holds and recovers work. RFC 0065 has a
+lead: with the seeds of B, `lifecycle-independent` had `K` 405.2/s at 4 writers, against
+471.3/s at 16 writers before, and the CPU for each event at 16 writers went from 3,772 to
+4,657 µs.
+
+**Findings before the run.**
+
+- `queueStatisticsRows` also gives 1000 rows for each group to the opt-in workloads
+  `lifecycle-independent` and `publish-paced`. The test of the 14 workloads reads the
+  profiles with no opt-in workloads, so it does not show them. Option A thus reseeds 16
+  workloads.
+- The recover cells do not have a CPU for each event. Their measurement has the kind
+  `recovery`, 1 writer only, and the finalized rates before and after the end of the
+  consumer (`qa/capacity.js`). The rule below cannot judge them.
+- `publish-paced` needs `--jobs`, and with `--jobs` the harness restarts the database around
+  each measurement. That changes the conditions of the controls too.
+
+**Cells.**
+
+| Cell                         | Role    | Reason                                                                                                                                                                                                                                                                                    |
+| ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lifecycle-independent`      | Checked | The lead of RFC 0065. Opt-in, reseeded by option A. Its seed has 16 groups with 1000 rows each, and a window with 1 or 4 writers writes rows only in the groups of its writers.                                                                                                           |
+| `lifecycle-churn-100000`     | Checked | One of the 14. A lifecycle window confirms and finalizes each event, but the seed rows are confirmed and not finalized. The group also has 100,000 offline consumers. It is a "lifecycle or churn" cell with a CPU for each event at 1 and 4 writers, which a recover cell does not have. |
+| H `publish-no-subscriptions` | Control | Option A does not change its seed.                                                                                                                                                                                                                                                        |
+| P `publish-history-1000`     | Control | Option A does not change its seed.                                                                                                                                                                                                                                                        |
+
+**Commits.** A = `68c712b` (no option A). B = `be607c8` (option A). B also has 9 other commits
+after A (`qa/environment.js`, latency, idle-commit, and documents). The controls H and P are
+the guard against a change of the harness or of the host.
+
+**Runs.** Order A, B, B, A, serial, each run alone on sds-01, from a clean detached worktree
+at its commit with its own `node_modules` and `.agents` linked to the `.agents` of the main
+tree:
+
+```sh
+node .agents/qa/swarm.js bench <name> --profile quick \
+  --only lifecycle-independent,lifecycle-churn-100000,publish-no-subscriptions,publish-history-1000 \
+  --repetitions 3 --cpuset 4,12 --cgroup-parent bench.slice --max-load 8
+```
+
+| Order | Name          | Side |
+| ----- | ------------- | ---- |
+| 1     | `ol3-chk-a-1` | A    |
+| 2     | `ol3-chk-b-1` | B    |
+| 3     | `ol3-chk-b-2` | B    |
+| 4     | `ol3-chk-a-2` | A    |
+
+- The quick profile gives 1 and 4 writers. A has no `--cache` support, so it uses the volume
+  with no suffix. B gets the volume `cpu-4_12` from the adapter. The first run of each side
+  can build seeds. The seeds are built before the windows.
+- No `--runner-cpuset`: these runs are not a reference (SOP 0019, rule 9).
+- **Samples.** The metric is `database_cpu_usec_per_event`. `lifecycle-independent` has
+  `repetitions: 1`, and the harness skips each repetition above it (also at A). Thus it has
+  1 sample for each writer count in each run: A has 2 samples, each B run has 1.
+  `lifecycle-churn-100000`, H and P have 3 samples for each writer count in each run: A has
+  6, each B run has 3.
+- **Valid run.** A run is valid when its receipt label is `alone`, its report status is
+  `complete`, and its report has no problem. A run that is not valid is replaced by a new run
+  of the same side at the same position. At most 2 replacements. At the third, the check
+  stops and the record gives the reason.
+
+**Rule.** The percentiles use the nearest rank, as `percentiles` of `qa/capacity-core.js`.
+For each checked cell and each writer count (1 and 4):
+
+- **The controls.** At this writer count, H and P are within 3 % between A and B: the median
+  of the 6 samples of B (both B runs) divided by the median of the 6 samples of A (both A
+  runs) is from 0.97 to 1.03, in H and in P.
+- **B slower** at this writer count when, in each of the two B runs, the median of the
+  samples of that run is above the p75 of the samples of A (both A runs together), and the
+  controls hold. With 2 samples of A, the p75 is the larger sample.
+- Otherwise: **equally fit or better** at this writer count.
+
+A cell is **B slower** when it is B slower at 1 writer or at 4 writers. Otherwise it is
+**equally fit or better**. When the controls do not hold at a writer count, the result
+"equally fit or better" there comes from the rule, not from a measurement: the record then
+says that the controls do not hold.
+
+**Action.** When a cell is B slower, the decision is: narrow `queueStatisticsRows` to the
+cells that stage 4 measured (`publish-single-group`, `publish-fanout` and
+`publish-patterns-10000`), and make a new reference. The record gives this as the action.
+This check does not do it.
+
+**Limits.**
+
+- A list of workloads that are not all independent allows at most 4 writers. The lead of
+  RFC 0065 is at 4 to 16 writers. Thus "equally fit" at 1 and 4 writers does not clear the
+  lead at 8 and 16 writers.
+- 2 runs for each side, and 1 sample for each run in `lifecycle-independent`. A small
+  difference is not found.
+
+**Estimate (RFC 0064).** 4 runs, unknown time for each run (the seeds of
+`lifecycle-churn-100000` and of `lifecycle-independent` can be built in the first run of
+each side). AI work: about 150k tokens.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses
