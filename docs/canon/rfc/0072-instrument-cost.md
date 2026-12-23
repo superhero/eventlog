@@ -3,7 +3,8 @@
 2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
 the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, the defect is
 fixed, the busy pilot done after the fix, and the measured runs done; the collector is `host`,
-and the busy cell did not confirm it (2026-12-23)
+and the busy cell did not confirm it; stage 4 done: the SOPs name `host`, each edge read uses
+it, and the check run has a valid control (2026-12-23)
 
 ## Job
 
@@ -615,6 +616,65 @@ State the limit plainly: the busy cell did not confirm it."
 - **Stage 4:** SOP 0006 and SOP 0019 name `host`. Each edge read that uses `exec` or `sql`
   changes to `host`, or this RFC shows that its cost is below the limit.
 
+### Check run (stage 4, 2026-12-23)
+
+`instrument-job-interval-2026-12-23a` (receipt `0122c8c5`) is at `feef42e` (tag
+`run/instrument-job-interval`, the commit of the change of the edge reads on `main`), from a
+clean detached worktree with its own `node_modules`. Command:
+
+```sh
+node .agents/qa/swarm.js micro job-interval instrument-job-interval-2026-12-23a \
+  --cpuset 4,12 --cgroup-parent bench.slice --max-load 8
+```
+
+The developer gave `--max-load 8`, not the 12 of `R`, because no other item ran on sds-01.
+
+- **Environment:** no problem, `reserved` at the start and the end, the gate passed with
+  shares of 0 % on `4` and `12`, an empty `neighbors_end`, no OOM kill, image
+  `eventlog-qa-postgres:in-fc1d26474a3a9171` (`sha256:1be59b7c…`, not built for the run). The
+  start and the end record have the collector `host`. `environment.span`: 830 s, mean
+  frequency 2.17 GHz, no throttle event, other work on the run cores 0.82 s, neighbor CPU 0.
+- **Control:** p25 -0.005 %, median 0.000 %, p75 +0.004 % of one core. The band of RFC 0070 is
+  -0.10 % to +0.10 %, so the control is valid.
+
+| Share of one core (median, p25 to p75) | RFC 0070, entry 13 (`dcca694`, `exec`) | Check run (`feef42e`, `host`) |
+| -------------------------------------- | -------------------------------------- | ----------------------------- |
+| `paused` (absolute)                    | 0.099 %                                | 0.040 %                       |
+| `control` (net)                        | -0.002 % (-0.003 to 0.011)             | 0.000 % (-0.005 to 0.004)     |
+| `alter_job` (net)                      | 0.037 % (0.032 to 0.039)               | 0.077 % (0.049 to 0.084)      |
+| `fixed_skip` (net)                     | 0.384 % (0.363 to 0.385)               | 0.798 % (0.392 to 0.883)      |
+
+- **The paused share decreased by 0.059 % of one core**, about 11.8 ms of database CPU in a
+  window of 20 s, so about 5.9 ms for each `exec` of `cat cpu.stat`. This is less than the
+  18,444 µs of the idle cell, which read 15 files with `sh` in one `exec`. This agrees with
+  "What does not cross this change": absolute shares do not compare across the change.
+- **Not explained:** in rows 1 and 2 the net shares are near those of RFC 0070 (`alter_job`
+  0.049 % and 0.036 %, `fixed_skip` 0.392 % and 0.397 %). From row 4 to row 8, the absolute
+  share of the two job states is about two times that of rows 1 and 2 (`fixed_skip` 0.84 % to
+  0.95 %, against 0.41 % and 0.42 %), and that of `paused` and `control` is not. Each state
+  had the same 2 `host` reads, which use no CPU of the database, so the reads do not cause the
+  step. The run of RFC 0070 had one such row (`fixed_skip`, row 8: 0.856 %). The check run does
+  not find the cause. Its purpose is the collector and the control, not the cost of the job
+  states.
+- **Time:** 14 minutes 25 s for the adapter (RFC 0070: 852 s). Database memory peak 120 MiB.
+
+### Record of the item
+
+- **Done when, checked on 2026-12-23:**
+  - The paired difference and its spread for each collector in each cell: "Measured runs".
+    SOP 0006 and SOP 0019 name `host`.
+  - The registration step has the checks of the other steps, alone and in a full run:
+    "Stage 1 record".
+  - Each edge read uses `host`: "Change of the edge reads", and the check run.
+  - The frequency and the thermal counters in the measured span: `environment.span`, from the
+    start to the end of each run (rule 11 keeps them out of the other records).
+  - The other work on the run cores as a computed difference: `other_work_usec`.
+- **The limit:** the busy cell did not confirm `host` (its control was not valid). Item 41
+  (`instrument-busy-control`) asks for a busy cell with a valid control.
+- **Stage 4:** about 1 hour (19:59 to 21:00 CET), with 2 times `make lint` and 1 time
+  `make check` (about 25 minutes) and the check run (14 minutes).
+- **AI work of stage 4:** about 250k tokens (estimate of the session; the meter was not read).
+
 ## Not measured
 
 Written before the runs:
@@ -624,3 +684,11 @@ Written before the runs:
 - Each part of the neighbor load apart.
 - The event loop monitor and `pg_stat_statements` (only in `qa/capacity.js`).
 - Other pairs than `7,15`.
+
+After the runs:
+
+- The runs used `4,12`, not `7,15` ("Revision of the pair"). No other pair was measured.
+- The busy cell with a valid control (item 41).
+- The event loop monitor and `pg_stat_statements` of `qa/capacity.js` (item
+  `capacity-monitor-cost`).
+- The cause of the step of the job states in the check run.

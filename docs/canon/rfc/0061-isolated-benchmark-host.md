@@ -318,13 +318,20 @@ the date that it names:
   of the `aggregates` step at 4 GiB.
 - Which change gave the gain (the ladder): only when it changes a decision (M2).
 - A start gate from the busy share of the reserved CPUs: done, with a limit of 5 %.
-- The frequency and the thermal counters in the measured span: open.
+- The frequency and the thermal counters in the measured span: done (RFC 0072,
+  2026-12-23). `environment.span` gives them from the start to the end of each run, with the
+  other work on the run cores as a computed difference. The other records in a run have no
+  span counters, so their windows have no frequency (RFC 0072, rule 11).
 - A read of the `exec` events of Docker in a whole run, as the direct proof that no health
   check runs: open. A read of 30 s during smoke 1 showed no `exec` start of the database
   container. The container record shows the health check `NONE` in each run.
 - The SOP of the procedure and the change of ADR A09: done (SOP 0019). The cause of the load
   of the Docker daemons: open (M13).
-- The cost of each instrument (issue #17): open.
+- The cost of each instrument (issue #17): done for the reads of the counters (RFC 0072,
+  2026-12-23). Each run with `CPUSET` uses the `host` collector (SOP 0019), and each edge read
+  of a measured span uses it. The busy cell did not confirm `host` (item
+  `instrument-busy-control`). The event loop monitor and `pg_stat_statements` are not
+  measured (item `capacity-monitor-cost`).
 
 ### Method changes
 
@@ -1267,7 +1274,10 @@ comment: the source claims are verified, and the decision stays with the develop
   together.
 - The CPU credits of a burstable RDS class.
 - The effect of the temperature and the frequency on a run. The session had no thermal
-  throttle event.
+  throttle event. Since RFC 0072, each record gives them for the span of a run, but no run
+  measured their effect.
+- The cost of the event loop monitor and of `pg_stat_statements` in the capacity run (RFC 0072,
+  item `capacity-monitor-cost`).
 - A CPU list without the reservation (level 1 alone). One smoke of 7 s is not a measurement.
 - Which of the three changes of the session gives the narrower controls.
 
