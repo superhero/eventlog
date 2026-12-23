@@ -17,10 +17,12 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Started:** 2026-12-23
-- **Next step:** The measured runs of stage 3 (RFC 0072, "Rules of stage 2"), each with no
-  other labeled container on sds-01: `instrument-idle`, then `instrument-busy`. The pilots are
-  done.
+- **Stopped:** 2026-12-23, the cycle has no time left for stage 4 and its check run (SOP 0020)
+- **Next step:** Stage 4 of RFC 0072 ("Decision on the collector"): SOP 0006 and SOP 0019 name
+  `host`; each edge read that uses `exec` or `sql` changes to `host`, or the RFC shows that its
+  cost is below the limit (`containerCpu`, the meter of `watcher-idle`, `job-interval`,
+  `watcher-loop` and `event-id`, the two `throttled()` helpers, and `qa_micro_pace`); the span
+  counters only in the start and the end record (rule 11); then the check run of `job-interval`.
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.
