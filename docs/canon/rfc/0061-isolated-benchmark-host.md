@@ -783,6 +783,32 @@ CET, 1.1 minutes from the start to the end of the receipt. Report
   fact: a disk of its own for the database of the latency smoke, or the smoke as it is now,
   with the risk of the failure. No limit of the latency workload changes.
 
+### Rule of the probe of 4 writers after a held lock (2026-12-23)
+
+Committed before the run. The probe of the idle span with one writer gave 0.3 ms, so it did
+not test the main pattern of the latency workload: 4 writers that wait for one lock and then
+commit one after the other.
+
+- **Step.** `make bench-micro STEP=idle-commit-4`, through the adapter on sds-01, with the
+  database on `7,15`, no quota, 1 GiB and no swap. On demand only, with `CPUSET`.
+- **Method.** 4 writer logins append to one aggregate with `log_insert_with_retry`, as in the
+  `shared-4-held` condition of `qa/latency.js`, with the cached validator, the watcher and the
+  cron jobs paused. 20 warm-up appends for each writer. Then 100 rounds. Each round: a holder
+  takes the advisory lock of the aggregate, the 4 writers each send one append, and the
+  holder releases the lock after 250 ms (the held commits). Then each writer sends 10 appends
+  one after the other, all 4 at the same time (the steady commits).
+- **Measures of a round.** Held: the time from the release to the end of the last of the 4
+  first appends. Steady: the largest time of the 4 tenth appends. A late value is above 20 ms.
+- **Outcome.** The difference of a round is held less steady, by the rule of the first probe:
+  `slower after the hold` when its p25 is above 0 ms, `not slower` when its p75 is 0 ms or
+  less, else `inconclusive`, also with fewer than 100 rounds or a failed call.
+- **Does it explain the slow flushes?** `explains the late calls` when at least 10 % of the
+  rounds have a held value above 20 ms (L1: late calls after the release in 14 of 19 held
+  windows). `explains a long event` when a held value is above 100 ms. Otherwise, the probe
+  does not explain them, and the question of the disk goes to the developer.
+- **Validity.** As for the first probe. One run. No rerun replaces it. No limit of the latency
+  workload changes.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
