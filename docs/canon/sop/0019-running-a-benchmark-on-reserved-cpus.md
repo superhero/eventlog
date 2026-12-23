@@ -182,8 +182,8 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    `--cpuset 4,12 --runner-cpuset 5,13`. Rules 2 and 8 apply to the two lists. The report
    records the generator in `environment.generator`: its CPU list in effect, its label, and
    each CPU of the database or a sibling that it can use (RFC 0061, "Session of 2026-12-22:
-   rules of item 17", R3). Item 21 adds `--runner-cpuset` to the adapter. Until then, the
-   generator runs in the runner service, outside `bench.slice`.
+   rules of item 17", R3). Without `--runner-cpuset`, the generator runs in the runner service,
+   outside `bench.slice`, and the run is not valid for a reference (RFC 0061, R3).
 
 ## The reservation service
 

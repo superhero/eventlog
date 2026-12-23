@@ -993,9 +993,9 @@ new seeds. No other run used sds-01.
 
 - **A refused first start.** At 16:31 CET the first start (receipt `15bfc09a`) stopped after
   53 s: the controller call `ssh ... touch .qa-runtime/go` passed its limit of 30 s
-  (`spawnSync ssh ETIMEDOUT`). Thus the runner did not start: no `go` file, no container, no
-  service and no report stayed. Five ssh calls then took 0.14 to 0.18 s. The same command
-  started again at 16:33. This start is not a try of P.
+  (`spawnSync ssh ETIMEDOUT`). Thus the runner task waited for `go` and did no work: no `go`
+  file, no database container, no service and no report stayed. Five ssh calls then took
+  0.14 to 0.18 s. The same command started again at 16:33. This start is not a try of P.
 - **The run.** Receipt `089ba93f`, 15:33:21 to 16:35:24 UTC (16:33 to 17:35 CET), 61.9 minutes
   from the start to the end of the report. The seeds took 1,073 s (34 templates, three of
   10,000,000 rows at 203 to 218 s each). Report `capacity/main-pilot-2026-12-23.json`, status
