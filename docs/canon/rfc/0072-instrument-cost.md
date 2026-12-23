@@ -25,6 +25,10 @@ and the other work on the run cores to the record (RFC 0061, "Not measured").
   below, the adapter change for parallel runs in a separate work (not in this item), the pilot
   with sds-01 alone when the queue allows it, and the gate counterexample as the only run on
   the workstation.
+- **Decisions with no gate.** The statement of the developer, 2026-12-23: "if you have failed
+  in your process and see how to resolve it best, then we should ofc move forward and do that,
+  right?" The coordinator of the session made the decision of "Decision on the collector"
+  under this statement, in place of the stop of rule 8 and pilot rule 4.
 
 ## Facts that set the method
 
@@ -586,8 +590,10 @@ is 192 MB in each row. The control is not in its band in either unit: CPU p25 -8
 | `span` | -813    | -56        | 458     | -723     | -91         | 363      |
 
 - **Pilot rule 4:** the control of the busy cell is still not in its band with a window of 8 s
-  and K = 40. So the busy cell is `inconclusive` by pilot rule 4, and it does not run again
-  now (see "Decision on the collector"). The quiet control of the pilot
+  and K = 40. So each state of the busy cell is `inconclusive` (rule 2). Pilot rule 4 then
+  says: stop, the developer decides. The coordinator decided under the statement of the
+  developer of 2026-12-23 ("Decisions of the developer"), and the cell does not run again now
+  (see "Decision on the collector"). The quiet control of the pilot
   (4 s) was p25 -1,474, p75 1,373 µs. At 8 s it is p25 -876, p75 602 µs.
 - **Rule 6:** no row is a changed row, so the cell is not disturbed. The cause is the spread of
   the busy work itself: the work time of `none` is 7.33 to 7.48 s for a fixed n. The run is not
@@ -601,11 +607,12 @@ is 192 MB in each row. The control is not in its band in either unit: CPU p25 -8
 
 ### Decision on the collector (2026-12-23)
 
-The coordinator of the session decided on 2026-12-23, because the developer asked for no
-decision gates when the evidence gives a path: "do not run the busy cell again now. [...] decide
-the collector from the evidence [...] So SOP 0006 and SOP 0019 name host, and stage 4 changes
-each edge read that uses exec or sql to host (or the RFC shows its cost is below the limit).
-State the limit plainly: the busy cell did not confirm it."
+The coordinator of the session decided on 2026-12-23, under the statement of the developer of
+that day ("Decisions of the developer", "Decisions with no gate"), in place of the stop of
+rule 8 and pilot rule 4. The instruction of the coordinator: "do not run the busy cell again
+now. [...] decide the collector from the evidence [...] So SOP 0006 and SOP 0019 name host, and
+stage 4 changes each edge read that uses exec or sql to host (or the RFC shows its cost is below
+the limit). State the limit plainly: the busy cell did not confirm it."
 
 - **The collector is `host`.** The reasons:
   - `host` is `below` in the idle cell: p75 26 µs of database CPU for each read, with a valid

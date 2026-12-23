@@ -4,7 +4,7 @@ its band, so that the choice of the `host` collector is also confirmed under loa
 The measured busy run of RFC 0072 (receipt `10c5f9dd`, a window of 8 s, K = 40, sds-01
 alone) had a control out of its band of ±500 µs for each read: CPU p25 -876, p75 602 µs. At
 4 s the quiet control of the pilot was p25 -1,474, p75 1,373 µs. So each state of the busy
-cell is `inconclusive` by pilot rule 4. The collector `host` was chosen from the idle cell
+cell is `inconclusive` (rule 2). The collector `host` was chosen from the idle cell
 (RFC 0072, "Decision on the collector").
 
 - **Source:** [RFC 0072](../../canon/rfc/0072-instrument-cost.md), "Measured runs (stage 3,
