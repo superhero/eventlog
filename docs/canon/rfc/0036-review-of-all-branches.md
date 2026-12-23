@@ -1597,6 +1597,92 @@ seeds of C5 (under 10 s in stage 4). P and R: about 62 and 43 minutes (RFC 0061)
 of their own. `make format`, `make lint` and `make check`: about 16 minutes. AI work: 300k to
 500k tokens for each cycle.
 
+### OL3: result of the runs of item 9 (2026-12-23)
+
+All runs: sds-01, alone, from the clean detached worktree at `6a54207` on `main` (tag
+`run/ol3-item9`, the change of "OL3: revision of 2026-12-23, item 9 open again", cherry-picked
+as `94d0dcc` and `6a54207`), with its own `node_modules` and `.agents` linked. Database on
+`6,14` in `bench.slice` with no quota and 1 GiB, `--max-load 12`, the commands and the order of
+the revision. 13 runs from 20:59 to 21:27 UTC, serial. CPU values are the database CPU for each
+event, in µs.
+
+- **Validity (V).** Each run has the receipt label `alone`, the status `complete`, the label
+  `reserved` at the start and the end, no problem, and the seed version `8443691e`. No
+  measurement has the flag `seed_statistics_lost`. In each of the 120 samples of the three
+  queue cells, `reltuples` and `relpages` of `consumer_queues` before the window are above 0.
+  No run is replaced.
+- **A start with no run.** The first start of the smoke had the options of `A` as one argument
+  (zsh does not split a variable), and the controller refused it before the transfer. Nothing
+  ran on the host. The runs then used a bash script.
+
+**Smoke (`ol3-fix-smoke`, receipt `d8541c7f`): passed.** It removed the templates of
+`b2b72539` in the volume `cpu-6_14` and built the 5 templates of C5 in 0.0 to 3.9 s:
+`seed_8443691e_0_0_0_0_0`, `_1_2_0_0_0_stats`, `_4_2_0_0_0_stats`,
+`_1_2_0_0_0_p10000_stats` and `_1_2_1000_100_0`. The suffix `_stats` is only in the three
+queue cells.
+
+| Cell                     | `reltuples` / `relpages` before | Sequential scans (limit) | Index scans of `last_assigned` / `last_confirmed` | Consumer choice in the explain pass                    |
+| ------------------------ | ------------------------------- | ------------------------ | ------------------------------------------------- | ------------------------------------------------------ |
+| `publish-single-group`   | 1000 / 16                       | 0 (17,988)               | 4238 / 4238                                       | `Index Only Scan Backward using …_last_assigned` (96)  |
+| `publish-fanout`         | 4000 / 62                       | 0 (25,551)               | 7776 / 7776                                       | `Index Only Scan Backward using …_last_assigned` (202) |
+| `publish-patterns-10000` | 1000 / 16                       | 0 (17,954)               | 4270 / 4270                                       | `Index Only Scan Backward using …_last_assigned` (107) |
+
+The confirmation check used `Index Scan using consumer_queues_last_confirmed`. No window had
+an autovacuum or an autoanalyze of `consumer_queues`.
+
+**The pair at B (L10): no switch in each cell.** `ol3-fix-none-1` to `-4` and
+`ol3-fix-analyze-1` to `-4` (receipts `686c75cc`, `3ee782d8`, `009171f1`, `ca82a688`,
+`22415c54`, `da6c9015`, `36b9f2ec`, `99e9c890`), order N, A, A, N, N, A, A, N. Each run built
+no template.
+
+| Cell                         | Median N | Median A | Ratio | Fast / slow, N | Fast / slow, A | L5        |
+| ---------------------------- | -------- | -------- | ----- | -------------- | -------------- | --------- |
+| H `publish-no-subscriptions` | 271.7    | 270.9    | 1.003 | 12 / 0         | 12 / 0         | No switch |
+| `publish-single-group`       | 1961.3   | 1973.9   | 1.006 | 12 / 0         | 12 / 0         | No switch |
+| `publish-fanout`             | 6077.9   | 6100.7   | 1.004 | 12 / 0         | 12 / 0         | No switch |
+| `publish-patterns-10000`     | 1959.9   | 1974.6   | 1.007 | 12 / 0         | 12 / 0         | No switch |
+| P `publish-history-1000`     | 1964.8   | 1977.4   | 1.006 | 12 / 0         | 12 / 0         | No switch |
+
+F is the third lowest sample of arm N (L2). The medians agree with the pair of stage 4 within
+0.7 %.
+
+**Stage 5 (L8): passed.** The reference `ol3-fix-reference` (receipt `dc181fdd`) and
+`ol3-fix-quick-1` to `-3` (receipts `c97f9b71`, `f0987332`, `cad6b30f`). Each `make
+bench-compare` against the reference: "10 cells compared at a 25 % margin, 0 flagged, 0 with a
+rate or a cpu/event that is not valid". No quick run was disturbed.
+
+| Cell                         | Reference, 1 writer | Quick, 1 writer  | Reference, 4 writers | Quick, 4 writers |
+| ---------------------------- | ------------------- | ---------------- | -------------------- | ---------------- |
+| H `publish-no-subscriptions` | 272, 268, 269       | 271, 272, 272    | 389, 389, 387        | 391, 388, 392    |
+| `publish-single-group`       | 1961, 1968, 1959    | 1967, 1962, 1956 | 2755, 2727, 2726     | 2744, 2731, 2736 |
+| `publish-fanout`             | 6103, 6096, 6169    | 6071, 6072, 6073 | 7272, 7371, 7230     | 7273, 7301, 7305 |
+| `publish-patterns-10000`     | 1953, 1979, 1961    | 1962, 1966, 1963 | 2742, 2732, 2769     | 2750, 2729, 2748 |
+| P `publish-history-1000`     | 1986, 1989, 1985    | 1988, 1988, 1986 | 2719, 2726, 2704     | 2750, 2728, 2738 |
+
+Each quick sample is at most 1.2 % above the median of the reference in its cell. In 5 windows
+of the reference (`publish-fanout` and `publish-patterns-10000`), autovacuum analyzed and
+vacuumed `consumer_queues` while it had the rows of the window. Their costs are in the range of
+the other samples.
+
+**Done.** OL3 records what switched between the two modes: the seeds froze the statistics of
+an empty `consumer_queues`, so the queue statements read the whole queue with sequential scans
+until autovacuum analyzed the queue. Option A gives the seeds of the three cells the pages and
+the statistics of a queue with work. The fix of item 9 keeps them in the template, and the
+flag `seed_statistics_lost` shows each copy that does not have them. The smoke, the pair and
+stage 5 pass, with no lost statistics. `Done when` of item 9 is true, so the item is removed.
+
+- **Limit.** The seeds were 0 to 27 minutes old in these runs, and the runs of stages 4 and 5
+  lost the statistics in only 2 of 177 samples with the old code. Thus these runs do not show
+  the fix over a long time. The proof on the workstation (701 s) and the capacity reference P
+  and R of RFC 0061 do: a sample of P or R with lost statistics stops R and opens the item
+  again (the revision).
+- **Next.** P `main-pilot-2026-12-23b` and R `main-2026-12-23b` (RFC 0061, R2 to R5).
+
+**Runtime and use.** 13 reports, 34 to 268 s each: the smoke 34 s, each run of the pair 83 s,
+the reference 268 s, each quick run 64 s. Database `memory_peak` 68 to 270 MiB,
+`database_bytes` 15 to 40 MiB, the database used 23 % to 76 % of its 2 logical CPUs. AI work:
+not counted.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses
