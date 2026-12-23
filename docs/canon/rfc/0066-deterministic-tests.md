@@ -224,7 +224,8 @@ statement due to lock timeout (SQLSTATE 55P03)`.
 **Runs (2026-12-22).** `make check` passed before commit 422f567, at a 1-minute load of 7.50.
 The runs used commit 58cc808 for the pacer: `lineage/0142`, `tests/pgtap/pacer.sql`,
 `qa/pacer-*.js` and `qa/server-log.js`. During the runs, HEAD moved from c3740f9 to 86844aa,
-with changes of other agents to the benchmarks and the documents only. The tree also had changes
+with changes of other agents to the benchmarks, the bench target of `Makefile` (`635002e`) and
+the documents only. The tree also had changes
 of other agents that were not committed, in `Makefile` and in other files of `qa/`, not in these
 files. The rule of the runs was to wait up to 20 minutes for 2 quiet minutes, and then to run.
 That rule was in the script of the runs, not in an SOP. The host was not quiet: at 20:12 the
