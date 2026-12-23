@@ -263,6 +263,39 @@ commit sets the values before the measured run (SOP 0006).
 - The pilot needs 5 quiet controls of each type and 2 quiet holds. If not, stop and ask for a
   quiet span.
 
+### Pilot (2026-12-23)
+
+Each run is from the commit `e137887` on `main` (P1 from `94b95bd`), with the database on
+`4,12`, the generator on `5,13`, `--cache 4-12`, 16 writers, the label `reserved`, and the
+database path `bridge`. Each report has the status `complete`.
+
+| Run                                        | Result                                                                                                                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1, closed loop, 15 s (`1d84677a`)         | `lifecycle-independent`: 239.1, 327.1, 332.6, 419.1 and 471.3 commits/s at 1, 2, 4, 8 and 16 writers. The database used 38.6, 82.5, 89.0, 90.3 and 88.96 % of its CPUs. Generator 0.05 to 0.08 core. |
+| Hold of 120 s at 236/s (`facf37f2`)        | Held. Four rates 236/s each. Commit p99 8.2 ms, finalization p99 15.2 ms, lag p99 1.6 ms, growth 0. Flat 10 s rates from the warm-up on. Database 34 % of its CPUs.                                  |
+| P3, 2 holds of 120 s at 566/s (`848fad47`) | Overload. Commits 394.8 and 445.2/s, finalizations 205.8 and 232.1/s, errors 74.7 and 72.7 %, growth 0.54 and 0.58, commit p99 2.58 and 1.52 s. Database 96.8 and 96.0 % of its CPUs.                |
+
+- `K` = 471.3/s: the closed-loop rate at the maximum of 16 writers. In P1 the database used
+  88.96 % of its CPUs at `K`, below the 90 % rule, so P1 alone does not confirm `K` as the knee
+  of the database; the writer count can be the limit. P3 shows that `1.2K` overloads the
+  database (96 to 97 % of its CPUs). Thus `K` = 471.3 is the basis of the pilot
+  (Claude Code, 2026-12-23, with the coordinator).
+- Finding: under overload, the finalizations fall to about 210 to 230/s, because the commits
+  take the database CPU from the consumers. Most committed events are not finalized after the
+  drain, so they count as failed.
+- The log read of the hold of 120 s (full report forced): 127,440 rows. The count in SQL took
+  227 ms, the full read 549 ms, and the RSS of the generator went from 196 to 274 MB. A hold of
+  600 s at 300/s has about 600,000 rows: about 2.6 s and 360 MB, so the default row limit of
+  100,000 keeps the full read out of long holds. Under overload (P3), the count took 1.0 to
+  1.6 s.
+- Duration records of the hold of 120 s: autovacuum of `log` and `consumer_queues` 2 times
+  each in the span, no timed checkpoint (`checkpoint_timeout` is 300 s), and the database grew
+  from 62 to 159 MB.
+- S1 in the quiet intervals of the hold of 120 s: up to 0.044 for `4,12`, and up to 0.127 for
+  `5,13` (the generator, with little CPU time). S4: no other container was in `bench.slice`,
+  so the check that S4 names a neighbor stays open.
+- `environment.generator` has its CPU time: the adapter sets `QA_GENERATOR_CGROUP`.
+
 ## What stays open
 
 - The value of each criterion, from a pilot.
