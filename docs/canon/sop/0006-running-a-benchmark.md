@@ -62,7 +62,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    when the database uses 95 % of it. Step 6 gives the metrics that each flag makes not
    valid. Its writers use the timeouts below. `CPUSET`,
    `CGROUP_PARENT`, `CPU` and `MEMORY` set the database container of `make bench` and
-   `make bench-latency`, as in `make bench-micro`. `make bench-micro` (`@qa:microbench`) has
+   `make bench-latency`, as in `make bench-micro`. Each run with `CPUSET` must use the `host`
+   collector for each record and each read at the edge of a measured span (SOP 0019,
+   RFC 0072). `make bench-micro` (`@qa:microbench`) has
    the control rule in step 6. The latency comparison uses, for
    each workload and concurrency level:
    - an uncached baseline measured the same way as the implementation under test;

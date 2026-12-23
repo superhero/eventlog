@@ -279,6 +279,44 @@ This is a method change, after the measured runs.
 - The paused shares of `watcher-idle`, `job-interval` and `watcher-loop` have 2 `exec` reads
   now. So absolute shares do not cross this change. Net shares and ratios do.
 
+### Change of the edge reads (stage 4, 2026-12-23)
+
+The collector is `host` ("Decision on the collector"). No edge read keeps `exec` or `sql`:
+
+| Edge read                                                                   | Before                                 | Now                                                      |
+| --------------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------- |
+| `containerCpu`, the meter of `watcher-idle`, `job-interval`, `watcher-loop` | `exec` of `cat cpu.stat`               | the reader of the run (`readCounters`), `usage_usec`     |
+| `containerCpu`, the CPU time of `event-id` (`event_id_make_sessions_cpu`)   | `exec` of `cat cpu.stat`               | the same                                                 |
+| `throttled()` of `dead-letter-sort` and of `event-id-reads`                 | `sql`, `pg_read_file` on the client    | the reader of the run, `throttled_usec` (`counterDelta`) |
+| `qa_micro_pace`                                                             | `sql`, `pg_read_file` in the procedure | the reader of the run, on the client, around the `CALL`  |
+
+- **`qa_micro_pace`:** `sql` is `below` in the idle cell (p75 908 µs), but `inconclusive` in
+  the busy cell. So it is not `below` in both cells, and its two `pg_read_file` reads move to
+  the client, around the `CALL`. The procedure has no `throttled_periods` and `throttled_us`
+  now. The span of the pause count now also has the round trip of the `CALL`.
+- **The reader of the run:** with `CPUSET`, `counterReader` gets `collector: 'host'`
+  (`runCollector`), in the main run and in the registration step. A run that cannot read the
+  host files fails at its start (rule 12). `environmentProblems` also gives a problem for a
+  record of another collector with `CPUSET`, so `qa/capacity.js` and `qa/latency.js` (whose
+  readers choose the collector) fail at their start too. `qa/capacity.js` does not change.
+- **With no `CPUSET`:** the reader picks the collector as before: `host` when the files are
+  visible, else `sql` on the main session. So a run with no `CPUSET` and no host files now
+  reads the meter with `sql`, not `exec`. Such a run is not on reserved CPUs and is not
+  evidence for a share (SOP 0019).
+- **Rule 11:** the record of each repeat of `due-drain` and `due-read` (`environment_start`,
+  `environment_end`) has no span counters now (`hostCounters(limits, { span: false })`). The
+  start and the end record, and each restart record in `qa/capacity.js`, keep them. The
+  meter of the instrument steps keeps a span read at each window edge: it is the measure of
+  the cell, and item 41 uses the same method.
+- **What does not cross this change:** each absolute share of `watcher-idle`, `job-interval`
+  and `watcher-loop`, and each CPU time of `event_id_make_sessions_cpu`, from before this
+  change. Each paused or idle window of 20 s had 2 `exec` reads, about 2 × 18,444 µs of
+  database CPU (the idle median), so about 0.18 % of one core. Net shares (a state less
+  `paused`) and ratios cross this change, because each state of a run had the same reads.
+- **Tests** (`qa/environment.test.js`): a record of `sql` or `exec` with `CPUSET` is a problem,
+  at the start and at the end, and not with no `CPUSET`; `runCollector`; `counterDelta`, with
+  a value that is not known and a counter that went down.
+
 ## Stage 1 record (2026-12-22)
 
 Each run is at commit `c3740f9` from a clean detached worktree with its own `node_modules`,

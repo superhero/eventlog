@@ -399,7 +399,8 @@ export function ancestorLimits(directory, root = cgroupRoot())
 // it also reads the ancestors. Without the directory, the sql collector reads the files with
 // pg_read_file in the database, or the exec collector with cat in the container. Each record
 // names its collector, the duration of the read, and the time after it (at_ms). A collector
-// can be forced (RFC 0072): host, sql or exec. A forced collector that cannot read throws.
+// can be forced (RFC 0072): host, sql or exec. A forced collector that cannot read throws. A
+// run on a CPU list forces host (runCollector).
 export function counterReader({ id, cgroupParent = null, client = null, container = null, root = cgroupRoot(), collector: forced = null })
 {
   if (forced !== null && !['host', 'sql', 'exec'].includes(forced)) throw new Error(`counterReader: the collector "${forced}" is not host, sql or exec`);
@@ -444,6 +445,14 @@ const change = (start, end, key) =>
   return typeof before === 'number' && typeof after === 'number' && after >= before ? after - before : null;
 };
 
+// The change of one counter between two records of a counter reader, or null as above. The
+// edge reads of a measured span use it (RFC 0072, "Edge reads").
+export const counterDelta = (before, after, key) => change({ database: before }, { database: after }, key);
+
+// The collector that a run must use: host with a CPU list (SOP 0019, RFC 0072, rule 12), so a
+// run that cannot read the host files fails at its start. With no CPU list, the reader picks.
+export const runCollector = limits => limits?.cpuset ? 'host' : null;
+
 // The counters that a run on a CPU list must have, from each collector (SOP 0019). Without
 // one of them, the run cannot prove its configuration.
 export const mandatoryCounters = ['cpu_max', 'memory_max', 'swap_max', 'usage_usec', 'nr_throttled', 'memory_events_max', 'memory_events_oom_kill'];
@@ -472,6 +481,10 @@ export function environmentProblems(limits, start, end)
       if (asked && allowed && asked.some(cpu => !allowed.includes(cpu))) problems.push(`at the ${moment}, the ancestor ${ancestor.path} has the CPUs ${ancestor.cpuset_effective}, not each CPU asked, ${limits.cpuset}`);
     }
     if (limits.cpuset) for (const key of mandatoryCounters.filter(name => database[name] === null || database[name] === undefined)) problems.push(`at the ${moment}, the mandatory counter ${key} is not known`);
+    // With a CPU list, each record uses the host collector (SOP 0019, RFC 0072, rule 12): the sql
+    // and exec reads add work to the database.
+    if (limits.cpuset && typeof database.collector === 'string' && database.collector !== 'host')
+      problems.push(`at the ${moment}, the counters come from the ${database.collector} collector, not from the host collector`);
     if (limits.cpuset && JSON.stringify(expand(database.cpuset_effective)) !== JSON.stringify(expand(limits.cpuset)))
       problems.push(`at the ${moment}, the CPU list in effect is ${database.cpuset_effective ?? 'not known'}, not the list asked, ${limits.cpuset}`);
     // Docker inspect also checks the swap limit, so only a value that is not 0 is a problem.

@@ -17,7 +17,7 @@ import { instrumentStep } from './instrument-steps.js';
 import { MEMORY_GROWTH_LIMIT } from './instrument-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCommit, sliceName } from './environment.js';
+import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -298,8 +298,10 @@ return (microseconds() - start) / count;
 // synthetic: one assignment every `seconds / events`, so the window always holds `events`
 // times, as in a group that assigns at its pace, and every design returns the same allowance.
 // The CPU quota pauses of the container (cgroup v2 cpu.stat) are read before and after the
-// timed span, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11).
-const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL, INOUT throttled_periods BIGINT DEFAULT NULL, INOUT throttled_us BIGINT DEFAULT NULL)
+// call, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11). The client reads
+// them with the counter reader of the run, not pg_read_file in the call: the sql collector is
+// not below the limit in both cells of RFC 0072 ("Edge reads").
+const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer UUID, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
@@ -307,8 +309,6 @@ DECLARE
   started TIMESTAMPTZ;
   window_events INTEGER;
   window_seconds INTEGER;
-  stat_before TEXT := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
-  stat_after TEXT;
 BEGIN
   started := pg_catalog.clock_timestamp();
   FOR step IN first_step .. first_step + operations - 1 LOOP
@@ -361,9 +361,6 @@ BEGIN
     COMMIT;
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
-  stat_after := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
-  throttled_periods := (pg_catalog.regexp_match(stat_after, 'nr_throttled (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'nr_throttled (\\d+)'))[1]::BIGINT;
-  throttled_us := (pg_catalog.regexp_match(stat_after, 'throttled_usec (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'throttled_usec (\\d+)'))[1]::BIGINT;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_pace FROM PUBLIC;`;
@@ -727,7 +724,7 @@ async function registrationStep(block)
     await cronDatabase('postgres');
     // The start record after the last restart: a restart makes a new cgroup, and its counters
     // start again from 0. A server whose configuration differs from the limits stops here.
-    readCounters = counterReader({ id: server.getId(), cgroupParent: CGROUP_PARENT, client: admin });
+    readCounters = counterReader({ id: server.getId(), cgroupParent: CGROUP_PARENT, client: admin, collector: runCollector(limits) });
     block.start = await read();
     const startProblems = environmentProblems(limits, block.start, block.start);
     if (startProblems.length) throw new Error(`the environment of the registration step differs from the limits: ${startProblems.join('; ')}`);
@@ -1847,12 +1844,13 @@ END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_setting_retry FROM PUBLIC;`;
 
-// The CPU time of the database container, in microseconds, from its cgroup.
-async function containerCpu(target)
+// The CPU time of the database container, in microseconds, from the counter reader of the run:
+// with CPUSET the host collector, which adds no work to the database (RFC 0072, "Edge reads").
+async function containerCpu(readCounters)
 {
-  const result = await target.exec(['cat', '/sys/fs/cgroup/cpu.stat']);
-  if (result.exitCode) throw new Error(`cpu.stat: ${result.output}`);
-  return Number(/usage_usec (\d+)/.exec(result.output)[1]);
+  const { usage_usec: usage, collector } = await readCounters();
+  if (typeof usage !== 'number') throw new Error(`cpu.stat: the ${collector} collector gives no usage_usec`);
+  return usage;
 }
 
 // The single append with calls of the two shared procedures in place of its inline checks
@@ -2758,7 +2756,7 @@ r AS
 // The read of each design in each cell of one size: the rows, the plan, and the time. A round
 // of a design is the median of its calls, and the calls of a round of the reference take about
 // 500 ms.
-async function deadLetterReads(client, size, rounds)
+async function deadLetterReads(client, size, rounds, readCounters)
 {
   const read = (handled, [aggregate, group], [column, descending, serial]) => `SELECT
   *
@@ -2833,12 +2831,6 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
       // pause of the container (cgroup v2 cpu.stat), read outside the timed calls (RFC 0053,
       // "Change after smoke 2" and "Change after smoke 3").
       const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
-      const throttled = async () =>
-      {
-        const { rows: [{ stat }] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS stat;");
-        const match = /throttled_usec (\d+)/u.exec(stat ?? '');
-        return match ? Number(match[1]) : null;
-      };
       const warm = Object.fromEntries(names.map(name => [name, Infinity]));
       for (let round = 0; round < 3; round++)
       {
@@ -2864,12 +2856,12 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
       {
         for (const design of balanced(names, round))
         {
-          const before = await throttled();
+          const before = await readCounters();
           const started = performance.now();
           times[design].push(await time(design, repetitions[design]));
           roundMs[design].push(performance.now() - started);
-          const after = await throttled();
-          throttledUs[design].push(before === null || after === null ? null : after - before);
+          const after = await readCounters();
+          throttledUs[design].push(counterDelta(before, after, 'throttled_usec'));
         }
       }
       const designs = Object.fromEntries(names.map(name =>
@@ -3562,7 +3554,7 @@ ORDER BY
 // design must return the same rows as uuid.
 const eventIdComparable = rows => JSON.stringify(rows.map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== 'event_id' && name !== 'bytes'))));
 
-async function eventIdReads(client, size, measuredRounds)
+async function eventIdReads(client, size, measuredRounds, readCounters)
 {
   const perRoot = size / rootsReadRoots;
   const largest = rootsAggregates[0];
@@ -3742,12 +3734,6 @@ LIMIT 1;`, [largest, perRoot, Math.floor(roots / 2)])).rows[0]?.root;
   // 2 warm-up rounds, then the measured rounds in a balanced order; a read of more than 2 s has
   // 10 rounds of 1 call. Each round records its real time and the quota pause of the container
   // (RFC 0056, "Method of run c of step 2").
-  const throttled = async () =>
-  {
-    const { rows: [{ stat }] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS stat;");
-    const match = /throttled_usec (\d+)/u.exec(stat ?? '');
-    return match ? Number(match[1]) : null;
-  };
   const repetitions = {};
   const roundsOf = {};
   const times = Object.fromEntries(reads.map(read => [read, Object.fromEntries(eventIdReadDesigns.map(design => [design, []]))]));
@@ -3764,15 +3750,15 @@ LIMIT 1;`, [largest, perRoot, Math.floor(roots / 2)])).rows[0]?.root;
     {
       for (const design of balanced(eventIdReadDesigns, round))
       {
-        const before = await throttled();
+        const before = await readCounters();
         const started = performance.now();
         const { times: measured } = (await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [statements[design][read], repetitions[read]])).rows[0];
         const elapsed = performance.now() - started;
-        const after = await throttled();
+        const after = await readCounters();
         if (round < 2) continue;
         times[read][design].push(at(measured, 0.5));
         roundMs[read][design].push(elapsed);
-        throttledUs[read][design].push(before === null || after === null ? null : after - before);
+        throttledUs[read][design].push(counterDelta(before, after, 'throttled_usec'));
       }
     }
   }
@@ -3848,10 +3834,14 @@ try
   {});
   await client.connect();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a step runs. The counters come from the host, or from the database when the
-  // host files are not visible (issue #17).
-  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
+  // stops before a step runs. With CPUSET, the counters come from the host, and a run that
+  // cannot read the host files stops here (SOP 0019, RFC 0072, rule 12). With no CPUSET, they
+  // come from the host, or from the database when the host files are not visible (issue #17).
+  // The edge reads of the measured spans use this reader too (RFC 0072, "Edge reads").
+  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client, collector: runCollector(limits) });
   environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
+  // A record in the run, not at its start or end, has no span counters (RFC 0072, rule 11).
+  const environmentRepeat = async () => ({ host: hostCounters(limits, { span: false }), database: await readCounters() });
   const environmentStart = await environment();
   environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
@@ -4051,11 +4041,13 @@ ${measure}$micro$;`);
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
         for (const size of paceSizes)
         {
-          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL, NULL, NULL);`;
-          const { microseconds, allowance, throttled_us: throttled } = (await client.query(call)).rows[0];
+          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
+          const before = await readCounters();
+          const { microseconds, allowance } = (await client.query(call)).rows[0];
+          const throttled = counterDelta(before, await readCounters(), 'throttled_usec');
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
-          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled === null ? null : Number(throttled));
+          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled);
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -4581,10 +4573,10 @@ $lookup$;`;
           // The new schedule takes effect within a few seconds; then the window starts.
           await new Promise(done => setTimeout(done, 3000));
           const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-          const startCpu = await containerCpu(container);
+          const startCpu = await containerCpu(readCounters);
           const startClock = process.hrtime.bigint();
           await new Promise(done => setTimeout(done, windowSeconds * 1000));
-          const usage = await containerCpu(container) - startCpu;
+          const usage = await containerCpu(readCounters) - startCpu;
           const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
           // The runs that started in the window. The watcher deletes only rows older than 10 minutes.
           const { runs: runsStarted } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'connection watcher'\n  AND d.start_time >= $1;", [opened])).rows[0];
@@ -4963,10 +4955,10 @@ $seed$;`);
         // The new schedule takes effect within a few seconds; then the window starts.
         await new Promise(done => setTimeout(done, 3000));
         const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-        const startCpu = await containerCpu(container);
+        const startCpu = await containerCpu(readCounters);
         const startClock = process.hrtime.bigint();
         await new Promise(done => setTimeout(done, windowSeconds * 1000));
-        const usage = await containerCpu(container) - startCpu;
+        const usage = await containerCpu(readCounters) - startCpu;
         const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
         const { runs } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\nWHERE\n  d.jobid = $1\n  AND d.start_time >= $2;", [jobid, opened])).rows[0];
         console.log(`job-interval row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${runs} runs`);
@@ -5066,10 +5058,10 @@ $seed$;`);
           await enter(state);
           await untilSecond(58);
           const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-          const startCpu = await containerCpu(container);
+          const startCpu = await containerCpu(readCounters);
           const startClock = process.hrtime.bigint();
           await untilSecond(53);
-          const usage = await containerCpu(container) - startCpu;
+          const usage = await containerCpu(readCounters) - startCpu;
           const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
           const { runs: started } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'connection watcher'\n  AND d.start_time >= $1;", [opened])).rows[0];
           console.log(`watcher-loop ${size} consumers, row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${started} runs`);
@@ -5555,7 +5547,7 @@ WHERE
       if (number.rows !== seeded || number.open !== seeded / 200 || number.handled !== seeded / 100 || number.wrong_handled !== 0) throw new Error(`dead-letter-sort: the seed of ${size} million has ${JSON.stringify(number)}`);
       if (Math.abs(number.large_group / seeded - 0.5) > 0.01 || Math.abs(number.large_aggregate / seeded - 0.4) > 0.01 || Math.abs(number.small_group / seeded - 0.5 / 9) > 0.01) throw new Error(`dead-letter-sort: the shares of the seed of ${size} million are wrong: ${JSON.stringify(number)}`);
       report.counts[size] = number;
-      const cells = await deadLetterReads(client, size, 28);
+      const cells = await deadLetterReads(client, size, 28, readCounters);
       for (const [cell, { raw, ...result }] of Object.entries(cells))
       {
         rounds[`dead_letter_sort_${cell}`] = raw;
@@ -5578,7 +5570,7 @@ WHERE
   // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
   // when STEP names them.
   const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read') || selected.has('due-read-vacuum')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read') || selected.has('due-read-vacuum'), readVacuum: selected.has('due-read-vacuum'), cells: CELLS, planSummary, budget: BUDGET, environment,
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read') || selected.has('due-read-vacuum'), readVacuum: selected.has('due-read-vacuum'), cells: CELLS, planSummary, budget: BUDGET, environment: environmentRepeat,
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {
@@ -5625,11 +5617,11 @@ WHERE
         for (const design of balanced(eventIdMakeDesigns, round))
         {
           await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-          const cpuBefore = await containerCpu(container);
+          const cpuBefore = await containerCpu(readCounters);
           const wallBefore = performance.now();
           await Promise.all(sessions.map(session => session.query("CALL qa_micro_event_id_make ($1, $2, NULL);", [design, each])));
           const wall = (performance.now() - wallBefore) * 1000 / eventIdMakeOperations;
-          const cpu = (await containerCpu(container) - cpuBefore) / eventIdMakeOperations;
+          const cpu = (await containerCpu(readCounters) - cpuBefore) / eventIdMakeOperations;
           if (round < 5) continue;
           rounds.event_id_make_sessions_cpu[design].push(cpu);
           rounds.event_id_make_sessions_wall[design].push(wall);
@@ -5715,7 +5707,7 @@ FROM
     {
       try
       {
-        eventIdReadsReport.event_id_reads[size * 1000000] = await eventIdReads(client, size * 1000000, 20);
+        eventIdReadsReport.event_id_reads[size * 1000000] = await eventIdReads(client, size * 1000000, 20, readCounters);
       }
       catch (error)
       {

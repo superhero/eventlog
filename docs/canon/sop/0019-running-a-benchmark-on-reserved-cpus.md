@@ -31,14 +31,23 @@ on sds-01, `4,12` are the two threads of one core.
 | Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load, the span counters of the run CPUs, and the image of the database. A value that is not known stays `null`. |
 
 - The harness reads the cgroup files of the database on the host, outside the container (the
-  `host` collector). The files of each ancestor come with them. When the host files are not
-  visible, it reads them in the database (`sql`) or in the container (`exec`). Each record
-  names its collector and the duration of the read.
+  `host` collector). The files of each ancestor come with them. Each record names its
+  collector and the duration of the read.
+- **Collector:** each run with `CPUSET` must use the `host` collector (RFC 0072, "Decision on
+  the collector"). This applies to each record and to each read at the edge of a measured
+  span, such as the CPU time of a window or the quota pause of a round. A read with `sql` or
+  `exec` adds work to the database: an `exec` read used about 18 ms of database CPU in an
+  idle database. A run that cannot read the host files fails at its start, and a record from
+  another collector is a problem (`runCollector` and `environmentProblems` in
+  `qa/environment.js`). With no `CPUSET`, when the host files are not visible, the harness
+  reads them in the database (`sql`) or in the container (`exec`).
 - In a container, the root of the host cgroup tree can be mounted at another path. Give that
   path in `QA_CGROUP_ROOT`. Give the path of the CPU files of the host
   (`/sys/devices/system/cpu`) in `QA_CPU_ROOT`.
-- **Span counters** (RFC 0072): with `CPUSET`, each host record has `span`, the counters of
-  each run CPU and its siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`,
+- **Span counters** (RFC 0072): with `CPUSET`, the host record at the start, at the end and
+  at each restart has `span`. A read of `feedback_ctrs` can interrupt a run CPU, so the other
+  records in the run have no `span` (rule 11), and their windows have no frequency. `span` has
+  the counters of each run CPU and its siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`,
   `reference_perf`, `nominal_perf`, the thermal throttle counts and times, the busy ticks of
   `/proc/stat`, and `usage_usec` of the slice. `environment.span` gives the facts from the
   start to the end, as the sum over each life of the container: the mean frequency of the busy

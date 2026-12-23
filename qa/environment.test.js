@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GATE_LIMIT, allowedCpus, runCommit, finishGenerator, generatorFacts, generatorRecord, neighborFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
+import { GATE_LIMIT, allowedCpus, counterDelta, runCollector, runCommit, finishGenerator, generatorFacts, generatorRecord, neighborFacts, ioWrites, ownCgroup, signalCounters, signalInterval, usageUsec, volumeProblems, ancestorLimits, atMemoryLimit, busyShares, cgroupDirectory, cgroupFiles, cleanupProblems, containerProblems, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, hostCounters, hostSettings, lifeSegments, neighborProblems, postgresImage, segmentMemoryFacts, segmentProblems, hostLimits, isolation, mandatoryCounters, memoryFacts, memorySize, parseDatabaseCounters, parseSections, sliceName, spanChanges, spanCounters, spanDelta, spanFacts, startGate } from './environment.js';
 
 const defaults = { cpu: 0.5, memoryGiB: 1, cpuset: null, cgroupParent: null };
 const reserved = { cpu: null, memoryGiB: 1, cpuset: '4-6', cgroupParent: 'bench.slice' };
@@ -113,6 +113,35 @@ test('a reserved run has a problem when the CPU list, the swap or the quota diff
   assert.match(environmentProblems(reserved, record({ ...reservedFiles, swap_max: 'max' }), record(reservedFiles)).join(), /swap limit is max/u);
   assert.match(environmentProblems(reserved, record(quotaFiles), record(quotaFiles)).join(), /CPU quota is 0.5, but no quota was asked/u);
   assert.match(environmentProblems(reserved, record(reservedFiles), record(throttled(reservedFiles, 6156))).join(), /1 quota pauses/u);
+});
+
+// RFC 0072, rule 12: with a CPU list, each record must come from the host collector. The sql and
+// exec records are the counterexamples; a record with no collector (a fixture) is not judged.
+test('a reserved run has a problem when a record does not come from the host collector', () =>
+{
+  const from = (collector, files = reservedFiles) => ({ database: { ...parseDatabaseCounters(files), collector } });
+  assert.deepEqual(environmentProblems(reserved, from('host'), from('host')), []);
+  assert.match(environmentProblems(reserved, from('sql'), from('host')).join(), /at the start, the counters come from the sql collector, not from the host collector/u);
+  assert.match(environmentProblems(reserved, from('host'), from('exec')).join(), /at the end, the counters come from the exec collector, not from the host collector/u);
+  // With no CPU list, each collector is allowed.
+  assert.deepEqual(environmentProblems(defaults, from('sql', quotaFiles), from('exec', quotaFiles)), []);
+});
+
+test('a run on a CPU list forces the host collector, and a run with no CPU list does not', () =>
+{
+  assert.equal(runCollector(reserved), 'host');
+  assert.equal(runCollector(defaults), null);
+  assert.equal(runCollector(null), null);
+});
+
+test('the change of a counter between two reads is null when a value is not known or went down', () =>
+{
+  assert.equal(counterDelta({ throttled_usec: 100 }, { throttled_usec: 350 }, 'throttled_usec'), 250);
+  assert.equal(counterDelta({ throttled_usec: 100 }, { throttled_usec: 100 }, 'throttled_usec'), 0);
+  assert.equal(counterDelta({ throttled_usec: null }, { throttled_usec: 350 }, 'throttled_usec'), null);
+  assert.equal(counterDelta({ throttled_usec: 100 }, {}, 'throttled_usec'), null);
+  // A restart makes a new cgroup, and its counters start again from 0.
+  assert.equal(counterDelta({ throttled_usec: 350 }, { throttled_usec: 10 }, 'throttled_usec'), null);
 });
 
 // The memory files of a database container that had a limit event and an OOM kill.
