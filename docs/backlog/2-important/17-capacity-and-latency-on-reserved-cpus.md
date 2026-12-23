@@ -16,13 +16,13 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Started:** 2026-12-23
-- **Next step:** The probe of the first commit after an idle span is done: 0.3 ms slower, no
-  commit above 20 ms (RFC 0061, "Probe of the first commit after an idle span"). The
-  developer decides if the latency smoke needs a disk of its own; until then the rules R1 to
-  R6 stay. Then S1 and S2 with `--runner-cpuset` (the adapter now sets
-  `QA_GENERATOR_CGROUP`: check that `environment.generator` has a CPU time), then the pilot P
-  and the reference R (RFC 0061, "Session of 2026-12-22: rules of item 17"). No limit changes.
+- **Stopped:** 2026-12-23, P and R wait until items 9 and 20 have run alone on sds-01, so
+  that R can get class A (R5 of RFC 0061). S1 and S2 passed.
+- **Next step:** Continue with the pilot P, then the reference R, with the database on
+  `7,15` and the generator on `6,14`, or other free pairs (RFC 0061, "Session of 2026-12-22:
+  rules of item 17", section of the commands). S1 and S2 passed ("Smoke S1 and the probe of
+  4 writers"). The developer decides if the latency smoke needs a disk of its own (the two
+  probes do not explain the slow flushes). No limit changes.
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.
