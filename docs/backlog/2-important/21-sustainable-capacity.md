@@ -9,11 +9,11 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Stopped:** 2026-12-23, cycle 4. The review fixes are on `main` (`94b95bd`, `e137887`):
-  the log rates by a count in SQL, the duration records, the bridge path, the rules of S1 to S4,
-  the reservation and the failed finalizations. The pilot has P1, the hold of 120 s and P3 (RFC
-  0065, "Pilot"); `K` = 471.3/s. P2 (three holds of 600 s at 236/s, controls 118 and closed)
-  runs from `e137887`. Continue with the record of P2 and the proposed values (step 5).
+- **Stopped:** 2026-12-23, cycle 4 at its limit of 2 hours (SOP 0020). The review fixes are
+  on `main` (`94b95bd`, `e137887`). The pilot has P1, the hold of 120 s, P3 and P2 (RFC 0065,
+  "Pilot"); `K` = 471.3/s. P2 has only one quiet hold of the two that the rules need, because
+  neighbors in `bench.slice` disturbed holds 1 and 2. Continue with one more quiet hold of
+  600 s at 236/s (ask for a quiet span), then the proposed values (step 5).
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,

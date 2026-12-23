@@ -295,6 +295,23 @@ database path `bridge`. Each report has the status `complete`.
   `5,13` (the generator, with little CPU time). S4: no other container was in `bench.slice`,
   so the check that S4 names a neighbor stays open.
 - `environment.generator` has its CPU time: the adapter sets `QA_GENERATOR_CGROUP`.
+- P2 (`4b238076`): three holds of 600 s at 236/s, with the controls 118 and closed before and
+  after each hold. Each hold passes by its measures: commits and finalizations 236/s, errors 0,
+  0 and 0.007 % (10 rejected), growth 0, commit p99 14.9, 29.2 and 39.2 ms, finalization p99
+  24.5, 45.4 and 61.3 ms, lag p99 1.7 to 1.8 ms. Database 38 to 39 % of its CPUs, generator
+  0.05 core.
+- S4 names the neighbors: holds 1 and 2 are disturbed, because other containers of
+  `bench.slice` used up to 1.13 and 0.37 CPU. Hold 3 is quiet. The pilot needs 2 quiet holds,
+  so it has one too few (stop and ask for a quiet span).
+- Each of the 12 controls is quiet. CPU time for each event: open loop at 118/s 3,883 to 3,937
+  µs (range 1.4 % of the median), closed loop 3,778 to 3,865 µs (range 2.3 %). So the open
+  loop at 118/s is the control type to keep.
+- Duration: each held span of 600 s has 2 timed checkpoints and 7 autovacuums of `log`, and
+  flat 10 s rates (2,350 to 2,369 commits). The rule of 2 times `checkpoint_timeout` holds.
+  The database grows from 62 to 507 MB in one hold.
+- The log read of each P2 hold: about 467,000 rows, so only the count in SQL (850 ms).
+- S1 in the quiet intervals of P2: up to 0.067 for `4,12` and up to 0.33 for `5,13`. Package
+  throttles: 20 for each minute.
 
 ## What stays open
 
