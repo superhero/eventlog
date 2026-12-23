@@ -17,7 +17,7 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Stopped:** 2026-12-22, the pilot waits until sds-01 has no other labeled container
+- **Started:** 2026-12-23
 - **Next step:** The pilot (stage 2 of RFC 0072) on `4,12` with `NEIGHBOR=6,14` when sds-01
   has no other labeled container. Stage 1 is done, and each core throttle event counts once.
 - **Done when:**
