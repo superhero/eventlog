@@ -88,6 +88,14 @@ export function analyzeWait(elapsedMs, offsetMs)
   return elapsedMs >= offsetMs ? 0 : Math.ceil(offsetMs - elapsedMs);
 }
 
+// The rows for each group that give consumer_queues of a seed the statistics of a queue with
+// work (RFC 0036, OL3, option A): 1000, about the rows of one window, when the seed has live
+// consumers and no queue rows. Otherwise 0: the seed keeps its own statistics.
+export function queueStatisticsRows(test)
+{
+  return !test.backlog && (test.members?.length || test.consumersPerGroup) ? 1000 : 0;
+}
+
 // The name of the cache volume of a structure: the hash, and the suffix of BENCH_CACHE if it is
 // set. Each name gives its own PostgreSQL data directory.
 export function cacheVolumeName(hash, cache = null)
