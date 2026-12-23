@@ -238,7 +238,7 @@ replaces V2 and V3. The other rules do not change.
   run, and the image ID of each database container (`database_containers` of the receipt) is
   `image.id`. Record `image.built`.
 - "The commit of these rules" in "Set" and "Commands" is the commit of this revision.
-- **Note of 2026-12-22, after the runs.** Commit `96d5730` of another session changed the text
+- **Note of 2026-12-22, during set 1 of S.** Commit `96d5730` of another session changed the text
   of the sources of r in "Ratios of each judged measure": the second run of `batch` in RFC 0070
   was a run alone, not a rerun by the rule. The value of r did not change.
 
@@ -263,7 +263,7 @@ and no OOM kill. The image ID of each database container is `image.id`.
 - With neighbors, the adapter skipped the load gate (`load_gate.skipped`). The busy gate of
   `7,15` passed in each run. The C runs had no neighbor, and the load gate passed.
 - The load gate with neighbors is not the rule of "Runs at the same time" in this RFC: SOP 0019,
-  "Runs at the same time", rule 8 (`d0e56e4`, 17:51, before the first run at 18:09) replaced it
+  "Runs at the same time", rule 8 (`d0e56e4`, 17:51, before the first start at 18:09) replaced it
   with the busy share of the CPUs of the run.
 - The load gate refused two starts before a benchmark started (load 10.4 and 12.0 at 19:07).
   They are waits, not runs.
@@ -290,7 +290,7 @@ and no OOM kill. The image ID of each database container is `image.id`.
 - `database_resources` at the last measurement (limit events, file refaults, read, peak):
   A1 6,621, 449,382, 1,841 MB, 1,024 MiB. B1 0, 48,557, 199 MB, 1,029 MiB. B2 0, 6, 0 MB,
   839 MiB. A2 0, 0, 0 MB, 839 MiB.
-- A2 at 1 GiB had no limit event. B2 and A2 read 0 bytes from the disk, and their page cache
+- A2 at 1 GiB had no limit event. B2 and A2 read 0.0 MB from the disk, and their page cache
   (`file`) was 776 to 784 MiB, against 965 to 983 MiB in A1 and B1. A probable cause: the data
   files were in the page cache of the host from the runs before, and such a page stays charged
   to the cgroup that read it first. Thus A2 stayed below the limit. No measurement shows this
@@ -312,7 +312,9 @@ Set 1 (`mem-s-*`): `item` R2 (E1 0.975, E2 1.012, N_A 0.954, N_B 0.990), `confir
 | `confirm` `none_median_us` | 779.2  | 782.6  | 806.2  | 738.0  | 1.004 | 1.092 | 0.947 | 1.030 | 0.053 | R3 not resolved |
 | `tax` `without_median_us`  | 2444.7 | 2390.4 | 2646.2 | 2267.0 | 0.978 | 1.167 | 0.927 | 1.107 | 0.107 | R3 not resolved |
 
-The spread is p25 to p75 of the 40 round values in `raw` of each report (µs):
+The spread is p25 to p75 of the 40 round values in `raw` of each report (µs), by linear
+interpolation (the harness rule takes the value at the index floor(f × (n − 1)), and 14 of the
+24 values then differ by 12 µs at most):
 
 | Measure   | A1r          | B1r          | B2r          | A2r          |
 | --------- | ------------ | ------------ | ------------ | ------------ |
@@ -332,7 +334,7 @@ The spread is p25 to p75 of the 40 round values in `raw` of each report (µs):
   it does not separate the memory size from a drift over the set. In both sets A2 was faster
   than A1 (N_A 0.94 to 0.95). In the second set B2 was slower than B1.
 - The facts: at 1 GiB, S reads only 0.15 to 0.23 GB, with 2,216 to 2,857 limit events and an
-  I/O stall below 1 %. At 4 GiB it has no limit event and no read.
+  I/O stall below 1 %. At 4 GiB it has no limit event and reads 0.0 MB.
 
 ### Cell L
 
@@ -351,27 +353,27 @@ are 0.983 to 1.012. Thus each measure of L is "not valid in 2 sets".
 The I/O stall and the memory stall are shares of the runtime (`benchmark_started_at` to
 `completedAt`). The values cover the life of the container, with the seed.
 
-| Run                      | Memory | Runtime | Valid                                           | Limit events | File refaults | pgscan     | pgsteal    | Read     | Written  | I/O stall | Memory stall | `memory_peak` | OOM kills | Neighbors                                                       |
-| ------------------------ | ------ | ------- | ----------------------------------------------- | ------------ | ------------- | ---------- | ---------- | -------- | -------- | --------- | ------------ | ------------- | --------- | --------------------------------------------------------------- |
-| `mem-c-a1-2026-12-22`    | 1 GiB  | 60 s    | yes                                             | 6,640        | 449,382       | 425,900    | 425,899    | 1.84 GB  | 7.12 GB  | 4.51 %    | 0.05 %       | 1024 MiB      | 0         | alone                                                           |
-| `mem-c-a2-2026-12-22`    | 1 GiB  | 59 s    | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 7.12 GB  | 4.18 %    | 0.0 %        | 840 MiB       | 0         | alone                                                           |
-| `mem-c-b1-2026-12-22`    | 4 GiB  | 58 s    | yes                                             | 0            | 48,557        | 0          | 0          | 0.20 GB  | 7.12 GB  | 2.77 %    | 0.0 %        | 1031 MiB      | 0         | alone                                                           |
-| `mem-c-b2-2026-12-22`    | 4 GiB  | 58 s    | yes                                             | 0            | 6             | 0          | 0          | 0.00 GB  | 7.12 GB  | 2.59 %    | 0.0 %        | 841 MiB       | 0         | alone                                                           |
-| `mem-c-pilot-2026-12-22` | 1 GiB  | 86 s    | pilot, not measured (it built the seed in 18 s) | 41,608       | 1,777,999     | 2,944,654  | 2,943,533  | 7.28 GB  | 11.71 GB | 9.35 %    | 0.34 %       | 1024 MiB      | 0         | alone                                                           |
-| `mem-l-a1-2026-12-22`    | 1 GiB  | 424 s   | yes                                             | 186,369      | 7,417,845     | 11,337,319 | 10,617,514 | 30.38 GB | 32.43 GB | 15.5 %    | 0.54 %       | 1024 MiB      | 0         | with neighbors (5,13; a container with no CPU list)             |
-| `mem-l-a1r-2026-12-22`   | 1 GiB  | 435 s   | yes                                             | 186,371      | 7,418,744     | 11,141,349 | 10,615,178 | 30.39 GB | 32.25 GB | 17.31 %   | 0.54 %       | 1024 MiB      | 0         | with neighbors (5,13; a container with no CPU list)             |
-| `mem-l-a2r-2026-12-22`   | 1 GiB  | 474 s   | yes                                             | 190,010      | 7,448,419     | 11,113,262 | 10,892,553 | 30.51 GB | 32.34 GB | 24.38 %   | 0.5 %        | 1024 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-l-b1-2026-12-22`    | 4 GiB  | 380 s   | no: V4, batch control 0.9778                    | 10,755       | 1,652,760     | 2,731,517  | 2,652,613  | 6.77 GB  | 27.02 GB | 10.28 %   | 0.16 %       | 4096 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-l-b1r-2026-12-22`   | 4 GiB  | 392 s   | no: V4, batch control 0.9777                    | 13,786       | 2,709,145     | 3,661,372  | 3,622,554  | 11.10 GB | 26.75 GB | 13.71 %   | 0.17 %       | 4096 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-l-b2r-2026-12-22`   | 4 GiB  | 385 s   | no: V4, batch control 0.9749                    | 10,230       | 1,570,142     | 2,594,189  | 2,594,061  | 6.43 GB  | 26.90 GB | 11.89 %   | 0.17 %       | 4096 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-s-a1-2026-12-22`    | 1 GiB  | 575 s   | yes                                             | 2,216        | 36,992        | 376,361    | 373,279    | 0.15 GB  | 3.89 GB  | 0.91 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (4,12; 5,13; a container with no CPU list)       |
-| `mem-s-a1r-2026-12-22`   | 1 GiB  | 570 s   | yes                                             | 2,324        | 35,923        | 379,903    | 374,759    | 0.15 GB  | 3.96 GB  | 0.89 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-s-a2-2026-12-22`    | 1 GiB  | 566 s   | yes                                             | 2,857        | 55,376        | 401,440    | 397,934    | 0.23 GB  | 3.92 GB  | 0.49 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (5,13; a container with no CPU list)             |
-| `mem-s-a2r-2026-12-22`   | 1 GiB  | 552 s   | yes                                             | 2,825        | 44,374        | 386,275    | 383,359    | 0.18 GB  | 3.91 GB  | 0.95 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (4,12; 5,13; 6,14; a container with no CPU list) |
-| `mem-s-b1-2026-12-22`    | 4 GiB  | 572 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.95 GB  | 0.83 %    | 0.0 %        | 2007 MiB      | 0         | with neighbors (4,12; 5,13)                                     |
-| `mem-s-b1r-2026-12-22`   | 4 GiB  | 571 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.96 GB  | 0.63 %    | 0.0 %        | 2015 MiB      | 0         | with neighbors (5,13)                                           |
-| `mem-s-b2-2026-12-22`    | 4 GiB  | 566 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.83 GB  | 0.33 %    | 0.0 %        | 2010 MiB      | 0         | with neighbors (5,13; a container with no CPU list)             |
-| `mem-s-b2r-2026-12-22`   | 4 GiB  | 602 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.92 GB  | 0.84 %    | 0.0 %        | 2008 MiB      | 0         | with neighbors (4,12; 5,13; a container with no CPU list)       |
+| Run                      | Memory | Runtime | Valid                                           | Limit events | File refaults | pgscan     | pgsteal    | Read     | Written  | I/O stall | Memory stall | `memory_peak` | OOM kills | Neighbors                                                          |
+| ------------------------ | ------ | ------- | ----------------------------------------------- | ------------ | ------------- | ---------- | ---------- | -------- | -------- | --------- | ------------ | ------------- | --------- | ------------------------------------------------------------------ |
+| `mem-c-a1-2026-12-22`    | 1 GiB  | 60 s    | yes                                             | 6,640        | 449,382       | 425,900    | 425,899    | 1.84 GB  | 7.12 GB  | 4.51 %    | 0.05 %       | 1024 MiB      | 0         | alone                                                              |
+| `mem-c-a2-2026-12-22`    | 1 GiB  | 59 s    | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 7.12 GB  | 4.18 %    | 0.0 %        | 840 MiB       | 0         | alone                                                              |
+| `mem-c-b1-2026-12-22`    | 4 GiB  | 58 s    | yes                                             | 0            | 48,557        | 0          | 0          | 0.20 GB  | 7.12 GB  | 2.77 %    | 0.0 %        | 1031 MiB      | 0         | alone                                                              |
+| `mem-c-b2-2026-12-22`    | 4 GiB  | 58 s    | yes                                             | 0            | 6             | 0          | 0          | 0.00 GB  | 7.12 GB  | 2.59 %    | 0.0 %        | 841 MiB       | 0         | alone                                                              |
+| `mem-c-pilot-2026-12-22` | 1 GiB  | 86 s    | pilot, not measured (it built the seed in 18 s) | 41,608       | 1,777,999     | 2,944,654  | 2,943,533  | 7.28 GB  | 11.71 GB | 9.35 %    | 0.34 %       | 1024 MiB      | 0         | alone                                                              |
+| `mem-l-a1-2026-12-22`    | 1 GiB  | 424 s   | yes                                             | 186,369      | 7,417,845     | 11,337,319 | 10,617,514 | 30.38 GB | 32.43 GB | 15.5 %    | 0.54 %       | 1024 MiB      | 0         | with neighbors (5,13; 5,13 by start event)                         |
+| `mem-l-a1r-2026-12-22`   | 1 GiB  | 435 s   | yes                                             | 186,371      | 7,418,744     | 11,141,349 | 10,615,178 | 30.39 GB | 32.25 GB | 17.31 %   | 0.54 %       | 1024 MiB      | 0         | with neighbors (5,13; 5,13 by start event)                         |
+| `mem-l-a2r-2026-12-22`   | 1 GiB  | 474 s   | yes                                             | 190,010      | 7,448,419     | 11,113,262 | 10,892,553 | 30.51 GB | 32.34 GB | 24.38 %   | 0.5 %        | 1024 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-l-b1-2026-12-22`    | 4 GiB  | 380 s   | no: V4, batch control 0.9778                    | 10,755       | 1,652,760     | 2,731,517  | 2,652,613  | 6.77 GB  | 27.02 GB | 10.28 %   | 0.16 %       | 4096 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-l-b1r-2026-12-22`   | 4 GiB  | 392 s   | no: V4, batch control 0.9777                    | 13,786       | 2,709,145     | 3,661,372  | 3,622,554  | 11.10 GB | 26.75 GB | 13.71 %   | 0.17 %       | 4096 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-l-b2r-2026-12-22`   | 4 GiB  | 385 s   | no: V4, batch control 0.9749                    | 10,230       | 1,570,142     | 2,594,189  | 2,594,061  | 6.43 GB  | 26.90 GB | 11.89 %   | 0.17 %       | 4096 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-s-a1-2026-12-22`    | 1 GiB  | 575 s   | yes                                             | 2,216        | 36,992        | 376,361    | 373,279    | 0.15 GB  | 3.89 GB  | 0.91 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (4,12; 5,13; 5,13 by start event)                   |
+| `mem-s-a1r-2026-12-22`   | 1 GiB  | 570 s   | yes                                             | 2,324        | 35,923        | 379,903    | 374,759    | 0.15 GB  | 3.96 GB  | 0.89 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-s-a2-2026-12-22`    | 1 GiB  | 566 s   | yes                                             | 2,857        | 55,376        | 401,440    | 397,934    | 0.23 GB  | 3.92 GB  | 0.49 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (5,13; 5,13 by start event)                         |
+| `mem-s-a2r-2026-12-22`   | 1 GiB  | 552 s   | yes                                             | 2,825        | 44,374        | 386,275    | 383,359    | 0.18 GB  | 3.91 GB  | 0.95 %    | 0.01 %       | 1024 MiB      | 0         | with neighbors (4,12; 5,13; 6,14; start event only)                |
+| `mem-s-b1-2026-12-22`    | 4 GiB  | 572 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.95 GB  | 0.83 %    | 0.0 %        | 2007 MiB      | 0         | with neighbors (4,12; 5,13)                                        |
+| `mem-s-b1r-2026-12-22`   | 4 GiB  | 571 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.96 GB  | 0.63 %    | 0.0 %        | 2015 MiB      | 0         | with neighbors (5,13)                                              |
+| `mem-s-b2-2026-12-22`    | 4 GiB  | 566 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.83 GB  | 0.33 %    | 0.0 %        | 2010 MiB      | 0         | with neighbors (5,13; 5,13 by start event)                         |
+| `mem-s-b2r-2026-12-22`   | 4 GiB  | 602 s   | yes                                             | 0            | 0             | 0          | 0          | 0.00 GB  | 3.92 GB  | 0.84 %    | 0.0 %        | 2008 MiB      | 0         | with neighbors (4,12; 4,12 by start event; 5,13; start event only) |
 
 ### Neighbor facts of each run
 
@@ -421,7 +423,7 @@ list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`
 - `MEMORY` of `make bench-micro` stays 1. No design ratio of S is outside its range at A. The
   rule does not apply to L, because its sets are not valid.
 - The L values, not judged: `e_over_none` of the single append is 2.40 to 3.00 at 1 GiB and
-  1.93 to 2.04 at 4 GiB, in both sets. `build_seconds` gives E 0.679 and 0.691 in set 2. A step
+  1.93 to 2.03 at 4 GiB, in both sets. `build_seconds` gives E 0.679 and 0.691 in set 2. A step
   that builds more data than the memory size, as `aggregates` with 10,000,000 events (5.3 GB),
   is the class to measure again. The first fault to find is its batch control at 4 GiB. Item
   `memory-calibration-follow-up` holds this work.
@@ -439,6 +441,6 @@ list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`
 | -------- | ------------------------------- | ------------------------------------------------------------------------------- |
 | CPU      | `7,15`, no quota; runner 2 CPUs | 2 logical CPUs; the runner CPU stall 0.0 to 0.2 s for each run                  |
 | RAM      | 1 GiB and 4 GiB; runner 2 GiB   | `memory_peak` 4,096 MiB (L at 4 GiB), 2,010 MiB (S at 4 GiB)                    |
-| Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts); MemAvailable 53.5 to 54.9 GiB |
-| Time     | 30 minutes each run             | 575 s at most                                                                   |
+| Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts); MemAvailable 53.2 to 54.9 GiB |
+| Time     | 30 minutes each run             | 602 s at most                                                                   |
 | I/O      | none                            | L at 1 GiB: 30.5 GB read and 32.4 GB written at most                            |

@@ -4,7 +4,7 @@ evidence.
 
 Now RFC 0071 gives the capacity reference 1 GiB from a read with 1,000,000 rows. Cell L
 (`aggregates`, 10,000,000 events) is inconclusive: in two sets the batch control at 4 GiB was
-0.975 to 0.978, and at 1 GiB 0.983 to 1.012. Cell S is memory-sensitive by R5 only, and R5
+0.975 to 0.978, and at 1 GiB 0.983 to 1.007. Cell S is memory-sensitive by R5 only, and R5
 does not separate the memory size from a drift over the set A, B, B, A.
 
 - **Source:** [RFC 0071](../../canon/rfc/0071-memory-calibration.md), "Decision"
@@ -15,7 +15,7 @@ does not separate the memory size from a drift over the set A, B, B, A.
   of a cell of 10,000,000 rows, each by the rules of RFC 0071, or the reason that one of them
   cannot be valid with this method.
 - **Estimate:**
-  - Process time: about 2.5 hours, and the cell of 10,000,000 rows, which is unknown.
+  - Process time: about 84 minutes, and the cell of 10,000,000 rows, which is unknown.
     - Set L: 380 to 474 s for each run (RFC 0071), 4 runs: 31 minutes.
     - Set S: 552 to 602 s for each run (RFC 0071), 4 runs: 40 minutes.
     - A cell of 10,000,000 rows: unknown, a seed of about 10 minutes, 4 runs and a pilot.
