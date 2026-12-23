@@ -16,12 +16,14 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Started:** 2026-12-23
-- **Next step:** Fix the findings of the review of 2026-12-23 (RFC 0061, "Search run L1").
-  Then run an integration probe (SOP 0021) of the first commit after an idle span of 250 ms
-  against a commit in a steady sequence, before the question of the disk goes to the
-  developer. Then, when item 21 adds `--runner-cpuset`, S1 and S2, then the pilot P and the
-  reference R (RFC 0061, "Session of 2026-12-22: rules of item 17"). No limit changes.
+- **Stopped:** 2026-12-23, the smokes and the reference need `--runner-cpuset` of the
+  adapter (rule R3 of RFC 0061), which item 21 adds. The findings of the review are fixed.
+- **Next step:** Continue with an integration probe (SOP 0021) of the first commit after an
+  idle span of 250 ms against a commit in a steady sequence, through the adapter on sds-01,
+  before the question of the disk goes to the developer (RFC 0061, "Search run L1"). When
+  item 21 adds `--runner-cpuset`, the adapter must also set `QA_GENERATOR_CGROUP` in the
+  runner. Then S1 and S2, then the pilot P and the reference R (RFC 0061, "Session of
+  2026-12-22: rules of item 17"). No limit changes.
 - **Done when:**
   - A smoke of each target on sds-01 passes with no health check, no swap and the CPU list
     in effect.

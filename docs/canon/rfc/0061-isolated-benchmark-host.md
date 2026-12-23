@@ -704,13 +704,25 @@ CET). 22:13 to 22:25 CET, 12.0 minutes from the start to the end of the receipt.
   After a run, the branch of the item only merges main. It does not rebase.
 - **The generator record.** `environment.generator` had `cgroup: null` and no CPU time in the
   runner service: the runner sees only its own cgroup. When item 21 puts the generator in
-  `bench.slice`, its CPU time must be known, or R5 counts it as neighbor work. Correct this
-  before S1.
+  `bench.slice`, its CPU time must be known, or R5 counts it as neighbor work. The fix below
+  makes the share null when the cgroup is not known; the adapter must give the cgroup.
 - **The sampler.** 23 of the 163 windows had samples, 185 in total. A read took 3.4 ms
   (p50), 6.2 ms (p95) and 14.2 ms at most. A window with no late call has only the timer
   each 10 ms. S2 counts with the sampler on, so its cost is part of each window of S2.
 - **Runs.** Each benchmark run of the item uses the adapter on sds-01, never the
   workstation. The local mechanics run of 2026-12-22 is not a result.
+- **Fixes after the review of 2026-12-23.** These change the records and the rules of a class
+  for the next run. The limits do not change, and the result of L1 stays: with the fixed
+  rules, the L1 report gives the same classes (145 `none`, 18 `IO:WalSync`) and the same
+  blocker of the two canceled calls.
+  - `9fb1f83`: a sample names a blocker only when its send time and its result time are in the
+    open time of the call, and the chain of blocking backends is followed to a backend that
+    waits for no other. A root writer on a CPU counts as `none`, and a Lock wait of a root
+    does not count.
+  - `0c570aa`: the checkpoint counts are cast to numbers, so the window changes keep them.
+  - `44d44b5`: with no known cgroup, the CPU time of the generator and the neighbor share are
+    null, not 0. `QA_GENERATOR_CGROUP` gives the path of the cgroup of the generator under
+    the cgroup root. The adapter must set it before S1 (item 21 owns the adapter).
 
 ## Host commands
 
