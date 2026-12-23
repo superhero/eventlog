@@ -1311,6 +1311,75 @@ This check does not do it.
 `lifecycle-churn-100000` and of `lifecycle-independent` can be built in the first run of
 each side). AI work: about 150k tokens.
 
+### OL3: result of the check of option A on other reseeded workloads (2026-12-23)
+
+All runs: sds-01, database on `4,12` in `bench.slice` with no quota and 1 GiB, `--max-load 8`,
+the command and the order of "OL3: check of option A on other reseeded workloads". 4 runs
+from 19:56 to 20:10 UTC, serial. Each receipt has the label `alone` and no neighbor seen.
+Each report has the status `complete`, the isolation `reserved`, and no problem. No run is
+replaced. CPU values are the database CPU for each event, in µs.
+
+| Order | Run           | Commit    | Receipt    | Seeds      |
+| ----- | ------------- | --------- | ---------- | ---------- |
+| 1     | `ol3-chk-a-1` | `68c712b` | `d476c142` | `346f8dfc` |
+| 2     | `ol3-chk-b-1` | `be607c8` | `6c9c7a99` | `b2b72539` |
+| 3     | `ol3-chk-b-2` | `be607c8` | `24a4accc` | `b2b72539` |
+| 4     | `ol3-chk-a-2` | `68c712b` | `b903f012` | `346f8dfc` |
+
+- **Volume.** `68c712b` already reads `--cache` (commit `635002e`). Thus the adapter gave
+  both sides the volume `eventlog-bench-0355b3506048-cpu-4_12`, not the volume with no
+  suffix for A. The seed names have the seed version, so A and B use their own seeds in
+  that volume. The runs are serial, so they do not share the volume at the same time.
+- **Load gate.** The first start of `ol3-chk-b-1` was refused before the transfer: the
+  1-minute load was 8.5, after the end of `ol3-chk-a-1`. No run started. The next start,
+  at a load of 5.0 with the host 97 % idle, ran.
+
+**The controls hold.** Median of the 6 samples of B divided by the median of the 6 samples
+of A:
+
+| Control                      | 1 writer: A | B      | B / A | 4 writers: A | B      | B / A |
+| ---------------------------- | ----------- | ------ | ----- | ------------ | ------ | ----- |
+| H `publish-no-subscriptions` | 268.1       | 268.7  | 1.002 | 384.9        | 386.2  | 1.003 |
+| P `publish-history-1000`     | 1937.1      | 1942.6 | 1.003 | 2692.5       | 2694.6 | 1.001 |
+
+**The checked cells.**
+
+| Cell                     | Writers | Samples of A (run 1 / run 4)                    | p75 of A | Samples of B (run 2 / run 3)                    | Median of each B run | B / A (medians) | Result                |
+| ------------------------ | ------- | ----------------------------------------------- | -------- | ----------------------------------------------- | -------------------- | --------------- | --------------------- |
+| `lifecycle-independent`  | 1       | 2639.8 / 2671.8                                 | 2671.8   | 2915.2 / 2946.2                                 | 2915.2, 2946.2       | 1.104           | B slower              |
+| `lifecycle-independent`  | 4       | 4212.5 / 4199.2                                 | 4212.5   | 4355.4 / 4338.2                                 | 4355.4, 4338.2       | 1.033           | B slower              |
+| `lifecycle-churn-100000` | 1       | 2499.1, 2497.8, 2496.2 / 2493.9, 2499.3, 2498.7 | 2499.1   | 2211.4, 2219.2, 2202.9 / 2216.9, 2208.5, 2207.0 | 2211.4, 2208.5       | 0.884           | Equally fit or better |
+| `lifecycle-churn-100000` | 4       | 3690.5, 3693.9, 3704.8 / 3709.1, 3694.3, 3696.3 | 3704.8   | 3258.1, 3250.2, 3254.7 / 3253.7, 3243.5, 3252.8 | 3254.7, 3252.8       | 0.880           | Equally fit or better |
+
+- With 2 samples of A in `lifecycle-independent`, the p75 is the larger sample (the rule).
+- **Facts of the windows** (repetition 1, `consumer_queues`), not a part of the rule:
+  - `lifecycle-independent` at A: 11,500 to 17,209 sequential scans, `reltuples` 0. At B: 0
+    sequential scans, 12,446 to 20,240 index scans, `reltuples` 16,000 and `relpages` 247.
+    The commit rate at B is lower: 249.6 and 258.8/s at 1 writer (A 270.8 and 284.4), 398.0
+    and 400.0/s at 4 writers (A 405.2 and 407.8).
+  - `lifecycle-churn-100000` at A: 13,997 to 18,745 sequential scans. At B: 2,663 to 2,772
+    sequential scans, `reltuples` 1000 and `relpages` 16. The commit rate at B is higher:
+    about 280/s at 1 writer and 277/s at 4 writers (A 245 to 262/s).
+  - No window had an autovacuum or an autoanalyze of `consumer_queues`.
+  - Not shown: why the index plans of the seed of 16 groups cost more. The check did not
+    run the explain pass.
+
+**Result: B is slower in `lifecycle-independent`** (at 1 writer, 10.4 %, and at 4 writers,
+3.3 %, above the median of A; each B run above the p75 of A; the controls within 0.3 %).
+`lifecycle-churn-100000`: equally fit or better (about 12 % below A at 1 and 4 writers).
+
+**Action, by the rule (not done in this check).** Narrow `queueStatisticsRows` to the cells
+that stage 4 measured (`publish-single-group`, `publish-fanout` and
+`publish-patterns-10000`), and make a new reference.
+
+- The action also removes option A from `lifecycle-churn-100000`, which is about 12 % cheaper
+  with it. The rule does not weigh this. The developer can decide otherwise.
+- The result at 1 and 4 writers agrees with the lead of RFC 0065 at 4 to 16 writers, but
+  does not measure 8 and 16 writers.
+
+**Runtime and use.** 4 reports, 118 to 120 s each. Database `memory_peak` 68 to 441 MiB,
+`database_bytes` 15 to 67 MiB, the database used 23 % to 87 % of its 2 logical CPUs.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses
