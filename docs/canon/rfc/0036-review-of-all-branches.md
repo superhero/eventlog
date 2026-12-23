@@ -1099,6 +1099,77 @@ about 40 minutes serial. The new seeds: unknown, built once in the smoke. Stage 
 minutes. `make format`, `make lint` and `make check` on the branch: about 16 minutes
 (measured on 2026-12-23: 75 s, 186 s and 714 s). AI work: 300k to 500k tokens for the cycle.
 
+### OL3: result of stage 4, option A (2026-12-23)
+
+All runs: sds-01, database on `6,14` in `bench.slice` with no quota and 1 GiB, `--max-load 12`,
+the commands and the order of "OL3: revision of 2026-12-23, before the smoke of option A". A
+is `68c712b`, B is `3f8da81` (branch `ol3-option-a2`). 23 runs from 11:41 to 12:25 UTC, serial.
+Each run has the receipt label `alone`, no neighbor seen, and the busy share of CPUs 4, 5,
+7, 12, 13 and 15 at 0 %. Each run is valid by L1. No run is replaced. CPU values are the
+database CPU for each event, in µs.
+
+**Smoke (`ol3-smoke-seed`, receipt `f6a08eef`): passed.** The report is `complete`, the label
+`reserved`. The new seeds (`seed_version` `b2b72539`) took 0.05 to 3.9 s each to build.
+
+| Cell                     | `reltuples` / `relpages` before | Sequential scans (limit) | Index scans of `last_assigned` / `last_confirmed` | Consumer choice in the explain pass                 |
+| ------------------------ | ------------------------------- | ------------------------ | ------------------------------------------------- | --------------------------------------------------- |
+| `publish-single-group`   | 1000 / 16                       | 0 (17,988)               | 4250 / 4250                                       | `... Result > Limit > Index Only Scan Backward ...` |
+| `publish-fanout`         | 4000 / 62                       | 0 (25,551)               | 7792 / 7792                                       | `... Result > Limit > Index Only Scan Backward ...` |
+| `publish-patterns-10000` | 1000 / 16                       | 0 (17,954)               | 4278 / 4278                                       | `... Result > Limit > Index Only Scan Backward ...` |
+
+No window had an autovacuum or an autoanalyze of `consumer_queues`. The confirmation used
+`LockRows > Index Scan using consumer_queues_pkey`.
+
+**The pair at B (L10): no switch in each cell.** `ol3-b-none-1` to `-4` and
+`ol3-b-analyze-1` to `-4` (receipts `3713af8a`, `ddf6003c`, `53f0eab6`, `6d5a4326`,
+`21845bf7`, `8cb33266`, `166d9b3b`, `d0ee7c6c`), order N, A, A, N, N, A, A, N.
+
+| Cell                         | Median N | Median A | Ratio | Modes (N / A) | L5        |
+| ---------------------------- | -------- | -------- | ----- | ------------- | --------- |
+| H `publish-no-subscriptions` | 268.8    | 268.8    | 1.000 | one / one     | No switch |
+| `publish-single-group`       | 1952.2   | 1953.7   | 1.001 | one / one     | No switch |
+| `publish-fanout`             | 6062.9   | 6091.5   | 1.005 | one / one     | No switch |
+| `publish-patterns-10000`     | 1952.1   | 1952.7   | 1.000 | one / one     | No switch |
+| P `publish-history-1000`     | 1955.9   | 1959.5   | 1.002 | one / one     | No switch |
+
+At B, the analyze at 500 ms no longer changes the cost. In stage 3 (A, the same pair), the
+ratios were 1.163, 1.465 and 1.147.
+
+**The A/B.** `ol3-ab-a-1` to `-5` and `ol3-ab-b-1` to `-5` at 1 writer (receipts `1afdf697`,
+`931a2216`, `a5050cdc`, `81f4f9a9`, `d108d43a`, `fef7cb07`, `9f96d90a`, `79a326fa`,
+`07394c47`, `8af7324c`), and the quick runs `ol3-abq-a-1`, `ol3-abq-b-1`, `ol3-abq-b-2` and
+`ol3-abq-a-2` (receipts `f6380c79`, `97771248`, `107507ad`, `1aab8121`). Rule D: F_H of A is
+267.1, and no H sample of A or B is above 299.1.
+
+| Cell                         | 1 writer: median A | Median B | B / A | p25–p75 of the fast samples of A | Slow samples of B | 4 writers: A | B          | B / A |
+| ---------------------------- | ------------------ | -------- | ----- | -------------------------------- | ----------------- | ------------ | ---------- | ----- |
+| H `publish-no-subscriptions` | 267.8              | 268.4    | 1.002 | 1.3                              | 0                 | 390, 390     | 391, 392   | 1.004 |
+| `publish-single-group`       | 2423.3             | 1951.6   | 0.805 | 4.4                              | 0                 | 4075, 4083   | 2741, 3559 | 0.772 |
+| `publish-fanout`             | 9080.7             | 6080.2   | 0.670 | 34.6                             | 0                 | 10309, 10512 | 7305, 7249 | 0.699 |
+| `publish-patterns-10000`     | 2421.9             | 1947.2   | 0.804 | 7.9                              | 0                 | 4089, 4089   | 2740, 2738 | 0.670 |
+| P `publish-history-1000`     | 1985.1             | 1981.9   | 0.998 | 5.8                              | 0                 | 2744, 2735   | 2740, 2729 | 0.998 |
+
+- **L7:** B is not removed. Each median of B is below the median of A.
+- **L9:** valid. H 1.002 and 1.004, P 0.998 and 0.998, all below 1.03.
+- **L6:** B is better in the three queue cells: each difference of the medians is far above
+  the p25–p75 of the fast samples of A, and B has 0 slow samples. In H and P, A and B are
+  equally fit.
+- **The other mode at A.** `ol3-ab-a-2`, `publish-fanout`, repetition 3: 7865, with an
+  autoanalyze of `consumer_queues` at 3843 ms in the window. No window of B had an
+  autoanalyze of `consumer_queues`.
+- The spread of B in each queue cell at 1 writer: 1.1 % (`publish-single-group`), 0.8 %
+  (`publish-fanout`), 1.4 % (`publish-patterns-10000`).
+
+**Result: B is accepted.** The smoke passed, L10 gives "no switch" in each queue cell, L7
+does not remove B, and L9 holds. The cells now cost the level of an analyzed queue (about
+20 % and 33 % below A) from the first event of each window.
+
+**Next.** B goes to `main`. Then stage 5 runs alone at the commit on `main`, with a new
+reference, because the seeds changed (L8 does not change).
+
+**Runtime and use.** 23 reports, 34 to 88 s each. Database `memory_peak` 68 to 337 MiB,
+`database_bytes` 15 to 40 MiB, the database used 23 % to 77 % of its 2 logical CPUs.
+
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses
