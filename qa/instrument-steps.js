@@ -53,12 +53,13 @@ export function cellSummary(rows, units, reads, thresholds = THRESHOLDS)
 
 // The plv8 functions of the busy cell: count calls of contract_validate with the cached validator
 // on one body, the work of the validation step with no write. qa_micro_instrument_busy returns
-// the time of the call on the database clock, in microseconds. A CALL of a plv8 procedure from
-// plv8 keeps about 1.2 kB in the context of the calling function until that function returns:
-// one call of 250,000 held about 290 MB. So qa_micro_instrument_chunk does at most BUSY_CHUNK
-// calls, and frees that memory when it returns. This limits the memory of one call. It does not
-// stop the growth of the session: each CALL also keeps about 30 bytes until the server process
-// ends, so each row uses a new session (RFC 0072, "Cause of the OOM kill").
+// the time of the call on the database clock, in microseconds. Each execution of a prepared
+// statement with its 4 arguments from plv8 keeps about 1.2 kB until the caller returns: one call
+// of 250,000 held about 290 MB. So qa_micro_instrument_chunk does at most BUSY_CHUNK executions,
+// and frees that memory when it returns. This limits the memory of one call. It does not stop
+// the growth of the session. plv8 keeps about 32 bytes for each execution of a statement that
+// calls a plv8 routine, until the session ends. So each row uses a new session (RFC 0072, "Cause
+// of the OOM kill").
 const BUSY_CHUNK = 10000;
 const busyFunctions = `CREATE FUNCTION qa_micro_instrument_chunk (count INTEGER)
   RETURNS INTEGER
@@ -247,10 +248,10 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
       const row = { index, warmup: index === 0, mode };
       if (cell === 'busy')
       {
-        // A new session for each row: the session of the busy call grows by about 30 bytes for
-        // each CALL of contract_validate until it ends (RFC 0072, "Cause of the OOM kill"). The
-        // six windows of a row use the same session. One call that is not timed warms the
-        // session before the first window.
+        // A new session for each row. plv8 keeps about 32 bytes for each CALL of
+        // contract_validate until the session ends (RFC 0072, "Cause of the OOM kill"). The six
+        // windows of a row use the same session. One call that is not timed warms the session
+        // before the first window.
         if (busySession) await busySession.end();
         busySession = await openSession(container);
         row.session_warmup_us = Number((await busySession.query("SELECT\n  qa_micro_instrument_busy ($1) AS microseconds;", [count])).rows[0].microseconds);
@@ -295,8 +296,9 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
         const usage = typeof before.host.usage_usec === 'number' && typeof after.host.usage_usec === 'number' ? after.host.usage_usec - before.host.usage_usec : null;
         const facts = spanDelta(before.span, after.span, usage);
         const stall = typeof before.host.io_pressure_some_us === 'number' && typeof after.host.io_pressure_some_us === 'number' ? after.host.io_pressure_some_us - before.host.io_pressure_some_us : null;
-        // anon_bytes is the anon memory of the database at the end of the window, so the record
-        // shows a growth of the session from row to row (RFC 0072, "Cause of the OOM kill").
+        // anon_bytes is the anon memory of the database at the end of the window. The record
+        // thus shows an increase of the memory from row to row (RFC 0072, "Cause of the OOM
+        // kill").
         row[state] = { usage_usec: usage, work_us: workUs, reads: readMs.length, read_ms: readMs, ms: facts?.ms ?? null, neighbor_usec: facts?.neighbor_usec ?? null,
           mean_frequency_khz: facts?.mean_frequency_khz ?? null, core_throttle_count: facts?.core_throttle_count ?? null, package_throttle_count: facts?.package_throttle_count ?? null,
           other_work_usec: facts?.other_work_usec ?? null, io_stall_us: stall,
