@@ -9,9 +9,9 @@ not switch (RFC 0036, "OL3: result of the repeat of stage 1 and of the pair at t
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md)
 - **Started:** 2026-12-23
-- **Next step:** When sds-01 has no other run, run the smoke, stage 4 and stage 5 alone on
-  `6,14`, with A at the commit before the change and B at the change (RFC 0036, "OL3:
-  decision, option A, and the revision of stage 4", "OL3: the change of option A").
+- **Next step:** Implement option A in `qa/capacity.js` and commit it. Then run the smoke,
+  stage 4 and stage 5 alone on sds-01 (RFC 0036, "OL3: decision, option A, and the revision
+  of stage 4").
 - **Done when:** RFC 0036 (OL3) records what switches between the two modes, and the quick
   runs no longer flag the cells for that cause.
 - **Estimate:**

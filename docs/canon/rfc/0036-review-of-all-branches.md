@@ -961,27 +961,6 @@ unknown for the quick runs with 4 writers, about 40 minutes serial. The new seed
 built once. Stage 5: about 20 minutes (revision of 2026-12-22). `make format`, `make lint`
 and `make check`: about 15 minutes (RFC 0061). AI work: 300k to 500k tokens for the cycle.
 
-### OL3: the change of option A (2026-12-23)
-
-The change B is in `seedTemplate` (`qa/capacity.js`), as "OL3: decision, option A, and the
-revision of stage 4" says. `queueStatisticsRows` (`qa/capacity-core.js`) gives the rows for
-each group: 1000 for a seed with live consumers and no queue rows, otherwise 0.
-
-- **Tests (SOP 0021).** `node --test qa/capacity-core.test.js`: the three queue cells and
-  `publish-distinct-groups` get 1000 rows, and H, P and `publish-unassigned` get 0. A function
-  that always gives 1000, or always 0, fails the test. The seed asserts its result when it
-  builds: the queue has 0 rows, `reltuples` and `relpages` are those of the ANALYZE and
-  `reltuples` is above 0, and `pg_stats` has rows for `consumer_queues`. The smoke of stage 4
-  runs these asserts on sds-01.
-- **A try before the commit.** The SQL of the change, from the text of `qa/capacity.js`, ran
-  on a local throwaway PostgreSQL 18.6 container with the table of lineage 0026: 2 groups of
-  1000 rows gave `reltuples` 2000 and `relpages` 31. After the removal, the vacuum and the
-  restore, the queue had 0 rows, the same `reltuples` and `relpages`, and 13 rows in
-  `pg_stats`.
-- **New seeds.** The text of `seedTemplate` changes, so `seedVersion` changes. The first run
-  at B builds new seeds in the volume `eventlog-bench-<hash>-cpu-6_14`, also for H and P. The
-  seeds of A stay. The time of the build is in `cache.templates_built` of the smoke report.
-
 ### OL1: cause and fix (2026-11-29)
 
 **Cause.** The A1 waiting query (group as a range, order by group and event) chooses

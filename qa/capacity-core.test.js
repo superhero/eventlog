@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait } from './capacity-core.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -130,17 +130,6 @@ test('wait again when the timer of the analyze fires before its offset (ol3-smok
   assert.equal(analyzeWait(500.3, 500), 0);
   assert.equal(analyzeWait(0, 500), 500);
   assert.equal(analyzeWait(250.5, 500), 250);
-});
-
-test('a seed with live consumers and no queue rows gets the statistics of a queue with work (RFC 0036, OL3)', () =>
-{
-  const rows = Object.fromEntries(workloads('capacity').map(test => [test.name, queueStatisticsRows(test)]));
-  for (const name of ['publish-single-group', 'publish-fanout', 'publish-patterns-10000', 'publish-distinct-groups']) assert.equal(rows[name], 1000, name);
-  // The controls keep their seeds: H has no group, P has queue rows, and a group with no
-  // consumer has no work that a window assigns.
-  for (const name of ['publish-no-subscriptions', 'publish-history-1000', 'publish-unassigned']) assert.equal(rows[name], 0, name);
-  assert.equal(queueStatisticsRows({ members: [[0, 1], [1, 2]] }), 1000);
-  assert.equal(queueStatisticsRows({ members: [[0]], backlog: 10 }), 0);
 });
 
 test('the change of the statistics across a window, and the commits in each second', () =>
