@@ -10,7 +10,7 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait, queueStatisticsRows } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait, queueStatisticsRows, seedStatisticsFlag } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
 import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, reservationFacts, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
@@ -443,7 +443,10 @@ async function seedTemplate(test)
   // A live consumer has at most one unconfirmed event in a group (RFC 0023). The
   // unconfirmed list gets one for each live consumer, unless it measures stuck work.
   const busy = test.read === 'unconfirmed' && !test.stuck;
-  const name = `seed_${seedVersion}_${test.groups}_${test.consumersPerGroup}_${test.backlog}_${unfinished}_${test.churn}${waiting ? '_waiting' : ''}${test.stuck ? '_stuck' : ''}${busy ? '_busy' : ''}${test.members ? `_m${test.members.map(list => list.join('')).join('x')}` : ''}${test.distinctGroups ? '_distinct' : ''}${test.patterns ? `_p${test.patterns}` : ''}${test.quiet ? '_quiet' : ''}${test.paces ? `_paced${test.paces.map(pace => pace.join('per')).join('_')}` : ''}`;
+  // Option A of RFC 0036 (OL3) is in the name, because a workload with it and a workload
+  // without it can have the same other values (publish-single-group and publish-large-body).
+  const statisticsRows = queueStatisticsRows(test);
+  const name = `seed_${seedVersion}_${test.groups}_${test.consumersPerGroup}_${test.backlog}_${unfinished}_${test.churn}${waiting ? '_waiting' : ''}${test.stuck ? '_stuck' : ''}${busy ? '_busy' : ''}${test.members ? `_m${test.members.map(list => list.join('')).join('x')}` : ''}${test.distinctGroups ? '_distinct' : ''}${test.patterns ? `_p${test.patterns}` : ''}${test.quiet ? '_quiet' : ''}${test.paces ? `_paced${test.paces.map(pace => pace.join('per')).join('_')}` : ''}${statisticsRows ? '_stats' : ''}`;
   if ((await admin.query("SELECT\n  1\nFROM\n  pg_database\nWHERE\n  datname = $1;", [name])).rowCount) return name;
   check();
   const started = performance.now();
@@ -575,16 +578,15 @@ FROM
     }
     await seeder.query("SET statement_timeout = '15min';");
     await seeder.query({ query_timeout: 900000, text: "VACUUM (FREEZE, ANALYZE) log,\naggregates,\nconsumer_queues,\nconsumers,\nconsumer_groups,\nconsumer_group_routes,\nconnections,\nconnections_closed;" });
-    // Option A of RFC 0036 (OL3): a seed with live consumers and no queue rows gets the
+    // Option A of RFC 0036 (OL3): the seed of each workload of queueStatisticsRows gets the
     // statistics of a queue with work, so the plans of a window do not change when autovacuum
     // analyzes the queue. The rows are written as a window writes them: event IDs in order, the
     // same events in each group unless each group has its own aggregate, assigned in turn and
     // confirmed. They are analyzed and removed. VACUUM keeps the column statistics, and with
     // TRUNCATE FALSE it keeps the empty pages, because the planner reads the real number of
-    // pages: with 0 pages it estimates 0 rows (RFC 0036, "OL3: revision of 2026-12-23, before
+    // pages: with 0 pages it estimates 1 row (RFC 0036, "OL3: revision of 2026-12-23, before
     // the smoke of option A"). VACUUM sets the sizes to 0, so pg_restore_relation_stats sets
     // the sizes of the ANALYZE again, for the table and each of its indexes.
-    const statisticsRows = queueStatisticsRows(test);
     if (statisticsRows)
     {
       const groups = membersOf(test);
@@ -607,6 +609,12 @@ FROM
       const columns = (await seeder.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  pg_catalog.pg_stats\nWHERE\n  tablename = 'consumer_queues';")).rows[0].count;
       const table = seeded.find(size => size.name === 'consumer_queues');
       assert.ok(rows === 0 && columns > 0 && table.reltuples > 0 && table.blocks > 0 && seeded.every((size, i) => size.name === analyzed[i].name && size.relpages === analyzed[i].relpages && size.reltuples === analyzed[i].reltuples), `the empty queue keeps its pages and the statistics of a queue with work: ${JSON.stringify({ rows, columns, analyzed, seeded })}`);
+      // The removal changed 1000 rows for each group. From these counters, autovacuum analyzed
+      // or vacuumed the template about a minute after its build: the analyze set reltuples to 0,
+      // and the vacuum removed the empty pages (RFC 0036, OL3, item 9). Thus the counters of
+      // this session are sent now, and then set to 0, so autovacuum sees no change to process.
+      await seeder.query("SELECT\n  pg_catalog.pg_stat_force_next_flush();");
+      await seeder.query("SELECT\n  pg_catalog.pg_stat_reset_single_table_counters('consumer_queues'::REGCLASS);");
     }
   }
   finally
@@ -778,6 +786,14 @@ async function queueStats()
   return { tables: keyed(tables), indexes: keyed(indexes) };
 }
 
+// The pages and the statistics of consumer_queues in the run database, for the use-time check
+// of option A (seedStatisticsFlag).
+async function seedStatistics()
+{
+  const row = (await client.query("SELECT\n  reltuples,\n  relpages\nFROM\n  pg_catalog.pg_class\nWHERE\n  oid = 'consumer_queues'::REGCLASS;")).rows[0];
+  return { reltuples: Number(row.reltuples), relpages: Number(row.relpages) };
+}
+
 // A forced mode of the run database, set before the connections open (RFC 0036, OL3).
 // The ANALYZE of analyze-at-1s or of --autoanalyze-offset-ms runs in the window.
 async function applyProbe(database)
@@ -937,6 +953,7 @@ async function measure(test, count, repetition, variant)
     if (!resourcesBefore || !resourcesAfter) flags.push('database_resource_counters_unavailable');
     // The plans of an explain pass cost time, so its rates do not count.
     if (options.explain) flags.push('explain_pass');
+    if (seedStatisticsFlag(test, statsBefore.tables.consumer_queues)) flags.push('seed_statistics_lost');
     if (!totals.latency.p95_sufficient_samples) flags.push('insufficient_p95_samples');
     if (!totals.latency.p99_sufficient_samples) flags.push('insufficient_p99_samples');
     // Each paced group: the largest number of assignments in any window, and the fraction of
@@ -1160,6 +1177,8 @@ async function openHold(test, count, variant, next, times, applies)
   {
     await openDatabase(test, count, variant, copy);
     const { template, connections, clone_seconds: cloneSeconds } = copy;
+    const seedStart = await seedStatistics();
+    const seedLost = seedStatisticsFlag(test, seedStart);
     const lower = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now;
     context = newContext(test);
     const active = context;
@@ -1214,7 +1233,7 @@ async function openHold(test, count, variant, next, times, applies)
     const databaseCpu = cpuUse(span.database_before, span.database_after, report.environment.allocation);
     const hold = holdReport({ records: loop.records, from, to, rate: next.rate, lifecycle: test.lifecycle, criteria: steadyState, applies, intervals: span.intervals, controls: controlRatios(controls, controlReference),
       limits: disturbanceLimits, generator: { cores: span.generator_cores, quota: report.environment.generator_cpu_quota }, database: { cores: databaseCpu?.cpu_seconds_per_second ?? null, cpus: report.environment.allocation.logical_cpus }, lagLimit: scheduleLagLimit,
-      invalid: stored.count !== active.events.size ? ['log_count_differs'] : [] });
+      invalid: [...stored.count !== active.events.size ? ['log_count_differs'] : [], ...seedLost ? [seedLost] : []] });
     const flags = [...hold.flags];
     if (report.environment.database_path?.flag) flags.push('proxy_in_path');
     const reserved = report.environment.reservation_start.flags;
@@ -1225,8 +1244,9 @@ async function openHold(test, count, variant, next, times, applies)
     if (logRead?.error && !logRead.log) flags.push('lifecycle_count_failed');
     if (stored.count !== active.events.size) flags.push('log_count_differs');
     if (drain.abandoned) flags.push('drain_abandoned');
+    if (seedLost) flags.push('seed_statistics_lost');
     if (!span.database_before || !span.database_after) flags.push('database_resource_counters_unavailable');
-    const measurement = { ...hold, flags, workload: test, variant, writers: count, repetition: 1, reason: next.reason, queue, times, template, clone_seconds: cloneSeconds,
+    const measurement = { ...hold, flags, workload: test, variant, writers: count, repetition: 1, reason: next.reason, queue, times, template, clone_seconds: cloneSeconds, seed_statistics: seedStart,
       rates: fourRates({ records: loop.records, from, to, log: logRead ? logRead.log ?? { assignments: null, finalizations: null } : null, notices }),
       duration: { stats_before: span.stats_before ?? null, stats_after: span.stats_after ?? null,
         commits_per_10s: stepCounts(loop.records.filter(record => record.outcome === 'committed').map(record => record.done), t0, to),
@@ -1284,6 +1304,9 @@ async function measureRecovery(test, repetition, variant)
     await client.connect();
     await applyVariant(variant);
     await recordPlv8();
+    const seedStart = await seedStatistics();
+    const flags = [];
+    if (seedStatisticsFlag(test, seedStart)) flags.push('seed_statistics_lost');
     writer = connect(databaseUri('capacity_writer', database), true);
     writers.add(writer);
     await writer.connect();
@@ -1328,7 +1351,7 @@ async function measureRecovery(test, repetition, variant)
     while (context.finalized.get(victim.held.eventId) === undefined && Date.now() < recoveredBy) await delay(20);
     const recovered = context.finalized.get(victim.held.eventId);
     const unfinished = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  consumer_queues\n  INNER JOIN log USING (event_id)\nWHERE\n  log.event_body ->> 'phase' = $1\n  AND consumer_queues.consumer_finalized_queued_event IS NULL;", [context.id])).rows[0].count;
-    const measurement = { kind: 'recovery', workload: test, variant, writers: 1, repetition, window_seconds: options.seconds, template,
+    const measurement = { kind: 'recovery', workload: test, variant, writers: 1, repetition, window_seconds: options.seconds, template, seed_statistics: seedStart, flags,
       ending: test.ending, backend_gone_ms: backendGone - ended, recovered: recovered !== undefined, recovery_ms: recovered === undefined ? null : recovered - ended,
       finalized_per_second_before: finalizedBetween(before, beforeEnd) / ((beforeEnd - before) / 1000),
       finalized_per_second_after: finalizedBetween(after, afterEnd) / ((afterEnd - after) / 1000),

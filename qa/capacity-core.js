@@ -88,12 +88,29 @@ export function analyzeWait(elapsedMs, offsetMs)
   return elapsedMs >= offsetMs ? 0 : Math.ceil(offsetMs - elapsedMs);
 }
 
+// The workloads that get option A of RFC 0036 (OL3): the three cells that stage 4 measured.
+// The check of option A on other reseeded workloads found lifecycle-independent slower with
+// it, so its rule narrowed option A to these cells (RFC 0036, "OL3: narrowing of option A").
+const statisticsWorkloads = ['publish-single-group', 'publish-fanout', 'publish-patterns-10000'];
+
 // The rows for each group that give consumer_queues of a seed the statistics of a queue with
-// work (RFC 0036, OL3, option A): 1000, about the rows of one window, when the seed has live
-// consumers and no queue rows. Otherwise 0: the seed keeps its own statistics.
+// work (RFC 0036, OL3, option A): 1000, about the rows of one window, for a workload of
+// statisticsWorkloads with live consumers and no queue rows. Otherwise 0: the seed keeps its
+// own statistics.
 export function queueStatisticsRows(test)
 {
-  return !test.backlog && (test.members?.length || test.consumersPerGroup) ? 1000 : 0;
+  return statisticsWorkloads.includes(test.name) && !test.backlog && (test.members?.length || test.consumersPerGroup) ? 1000 : 0;
+}
+
+// The use-time check of option A (RFC 0036, OL3, item 9): the copy of a seed of
+// queueStatisticsRows must start with the pages and the statistics of a queue with work.
+// Before the fix, autovacuum removed them from the template about a minute after its build.
+// STATISTICS has the reltuples and the relpages of consumer_queues in the copy. The result is
+// the flag seed_statistics_lost, or null.
+export function seedStatisticsFlag(test, statistics)
+{
+  if (!queueStatisticsRows(test)) return null;
+  return Number(statistics?.reltuples) > 0 && Number(statistics?.relpages) > 0 ? null : 'seed_statistics_lost';
 }
 
 // The name of the cache volume of a structure: the hash, and the suffix of BENCH_CACHE if it is
@@ -701,6 +718,9 @@ export const flagRules = {
   generator_limited: cellMetrics, generator_allocation_limited: cellMetrics,
   // The plans of an explain pass cost time.
   explain_pass: cellMetrics,
+  // The copy of a seed of option A started with no statistics of a queue with work, so the
+  // window measured other plans (RFC 0036, OL3, item 9).
+  seed_statistics_lost: cellMetrics,
   // No pacer job assigned the paced work, so the window did not do the work of the workload.
   pacer_not_running: cellMetrics,
   // The CPU time has no value, and the use of the quota is not known.
