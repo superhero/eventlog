@@ -756,6 +756,33 @@ sequence.
   answer. Then the question to the developer names the two options. `not slower` leaves H1
   as a stall of the host. No limit of the latency workload changes in either case.
 
+### Probe of the first commit after an idle span (2026-12-23)
+
+Commit `f94e4da` (local tag `run/p17-idle-commit`), through the adapter,
+`micro idle-commit --cpuset 7,15 --cgroup-parent bench.slice --max-load 8`, 11:42 to 11:44
+CET, 1.1 minutes from the start to the end of the receipt. Report
+`micro/p17-idle-commit-2026-12-23.json`, receipt `0729a3df-06ca-4a02-9d1f-d0c7dfbdb0d4`.
+
+- **Environment.** The label of the report is `reserved` at the start and the end, with no
+  problem. The label of the receipt is `with neighbors`: a `bench` run of item 21 on `4,12`
+  with its runner on `5,13`. The disk was thus shared during the probe.
+- **Outcome of the rule: `slower after idle`.** 200 pairs, no failed call. The differences
+  (idle less steady) had the p25 0.21 ms, the p50 0.30 ms and the p75 0.39 ms.
+- **The size of the effect is small.** The idle commit took 1.08 ms (p50), 1.40 ms (p95) and
+  7.1 ms at most. The steady commit took 0.80 ms (p50), 1.08 ms (p95) and 3.6 ms at most. No
+  commit of either side was above 20 ms. 7 idle commits and 4 steady commits were above 2 ms.
+- **Interpretation.** One writer after an idle span of 250 ms commits about 0.3 ms slower.
+  That does not give the late calls of 20 to 47 ms after the release in L1, or the slow
+  flushes of 150 to 750 ms in window 163. Thus the idle span alone does not explain them. The
+  difference of the latency workload is 4 writers that commit one after the other on one
+  aggregate after the release, with a larger WAL volume for each commit. The probe does not
+  test that. H1 stays the result of R1: the commits waited for the WAL flush. Why that flush
+  was slow in those windows is still not separated.
+- **Use of the outcome.** By the rule, `slower after idle` supports finding 1. The effect is
+  0.3 ms, so the question of the disk to the developer names the two options with this
+  fact: a disk of its own for the database of the latency smoke, or the smoke as it is now,
+  with the risk of the failure. No limit of the latency workload changes.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
