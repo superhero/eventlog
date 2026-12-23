@@ -160,12 +160,14 @@ export function openOptions(values, { independent, writers })
 export const LIFECYCLE_ROWS = 100000;
 
 // The steady-state criteria of an open-loop hold and the limits of the disturbance signals
-// (RFC 0065). disturbanceLimits.s1 has one limit for each CPU pair, { <pair>: limit }; the pilot
-// proposes them with pilotSignalLimits in qa/capacity-open.js. Null only records, as GATE_LIMIT does. The pilot proposes the values; a commit sets
-// them before the measured run (SOP 0006). The values are from the pilot at the new seeds (RFC
-// 0065, "Pilot at the new seeds", runs 45f0f86b, 8df7a21b and aaea787c): the recommendation,
-// because the developer did not answer within 30 minutes. The growth and the errors are their
-// floors, the finalization limit and the statement timeout divided by the held span of 600 s.
+// (RFC 0065). disturbanceLimits.s1 has one limit for each CPU pair, { <pair>: limit }. The pilot
+// proposes them with pilotSignalLimits in qa/capacity-open.js. Null only records, as GATE_LIMIT
+// does. The pilot proposes the values, and a commit sets them before the measured run (SOP 0006).
+// The values are from the pilot at the new seeds (RFC 0065, "Pilot at the new seeds", runs
+// 45f0f86b, 8df7a21b and aaea787c). The coordinator set them under the statement of the developer
+// of 2026-12-23 (RFC 0065, "Steady-state criteria"), and the developer has not reviewed them. The
+// growth and the errors are their floors, the finalization limit and the statement timeout
+// divided by the held span of 600 s.
 export const steadyState = { duration_seconds: 600, backlog_growth: 5 / 600, commit_p99_ms: 1000, finalization_p99_ms: 5000, errors: 1 / 600 };
 export const disturbanceLimits = { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 31989760, write_ops: 920 }, s4: 0.05 };
 export const scheduleLagLimit = 3.19;

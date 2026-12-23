@@ -75,8 +75,11 @@ from a pilot, and commit it before the first measured run that it judges (SOP 00
 | Errors         | The rejected, dropped and failed work, as a share of offered. | 0.17 % at most (1 / 600)                                 |
 
 The values and the signal limits are in "Pilot at the new seeds", "Proposed values", and in
-`qa/capacity-core.js`. They are the recommendation; the developer did not answer within 30
-minutes (2026-12-23).
+`qa/capacity-core.js`. The coordinator of the session set them from the pilot, under the
+statement of the developer of 2026-12-23: "if you have failed in your process and see how to
+resolve it best, then we should ofc move forward and do that, right?" The developer has not
+reviewed the values. Correction (2026-12-23, after the review): an earlier text said that the
+developer did not answer within 30 minutes. That text was not correct.
 
 ### Rules for a claim
 
@@ -252,6 +255,11 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
 Each value comes from the pilot. The developer decides the values (issue #13), with the pilot
 table. With no answer in 30 minutes, the recommendation applies, and this RFC records that. A
 commit sets the values before the measured run (SOP 0006).
+
+Note (2026-12-23, after the review): the values of `2fd60c1` did not come from this rule. The
+coordinator set the recommendation under the statement of
+the developer of 2026-12-23 (see "Steady-state criteria"). The developer has not reviewed the
+values.
 
 | Criterion      | Method                                                                                                                                                                                                                                       |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
