@@ -2,7 +2,8 @@
 
 2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
 the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, the defect is
-fixed, and the busy pilot done after the fix (2026-12-23)
+fixed, the busy pilot done after the fix, and the measured runs done; the collector is `host`,
+and the busy cell did not confirm it (2026-12-23)
 
 ## Job
 
@@ -506,6 +507,75 @@ Committed before the measured runs, by the pilot rules, in `CELLS` and `THRESHOL
 - The mean frequency fails pilot rule 1 in both cells, so a changed row uses only the
   neighbor share.
 - Both measured runs run with no other labeled container on sds-01 (pilot rule 3).
+
+### Measured runs (stage 3, 2026-12-23)
+
+Both runs are at `e4bc230` (tag `run/instrument-measured`, the commit of the rules of stage 2),
+from a clean worktree, on `4,12` with `--cgroup-parent bench.slice --max-load 12`, with no
+other labeled container on sds-01, image `eventlog-qa-postgres:in-fc1d26474a3a9171`. Each
+report has no problem, `reserved` at the start and the end, the gate passed, an empty
+`neighbors_end`, no OOM kill and `memory.grows` false. `make lint` and `make check` passed at
+that commit.
+
+**`instrument-idle-2026-12-23a` (receipt `a356c06c`):** 13 of 13 rows, no changed row
+(threshold 0.05). Control: p25 -45, median -12, p75 8 µs for each read, so it is valid.
+
+| State  | p25    | Median | p75    | Outcome |
+| ------ | ------ | ------ | ------ | ------- |
+| `host` | -49    | -4     | 26     | `below` |
+| `sql`  | 242    | 689    | 908    | `below` |
+| `exec` | 18,372 | 18,444 | 19,388 | `above` |
+| `span` | -38    | -7     | 7      | `below` |
+
+Microseconds of database CPU for each read.
+
+**`instrument-busy-2026-12-23a` (receipt `10c5f9dd`):** 31 of 31 rows, n = 478,985, a window
+of 8 s with K = 40 (36 to 40 reads done), no changed row (threshold 0.09). `memory.row_peaks`
+is 192 MB in each row. The control is not in its band in either unit: CPU p25 -876, p75
+602 µs; work p25 -941, p75 601 µs for each read. So each state is `inconclusive` (rule 2).
+
+| State  | CPU p25 | CPU median | CPU p75 | Work p25 | Work median | Work p75 |
+| ------ | ------- | ---------- | ------- | -------- | ----------- | -------- |
+| `host` | -956    | -168       | 868     | -866     | -194        | 821      |
+| `sql`  | -333    | 542        | 1,291   | -590     | 263         | 1,009    |
+| `exec` | 38,087  | 39,206     | 39,822  | 12,803   | 13,720      | 14,159   |
+| `span` | -813    | -56        | 458     | -723     | -91         | 363      |
+
+- **Pilot rule 4:** the control of the busy cell is still not in its band with a window of 8 s
+  and K = 40. So the busy cell is `inconclusive` by pilot rule 4, and it does not run again
+  now (see "Decision on the collector"). The quiet control of the pilot
+  (4 s) was p25 -1,474, p75 1,373 µs. At 8 s it is p25 -876, p75 602 µs.
+- **Rule 6:** no row is a changed row, so the cell is not disturbed. The cause is the spread of
+  the busy work itself: the work time of `none` is 7.33 to 7.48 s for a fixed n. The run is not
+  run again to get a valid control.
+- **Rules 7 and 8:** no collector is `below` in both cells. "Decision on the collector" gives
+  the decision after this result.
+- **Rule 11:** `span` is `below` in the idle cell, and `inconclusive` in the busy cell. So by
+  rule 11, the span counters stay only in the start and the end record of each run.
+- Not judged (control not valid): the busy medians of `exec` (about 39 ms of CPU for each
+  read) are far above the limit in both units.
+
+### Decision on the collector (2026-12-23)
+
+The coordinator of the session decided on 2026-12-23, because the developer asked for no
+decision gates when the evidence gives a path: "do not run the busy cell again now. [...] decide
+the collector from the evidence [...] So SOP 0006 and SOP 0019 name host, and stage 4 changes
+each edge read that uses exec or sql to host (or the RFC shows its cost is below the limit).
+State the limit plainly: the busy cell did not confirm it."
+
+- **The collector is `host`.** The reasons:
+  - `host` is `below` in the idle cell: p75 26 µs of database CPU for each read, with a valid
+    control.
+  - `host` reads only the cgroup files on the host. By design it uses no CPU of the database.
+  - `host` is first in the order of SOP 0019.
+  - `exec` is `above` in the idle cell (median 18,444 µs for each read).
+  - In the busy cell, the p25 of `host` is -956 µs (CPU) and -866 µs (work), not above
+    1,000 µs. So the busy numbers do not show `host` above the limit.
+- **The limit of this decision:** the busy cell did not confirm it. Its control was not valid,
+  so each of its states is `inconclusive`, and rule 7 is not met. A follow-up backlog item asks
+  for a busy cell with a control in its band (for example longer windows).
+- **Stage 4:** SOP 0006 and SOP 0019 name `host`. Each edge read that uses `exec` or `sql`
+  changes to `host`, or this RFC shows that its cost is below the limit.
 
 ## Not measured
 
