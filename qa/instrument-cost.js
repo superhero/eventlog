@@ -97,3 +97,23 @@ export function pilotThreshold(quietAndSteady, onControl, floor = 0)
   const threshold = Math.max(2 * Math.max(...known(quietAndSteady)), floor);
   return threshold < Math.min(...known(onControl)) ? threshold : null;
 }
+
+// The growth of the memory of the database from row to row (RFC 0072, "Cause of the OOM kill"):
+// the largest anon_bytes of the windows of each row, and the largest of the later rows less that
+// of the first row. grows is true when the growth is above the limit, and null with fewer than 2
+// rows that have a value. Each CALL of a plv8 procedure keeps about 30 bytes in its server process
+// until the process ends, so a session that runs the busy call in each row grows by about 48 MB
+// for each row. With a new session for each row, the growth stays below the limit.
+export const MEMORY_GROWTH_LIMIT = 64 * 2 ** 20;
+export function memoryGrowth(rows, limit = MEMORY_GROWTH_LIMIT)
+{
+  const peaks = rows.map(row =>
+  {
+    const values = STATES.map(state => row[state]?.anon_bytes).filter(value => typeof value === 'number');
+    return values.length ? Math.max(...values) : null;
+  });
+  const known = peaks.filter(value => value !== null);
+  if (known.length < 2) return { row_peaks: peaks, growth_bytes: null, grows: null };
+  const growth = Math.max(...known.slice(1)) - known[0];
+  return { row_peaks: peaks, growth_bytes: growth, grows: growth > limit };
+}

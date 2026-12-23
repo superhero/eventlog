@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { counterReader, spanCounters, spanDelta, withSiblings } from './environment.js';
 import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
 import { pauseWatcher } from './watcher.js';
-import { STATES, changedRow, controlValid, disturbed, outcome, pairedDifferences, spread } from './instrument-cost.js';
+import { STATES, changedRow, controlValid, disturbed, memoryGrowth, outcome, pairedDifferences, spread } from './instrument-cost.js';
 
 // The steps instrument-idle and instrument-busy of make bench-micro (RFC 0072). Each step is one
 // cell. Each row has one window of each state in a balanced order: none, control (none again),
@@ -51,19 +51,46 @@ export function cellSummary(rows, units, reads, thresholds = THRESHOLDS)
   }));
 }
 
-// The plv8 function of the busy cell: count calls of contract_validate with the cached validator
-// on one body, the work of the validation step with no write. It returns the time of the call on
-// the database clock, in microseconds.
-const busyFunction = `CREATE FUNCTION qa_micro_instrument_busy (count INTEGER)
-  RETURNS DOUBLE PRECISION
+// The plv8 functions of the busy cell: count calls of contract_validate with the cached validator
+// on one body, the work of the validation step with no write. qa_micro_instrument_busy returns
+// the time of the call on the database clock, in microseconds. A CALL of a plv8 procedure from
+// plv8 keeps about 1.2 kB in the context of the calling function until that function returns:
+// one call of 250,000 held about 290 MB. So qa_micro_instrument_chunk does at most BUSY_CHUNK
+// calls, and frees that memory when it returns. This limits the memory of one call. It does not
+// stop the growth of the session: each CALL also keeps about 30 bytes until the server process
+// ends, so each row uses a new session (RFC 0072, "Cause of the OOM kill").
+const BUSY_CHUNK = 10000;
+const busyFunctions = `CREATE FUNCTION qa_micro_instrument_chunk (count INTEGER)
+  RETURNS INTEGER
   LANGUAGE plv8
   AS $micro$const body = { order_id: 1, customer: 'qa', padding: 'x'.repeat(100) };
 const validate = plv8.prepare('CALL contract_validate ($1, $2, $3, $4)', ['text', 'text', 'text', 'jsonb']);
+try
+{
+  for (let i = 0; i < count; i++) validate.execute(['qa-micro', 'created', '1.0', body]);
+}
+finally
+{
+  validate.free();
+}
+return count;$micro$;
+CREATE FUNCTION qa_micro_instrument_busy (count INTEGER)
+  RETURNS DOUBLE PRECISION
+  LANGUAGE plv8
+  AS $micro$const chunk = plv8.prepare('SELECT qa_micro_instrument_chunk ($1)', ['int4']);
 const clock = plv8.prepare("SELECT (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp ()) * 1000000)::BIGINT AS at", []);
-validate.execute(['qa-micro', 'created', '1.0', body]);
-const start = Number(clock.execute([])[0].at);
-for (let i = 0; i < count; i++) validate.execute(['qa-micro', 'created', '1.0', body]);
-return Number(clock.execute([])[0].at) - start;$micro$;`;
+try
+{
+  chunk.execute([1]);
+  const start = Number(clock.execute([])[0].at);
+  for (let done = 0; done < count; done += ${BUSY_CHUNK}) chunk.execute([Math.min(${BUSY_CHUNK}, count - done)]);
+  return Number(clock.execute([])[0].at) - start;
+}
+finally
+{
+  chunk.free();
+  clock.free();
+}$micro$;`;
 
 // The synthetic neighbor of the pilot (RFC 0072, stage 2): a second database container on the
 // CPUs of the neighbor, in the slice, with the label and the limits. Its load: 2 sessions that
@@ -147,6 +174,17 @@ async function startNeighbor(limits, cpuset)
   };
 }
 
+// A session of the database, with the statement limit of the main session.
+async function openSession(container)
+{
+  const session = new pg.Client({ connectionString: container.getConnectionUri(), statement_timeout: 600_000 });
+  // A lost connection also rejects the query, so the step reports it.
+  session.on('error', () =>
+  {});
+  await session.connect();
+  return session;
+}
+
 // Waits until a time of performance.now().
 const until = at => delay(Math.max(0, at - performance.now()));
 
@@ -180,7 +218,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
   const deadline = budget === null ? null : performance.now() + budget * 60000;
   const startedAt = new Date().toISOString();
   const interval = settings.windowMs / settings.reads;
-  let neighborLoad = null, count = null;
+  let neighborLoad = null, count = null, busySession = null;
   const jobs = [];
   const rows = [];
   let stoppedByBudget = false;
@@ -194,7 +232,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
     }
     if (cell === 'busy')
     {
-      await client.query(busyFunction);
+      await client.query(busyFunctions);
       // The lowest of 3 warm-up calls sets the count for a call of the window length.
       const probe = 1000;
       const times = [];
@@ -207,6 +245,16 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
     {
       const mode = neighbor ? modes[index] ?? 'quiet' : null;
       const row = { index, warmup: index === 0, mode };
+      if (cell === 'busy')
+      {
+        // A new session for each row: the session of the busy call grows by about 30 bytes for
+        // each CALL of contract_validate until it ends (RFC 0072, "Cause of the OOM kill"). The
+        // six windows of a row use the same session. One call that is not timed warms the
+        // session before the first window.
+        if (busySession) await busySession.end();
+        busySession = await openSession(container);
+        row.session_warmup_us = Number((await busySession.query("SELECT\n  qa_micro_instrument_busy ($1) AS microseconds;", [count])).rows[0].microseconds);
+      }
       for (const state of balanced(STATES, index))
       {
         neighborLoad?.set(mode === 'steady' || mode === 'on-control' && state === 'control');
@@ -229,7 +277,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
         else
         {
           let finished = false;
-          const call = client.query("SELECT\n  qa_micro_instrument_busy ($1) AS microseconds;", [count]).finally(() =>
+          const call = busySession.query("SELECT\n  qa_micro_instrument_busy ($1) AS microseconds;", [count]).finally(() =>
           {
             finished = true;
           });
@@ -247,9 +295,12 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
         const usage = typeof before.host.usage_usec === 'number' && typeof after.host.usage_usec === 'number' ? after.host.usage_usec - before.host.usage_usec : null;
         const facts = spanDelta(before.span, after.span, usage);
         const stall = typeof before.host.io_pressure_some_us === 'number' && typeof after.host.io_pressure_some_us === 'number' ? after.host.io_pressure_some_us - before.host.io_pressure_some_us : null;
+        // anon_bytes is the anon memory of the database at the end of the window, so the record
+        // shows a growth of the session from row to row (RFC 0072, "Cause of the OOM kill").
         row[state] = { usage_usec: usage, work_us: workUs, reads: readMs.length, read_ms: readMs, ms: facts?.ms ?? null, neighbor_usec: facts?.neighbor_usec ?? null,
           mean_frequency_khz: facts?.mean_frequency_khz ?? null, core_throttle_count: facts?.core_throttle_count ?? null, package_throttle_count: facts?.package_throttle_count ?? null,
-          other_work_usec: facts?.other_work_usec ?? null, io_stall_us: stall };
+          other_work_usec: facts?.other_work_usec ?? null, io_stall_us: stall,
+          anon_bytes: typeof after.host.anon === 'number' ? after.host.anon : null };
       }
       neighborLoad?.set(false);
       rows.push(row);
@@ -264,9 +315,11 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
   finally
   {
     if (neighborLoad) await neighborLoad.stop();
+    await busySession?.end().catch(() =>
+    {});
     await sqlSession.end().catch(() =>
     {});
-    if (cell === 'busy') await client.query("DROP FUNCTION IF EXISTS qa_micro_instrument_busy (INTEGER);");
+    if (cell === 'busy') await client.query("DROP FUNCTION IF EXISTS qa_micro_instrument_busy (INTEGER), qa_micro_instrument_chunk (INTEGER);");
     for (const jobid of jobs) await client.query("SELECT\n  cron.alter_job ($1, active => TRUE);", [jobid]);
     await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
   }
@@ -275,7 +328,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
   const groups = neighbor ? NEIGHBOR_MODES.map(mode => [mode, measured.filter(row => row.mode === mode)]) : [['all', measured]];
   return {
     cell, started_at: startedAt, window_ms: settings.windowMs, reads: settings.reads, interval_ms: interval, count, rows_planned: 1 + rowModes(cell, neighbor).length,
-    rows_done: rows.length, stopped_by_budget: stoppedByBudget, thresholds: THRESHOLDS, neighbor: neighborLoad?.record ?? null,
+    rows_done: rows.length, stopped_by_budget: stoppedByBudget, thresholds: THRESHOLDS, neighbor: neighborLoad?.record ?? null, memory: memoryGrowth(rows),
     summary: Object.fromEntries(groups.map(([name, group]) => [name, cellSummary(group, units, settings.reads)])), rows,
   };
 }
