@@ -231,6 +231,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      counts the tasks and reads the memory of each server process before and after one call,
      at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs
      no CPU list. Its rules are in RFC 0068.
+   - `idle-commit` and `idle-commit-4` run only when `STEP` names them, with `CPUSET`. They
+     are the one-time probes of item 17 (RFC 0061): the first commit after an idle span of
+     250 ms, and 4 writers after a held lock of 250 ms, each against the tenth commit of a
+     steady sequence. Each takes about 1 minute on reserved CPUs. Their rules are in RFC 0061.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).

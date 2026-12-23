@@ -4,7 +4,7 @@ import { pauseWatcher } from './watcher.js';
 // The probe of the first commit after an idle span (item 17, RFC 0061, "Rule of the probe of the
 // first commit after an idle span"). One writer appends as in qa/latency.js. Each round: a pause
 // of 250 ms with no other work, one append (the idle commit), then 10 appends one after the
-// other; the tenth is the steady commit. The pure functions give the outcome of the rule.
+// other. The tenth is the steady commit. The pure functions give the outcome of the rule.
 
 export const ROUNDS = 200;
 export const IDLE_MS = 250;
@@ -22,9 +22,10 @@ export function sideFacts(times)
     late_share: times.length ? times.filter(time => time > LATE_MS).length / times.length : null };
 }
 
-// The outcome of the rule from the pairs { idle_ms, steady_ms }: slower after idle when the p25
-// of the differences (idle less steady) is above 0, not slower when their p75 is 0 or less, and
-// inconclusive in each other case, with fewer than ROUNDS pairs, or after a failed call.
+// The outcome of the rule from the pairs { idle_ms, steady_ms }. The difference of a pair is idle
+// less steady. The outcome is slower after idle when the p25 of the differences is above 0, and
+// not slower when their p75 is 0 or less. It is inconclusive in each other case, with fewer than
+// ROUNDS pairs, or after a failed call.
 export function idleOutcome(pairs, { failed = 0, rounds = ROUNDS } = {})
 {
   const differences = pairs.map(pair => pair.idle_ms - pair.steady_ms);
@@ -39,6 +40,9 @@ export function idleOutcome(pairs, { failed = 0, rounds = ROUNDS } = {})
 }
 
 const delay = ms => new Promise(done => setTimeout(done, ms));
+// The WAL counters of the cluster. They are approximate: a backend reports to pg_stat_wal and
+// pg_stat_io with a delay, so the last appends before a read can be missing. A record, not a
+// measure of the rule.
 const WAL = "SELECT\n  pg_catalog.json_build_object('wal', (\n      SELECT\n        pg_catalog.row_to_json(w)\n      FROM\n        pg_catalog.pg_stat_wal AS w), 'io', (\n      SELECT\n        pg_catalog.json_agg(pg_catalog.row_to_json(i))\n      FROM\n        pg_catalog.pg_stat_io AS i\n      WHERE\n        i.object = 'wal')) AS counters;";
 
 // The step: client is the owner session of the micro server.
@@ -113,15 +117,24 @@ export const HELD_ROUNDS = 100;
 export const HELD_WRITERS = 4;
 export const LONG_MS = 100;
 
-// The outcome of the second rule from the rounds { held_ms, steady_ms }.
+// The outcome of the second rule from the rounds { held_ms, steady_ms, waiters }. A round with
+// fewer than HELD_WRITERS waiters before the release did not test the hold, so it counts as a
+// failed round. The two explains_ values are null when rounds are missing or a round failed:
+// the rule does not define them for such a run.
 export function heldOutcome(rounds, { failed = 0 } = {})
 {
-  const base = idleOutcome(rounds.map(round => ({ idle_ms: round.held_ms, steady_ms: round.steady_ms })), { failed, rounds: HELD_ROUNDS });
+  const short = rounds.filter(round => !(round.waiters >= HELD_WRITERS)).length;
+  const failures = failed + short;
+  const base = idleOutcome(rounds.map(round => ({ idle_ms: round.held_ms, steady_ms: round.steady_ms })), { failed: failures, rounds: HELD_ROUNDS });
   const outcome = { 'slower after idle': 'slower after the hold', 'not slower': 'not slower', 'inconclusive': 'inconclusive' }[base.outcome];
   const held = rounds.map(round => round.held_ms);
   const lateShare = held.length ? held.filter(time => time > LATE_MS).length / held.length : null;
-  return { ...base, outcome, late_share: lateShare, explains_late_calls: lateShare !== null && lateShare >= 0.1, explains_long_event: held.some(time => time > LONG_MS) };
+  const complete = rounds.length >= HELD_ROUNDS && failures === 0;
+  return { ...base, outcome, short_rounds: short, late_share: lateShare, explains_late_calls: complete ? lateShare >= 0.1 : null, explains_long_event: complete ? held.some(time => time > LONG_MS) : null };
 }
+
+// The count of the writer sessions that wait for an advisory lock.
+const WAITERS = "SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  pg_catalog.pg_locks\nWHERE\n  locktype = 'advisory'\n  AND NOT granted\n  AND pid = ANY ($1);";
 
 // The step: client is the owner session of the micro server.
 export async function heldCommitStep({ client, container, limits })
@@ -159,14 +172,18 @@ export async function heldCommitStep({ client, container, limits })
     }
     for (const writer of writers) for (let call = 0; call < WARMUP_CALLS; call++) await append(writer);
     before = (await client.query(WAL)).rows[0].counters;
+    const pids = writers.map(writer => writer.processID);
     for (let round = 0; round < HELD_ROUNDS; round++)
     {
+      let first = [];
       try
       {
         await holder.query('BEGIN;');
         await holder.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('qa-held', 0));");
-        const first = writers.map(writer => append(writer));
+        first = writers.map(writer => append(writer));
         await delay(IDLE_MS);
+        // The writers that wait for the lock, read before the release (as qa/latency.js does).
+        const waiters = (await client.query(WAITERS, [pids])).rows[0].count;
         await holder.query('ROLLBACK;');
         const released = performance.now();
         const ends = await Promise.all(first);
@@ -177,13 +194,16 @@ export async function heldCommitStep({ client, container, limits })
           for (let call = 0; call < STEADY_CALLS; call++) last = await append(writer);
           return last.end - last.start;
         }));
-        rounds.push({ held_ms: held, steady_ms: Math.max(...tenth) });
+        rounds.push({ held_ms: held, steady_ms: Math.max(...tenth), waiters });
+        if (waiters < HELD_WRITERS) console.error(`idle-commit-4 round ${round}: ${waiters} of ${HELD_WRITERS} writers waited for the lock`);
       }
       catch (error)
       {
         failed++;
+        // The release first, so the open appends end and their errors have a handler.
         await holder.query('ROLLBACK;').catch(() =>
         {});
+        await Promise.allSettled(first);
         console.error(`idle-commit-4 round ${round}: ${error.code ?? error.message}`);
       }
     }

@@ -645,6 +645,14 @@ PERFORMANCE
         plv8-threads   the threads and the memory of a plv8 connection, at
                        1, 10 and 100 connections (RFC 0068); only with STEP,
                        and with MAX_CONNECTIONS=130 or more
+        idle-commit    the first commit after an idle span of 250 ms against
+                       the tenth commit of a steady sequence, in 200 rounds
+                       (item 17, RFC 0061, a one-time probe); only with STEP,
+                       and with CPUSET
+        idle-commit-4  4 writers after a held lock of 250 ms against the
+                       tenth commit of a steady sequence of the 4, in 100
+                       rounds (item 17, RFC 0061, a one-time probe); only
+                       with STEP, and with CPUSET
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 9.6 hours on reserved
       CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
@@ -658,7 +666,8 @@ PERFORMANCE
       SIZES=1 and 129 with SIZES=10, event-id 22 and event-id-reads 59 to 71.
       The on-demand steps: due-drain about 70 and due-drain-pacer about 70
       (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
-      and due-read about 40 (reserved CPUs, no CPU quota).
+      and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
+      1.1 and idle-commit-4 about 0.7 (reserved CPUs, no CPU quota).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
