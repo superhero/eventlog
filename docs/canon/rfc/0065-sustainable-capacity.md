@@ -444,6 +444,33 @@ has the status `complete`, no environment problem, and the `criteria` block of t
   8 autovacuums of `log` and 10 of `consumer_queues`, and no timed checkpoint (2 requested
   ones); the database grew from 73 to 732 MB. The cause is not known (backlog item
   `capacity-early-stall`).
+- **More facts of the measured run (2026-12-23, after the review):**
+  - CPU time for each event: 6,817 µs (1.902 CPU for 167,382 commits). The quiet P2 holds 3 and
+    4 at 203/s have 3,054 µs, the controls at 101/s 4,360 to 4,507 µs, and the closed loop at
+    8 writers (P1) 4,581 µs. So an event of the hold at 284/s costs 2.2 times an event at
+    `0.5K`.
+  - The backlog does not drain after 210 s. From 90 to 140 s the finalizations are about 3,900
+    for each 10 s, and the open work decreases from 6,236 to 175. After 210 s they are about
+    2,950 for each 10 s (2,840 offered). The open work is 5,297 at 210 s and 3,212 at the end.
+    With 95.1 % for the 600 s, the database used 93.5 % or more of its CPUs after 210 s
+    ((95.1 × 600 − 100 × 150) / 450). So the finalizations keep the rate, but the data do not
+    show that 284/s holds with no stall.
+  - `stats_before`, 60 s after the start of the warm-up, has `autovacuum_count` 0 and
+    `autoanalyze_count` 0 for `log` and `consumer_queues`. The stall starts at 20 s. So a
+    completed autovacuum or analyze of these tables did not start it.
+  - The decreases have a period of 60 s, the value of `autovacuum_naptime`: the first stall ends
+    at 90 s, the second decrease is from 150 to 210 s, and smaller decreases follow at 260, 320,
+    380, 440, 500, 560 and 620 s (2,706 to 2,787 finalizations, against about 2,900). This is
+    not a proof of a cause.
+  - The stall is only in the first one or two holds of each run at the new seeds: P2 holds 1 and
+    2, P3 hold 1, and the hold of the measured run. P2 holds 3 and 4 do not have it. The four
+    holds at 236/s on the old seeds do not have it. The old P3 hold 1 at 566/s has a similar
+    decrease and step (1,202 to 2,156 at 90 s). The old runs differ in the seed, the writers
+    (16), the rate and the commit, so this shows no cause.
+  - Memory and I/O of the run (`environment.memory`): at the memory limit, a peak at the limit of
+    1 GiB, 8,781 limit events, 166,551 file refaults, 682 MB read, 5.1 GB written, and an I/O
+    pressure of 43.9 s. A weak lead only: the old-seed P2 run has 12,068 limit events in three
+    holds, with flat rates.
 - The pilot held 203/s (`0.5K`) in 3 quiet holds. That is a pilot result, not a measured lower
   bound.
 - Findings of the pilot, for the record:
