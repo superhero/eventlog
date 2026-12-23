@@ -81,7 +81,8 @@ export function analyzeOffset(options)
 }
 
 // The ms to wait more before the ANALYZE, 0 when the offset has passed. A timer can fire up to
-// 1 ms before its time on the clock of performance.now(), so the caller waits again until 0.
+// 1 ms before its time on the clock of performance.now(). Thus the caller calls this function
+// again after each wait, and starts the ANALYZE when the value is 0.
 export function analyzeWait(elapsedMs, offsetMs)
 {
   return elapsedMs >= offsetMs ? 0 : Math.ceil(offsetMs - elapsedMs);
