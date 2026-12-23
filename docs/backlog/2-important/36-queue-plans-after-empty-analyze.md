@@ -20,3 +20,15 @@ last analyze. This is not measured in production.
   - Process time: unknown. `make check` about 12 minutes (RFC 0061), 2 runs. The benchmark
     runs: unknown before the RFC.
   - AI work: 300k to 500k tokens.
+
+| Resource | Configured limit                         | Expected peak                 | Observed use |
+| -------- | ---------------------------------------- | ----------------------------- | ------------ |
+| CPU      | database `6,14`, no quota, runner 2 CPUs | 2 logical CPUs and 1 CPU      | unknown      |
+| RAM      | database 1 GiB, runner 2 GiB             | below 1 GiB                   | unknown      |
+| Storage  | none                                     | one new set of seeds          | unknown      |
+| Time     | 20 minutes for each run                  | unknown                       | unknown      |
+| I/O      | none                                     | one WAL flush for each commit | unknown      |
+
+Note: the harness change of item 9 (option A) removes this state from the capacity seeds.
+Thus a measurement for this item needs a seed that is analyzed while its queue is empty, as
+the seeds before option A, for example the commit before the merge of option A.
