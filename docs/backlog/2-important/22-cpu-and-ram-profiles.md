@@ -47,6 +47,10 @@ Notes:
   buffers and the plv8 process memory. PostgreSQL I/O
   counters cannot tell a cache hit of the operating system from a disk read, so compare them
   with the counters of the operating system.
+- **Pilot values:** the committed values of RFC 0065 (`qa/capacity-core.js`) are from one pilot
+  of one profile: the database on `4,12` (2 logical CPUs, no quota, 1 GiB), the generator on
+  `5,13`, and `bench.slice`. Each profile needs its own pilot values. `openRefusals` refuses a
+  run whose CPU pairs, profile or slice do not match them.
 - **Saturation:** 4 writers can be below saturation on a larger profile. Use the open-loop
   generator of RFC 0065. Report the append, assignment and completed lifecycle rates apart,
   with the latency, the backlog, the errors, the CPU for each event, the memory and the I/O.

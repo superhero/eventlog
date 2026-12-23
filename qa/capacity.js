@@ -1396,11 +1396,12 @@ try
   // The CPU list of the generator and its CPU time (item 17, RFC 0061, R3), not strict.
   report.environment.generator = generatorRecord(expand(options.limits.cpuset) ?? []);
   // The checks before the database starts (SOP 0019). The report keeps their result.
-  // An open-loop run with a limit that it cannot judge stops before the database starts.
+  // An open-loop run with a limit that it cannot judge stops before the database starts: also a
+  // run whose CPU pairs, profile or slice do not match the committed limits (item 22).
   // A measured run needs CPUSET and a reserved generator; a pilot only flags each hold.
   const reservation = options.rates ? reservationFacts({ pilot: isPilot(steadyState), cpuset: options.limits.cpuset, start: report.environment.generator }) : { refusals: [], flags: [] };
   report.environment.reservation_start = reservation;
-  const refusals = options.rates ? [...openRefusals({ limits: disturbanceLimits, reference: controlReference, control: options.control }), ...reservation.refusals] : [];
+  const refusals = options.rates ? [...openRefusals({ limits: disturbanceLimits, reference: controlReference, control: options.control, run: { cpuset: options.limits.cpuset, generator: report.environment.generator?.cpus ?? null, cpu: options.limits.cpu, memoryGiB: options.limits.memoryGiB, cgroupParent: options.limits.cgroupParent } }), ...reservation.refusals] : [];
   if (refusals.length) throw new Error(`the open loop: ${refusals.join('; ')}`);
   report.environment.preflight = await preflight(options.limits);
   report.environment.isolation = report.environment.preflight.isolation.label;

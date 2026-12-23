@@ -610,6 +610,27 @@ test('an S2 limit needs a control of the reference type (RFC 0065)', () =>
   assert.deepEqual(openRefusals({ limits: { ...limits, s2: null }, reference: { type: null }, control: [] }), []);
 });
 
+test('a run whose CPU lists or profile do not match the committed limits is refused (item 22)', () =>
+{
+  const limits = { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 1, write_ops: 1 }, s4: 0.05 };
+  const reference = { type: 101, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } };
+  const run = { cpuset: '4,12', generator: '5,13', cpu: null, memoryGiB: 1, cgroupParent: 'bench.slice' };
+  const refusals = changes => openRefusals({ limits, reference, control: [101], run: { ...run, ...changes } });
+  // The run of the pilot profile.
+  assert.deepEqual(refusals({}), []);
+  // S1: a pair with no limit, for the database and for the generator.
+  assert.deepEqual(refusals({ cpuset: '6,14' }), ['S1 has no limit for the CPU pair 6,14: the limits are for 4,12 and 5,13']);
+  assert.match(refusals({ generator: '7,15' }).join(), /S1 has no limit for the CPU pair 7,15/u);
+  // S2: another profile of the database.
+  assert.match(refusals({ cpuset: '4-5,12-13' }).join(), /S2 has a reference of 2 logical CPUs, the CPU quota none and 1 GiB, but the database has 4, the CPU quota none and 1 GiB/u);
+  assert.match(refusals({ memoryGiB: 4 }).join(), /but the database has 2, the CPU quota none and 4 GiB/u);
+  assert.match(refusals({ cpu: 1 }).join(), /the CPU quota 1 and 1 GiB/u);
+  // S3 and S4: no slice.
+  assert.deepEqual(refusals({ cgroupParent: null }), ['S3 and S4 have a limit, but the database has no slice (CGROUP_PARENT), so they are not known']);
+  // Limits that only record refuse nothing.
+  assert.deepEqual(openRefusals({ limits: { s1: null, s2: null, s3: null, s4: null }, reference, control: [], run: { cpuset: null, generator: null, cpu: 0.5, memoryGiB: 1, cgroupParent: null } }), []);
+});
+
 test('one S1 limit for each CPU pair: a pair is judged by its own limit', () =>
 {
   const limits = { s1: { '4,12': 0.02, '5,13': 0.5 }, s2: null, s3: null, s4: null };

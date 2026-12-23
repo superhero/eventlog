@@ -728,7 +728,7 @@ test('the criteria and the signal limits have the values of the pilot at the new
   assert.deepEqual(steadyState, { duration_seconds: 600, backlog_growth: 5 / 600, commit_p99_ms: 1000, finalization_p99_ms: 5000, errors: 1 / 600 });
   assert.deepEqual(disturbanceLimits, { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 31989760, write_ops: 920 }, s4: 0.05 });
   assert.equal(scheduleLagLimit, 3.19);
-  assert.deepEqual(controlReference, { type: 101, cpu_per_event: 4392.8 });
+  assert.deepEqual(controlReference, { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } });
 });
 
 test('the values pass the quiet pilot holds at 0.5K and fail the holds at 1.2K (RFC 0065)', () =>

@@ -576,11 +576,35 @@ export function reservationFacts({ pilot, cpuset, start, end = start })
 }
 
 // The refusals of an open-loop run before the database starts (RFC 0065). An S2 limit needs a
-// control of the reference type in CONTROL, or S2 is never known.
-export function openRefusals({ limits, reference, control = [] })
+// control of the reference type in CONTROL, or S2 is never known. The committed limits are from
+// one pilot, so a run must match it (item 22): each CPU pair of the run (the database and the
+// generator) needs its S1 limit, the database needs the profile of the S2 reference, and an S3
+// or S4 limit needs the slice, which S3 and S4 read. run is { cpuset, generator, cpu,
+// memoryGiB, cgroupParent }; with no run, only CONTROL is examined.
+export function openRefusals({ limits, reference, control = [], run = null })
 {
   const problems = [];
-  if (limits.s2 !== null && limits.s2 !== undefined && !control.includes(reference?.type)) problems.push(`S2 has a limit, but CONTROL (${control.join(',') || 'none'}) has no control of the reference type ${reference?.type ?? 'null'}`);
+  const has = value => value !== null && value !== undefined;
+  if (has(limits.s2) && !control.includes(reference?.type)) problems.push(`S2 has a limit, but CONTROL (${control.join(',') || 'none'}) has no control of the reference type ${reference?.type ?? 'null'}`);
+  if (!run) return problems;
+  if (limits.s1 && typeof limits.s1 === 'object')
+  {
+    for (const pair of [run.cpuset, run.generator].filter(Boolean))
+      if (!has(limits.s1[pair])) problems.push(`S1 has no limit for the CPU pair ${pair}: the limits are for ${Object.keys(limits.s1).join(' and ') || 'no pair'}`);
+  }
+  const profile = reference?.profile;
+  if (has(limits.s2) && profile)
+  {
+    const cpus = run.cpuset ? run.cpuset.split(',').flatMap(part =>
+    {
+      const [from, to = from] = part.split('-').map(Number);
+      return Array.from({ length: to - from + 1 }, (_, index) => from + index);
+    }).length : null;
+    const quota = run.cpu ?? null;
+    if (cpus !== profile.logical_cpus || quota !== profile.cpu_quota || run.memoryGiB !== profile.memory_gib)
+      problems.push(`S2 has a reference of ${profile.logical_cpus} logical CPUs, the CPU quota ${profile.cpu_quota ?? 'none'} and ${profile.memory_gib} GiB, but the database has ${cpus ?? 'no CPU list'}, the CPU quota ${quota ?? 'none'} and ${run.memoryGiB} GiB`);
+  }
+  if ((limits.s3 || has(limits.s4)) && !run.cgroupParent) problems.push('S3 and S4 have a limit, but the database has no slice (CGROUP_PARENT), so they are not known');
   return problems;
 }
 

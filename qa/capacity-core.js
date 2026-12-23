@@ -173,8 +173,9 @@ export const disturbanceLimits = { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07,
 export const scheduleLagLimit = 3.19;
 // The reference of S2: the control type that the pilot keeps, and the median database CPU time
 // for each event of its quiet controls (controlLimits in qa/capacity-open.js). Null in the pilot:
-// a control then records its CPU time with no ratio.
-export const controlReference = { type: 101, cpu_per_event: 4392.8 };
+// a control then records its CPU time with no ratio. profile is the database of the pilot: 2
+// logical CPUs, no CPU quota and 1 GiB. A run of another profile has no reference (item 22).
+export const controlReference = { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } };
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
 // no quota) and the logical CPUs of its list. A counter that is not known gives the value that
