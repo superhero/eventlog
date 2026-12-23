@@ -471,29 +471,33 @@ after the end of the call before it.
 - **The fixture and the generator.** The lock hold was 250.9 ms, with 4 waiters. The
   generator used 3.9 % of one core, and its p95 client delay was 0.0005 ms. SQLSTATE 57014
   comes from the server: the writers set `statement_timeout`, not a timeout of the client.
+- **Correction (2026-12-23).** The first version of this section (`388e2f3`) put the
+  canceled call second for writer 0, and said that three calls of other writers passed it.
+  That was wrong. The sums give the length of the canceled call, not its place. Search run
+  L1 showed the same sequence with the samples of each backend ("Search run L1"). The
+  bullets below are the corrected record.
+- **The canceled call.** The sums of writers 1 to 3 come to 3000 ms less 0.8 to 3.1 ms, which
+  is the part of their last call in the window. The sum of writer 0 comes to 3000 ms less
+  1003.1 ms. Thus the canceled call took about 1000 ms. It was the first call of writer 0,
+  sent at 0 ms, and the cancel was at about 1000.6 ms. This time is derived, not recorded.
 - **The end times** of the calls, in ms from the start of the window, with the writer:
-  282 (0), 437 (3), 657 (2), 847 (1), 1001 (3), 1126 (2), 1208 (1), 1289 (3), 1293 (2) and
-  1296 (1). After 1300 ms the p50 of the writes is 2.5 ms, as in the other windows.
-- **The canceled call.** Writer 0 sent its second call at 282 ms. The sums of writers 1 to 3
-  come to 3000 ms less 0.8 to 3.1 ms, which is the part of their last call in the window.
-  The sum of writer 0 comes to 3000 ms less 1003.1 ms. Thus the canceled call took about
-  1000 ms, and the cancel was at about 1282 ms. This time is derived, not recorded.
-- **The other writers did not stop.** Six calls of writers 1 to 3 ended before the cancel,
-  one each 82 to 220 ms. Three of them started after the call of writer 0 (at 437, 657 and
-  847 ms). The three calls that were open at the cancel ended about 7 to 14 ms after it.
-- **The call of writer 0 was passed.** PostgreSQL grants a released lock to the waiters in
-  queue order. A deadlock check can change the order, but it runs only after
-  `deadlock_timeout` (1 s). If writer 0 waited for the lock of the aggregate from 282 ms, its
-  call was the first in the queue at 847 ms. But writer 3 ended next, at 1001 ms. The lock
-  timeout of writer 0 (282 + 750 = 1032 ms) comes later, so a retry does not explain it. Thus
-  at 847 ms writer 0 did not wait in the queue of the aggregate lock alone.
-- **No model from the code.** The read of the lock order of one append (`log_insert` of
-  `lineage/0024-log-insert-group-locks.sql`, the triggers, and the retry of
-  `lineage/0008-log-insert-with-retry.sql`: lock timeout 750 ms, a pause, 3 attempts) gives no
-  model that explains each end time. In particular, it does not explain why the other writes
-  took 82 to 220 ms, against 2.5 ms, until the cancel, and 7 to 14 ms after it. The fault is
-  in the write path of one call, or on the host: the disk, the memory reclaim, or other work
-  on the CPUs of the database. The cause search of item 17 decides.
+  437 (3), 657 (2), 847 (1), the cancel of writer 0 at about 1001, then 1001 (3), 1126 (2),
+  1208 (1), 1283 (0), 1289 (3), 1293 (2) and 1296 (1). After 1300 ms the p50 of the writes is
+  2.5 ms, as in the other windows.
+- **A model in queue order, with no pass.** PostgreSQL grants a released lock to the waiters
+  in queue order. The four first calls waited for the fixture lock in the order 3, 2, 1, 0.
+  After the release at 250.9 ms, the writes ended one at a time, 75 to 220 ms apart. At about
+  750 ms the lock timeout of writer 0 (750 ms) ended its wait. The retry paused for 20 ms and
+  waited again at the end of the queue, behind the second calls of writers 3 and 2. The
+  statement timeout canceled it at about 1000.6 ms. The next call of writer 0 waited behind
+  the second call of writer 1 and ended at 1282.6 ms (282.0 ms). Each end time above follows
+  from this order. Thus no call was passed, and the other writers did not stop: the queue of
+  the aggregate lock moved slowly, one write each 75 to 220 ms.
+- **Why each write was slow.** The report of 2026-12-16 has no samples, so it does not show
+  it. In L1 the same sequence came with each holder of the lock in `IO:WalSync`: the commit
+  waited for the flush of the WAL (H1, "Search run L1"). After about 1283 ms the writes were
+  fast again. The end of the slow flushes came near the cancel, but L1 shows that a cancel
+  does not end them.
 - **The other windows.** 16 of the 161 other windows have calls of 21 to 57 ms, apart from
   the first call of each writer in a held window. In 11 of them each writer of the window has
   such a call. 6 are held windows, with the calls at 258 to 333 ms. No evidence connects them
@@ -564,7 +568,10 @@ The records of each window come from `qa/latency.js` and the pure rules of
   Otherwise the most frequent wait event of the root backends (the active writers that wait
   for no lock), or `none`. The start barrier sends the first calls within microseconds, so
   the margin of 1 ms keeps them out. Over the 162 measurements of 2026-12-16, with the canceled
-  call put back, the rule gives `passed` for measurement 162 only.
+  call put back, the rule gives `passed` for measurement 162 only. Correction (2026-12-23):
+  that check put the canceled call in the wrong place ("Timeline of the latency failure").
+  In its correct place, the rule gives `passed` for no measurement of 2026-12-16. The rule
+  does not change.
   A local run of the harness on the workstation with 0.5 CPU (a check of the mechanics, not a
   measurement) gave `passed` in 57 of 168 windows: with a quota, a call can wait for the CPU
   before it reaches the lock. Thus the class alone is not a cause. R1 also needs a long event
@@ -621,6 +628,69 @@ The records of each window come from `qa/latency.js` and the pure rules of
 - **R6, no wait.** A run does not wait for a host with no neighbor. If no two pairs are free,
   the item is `Stopped` (SOP 0020). The item is done with class A or B. With class B, "What
   stays open" gets "a class A reference", and the item `cpu-and-ram-profiles` gets a note.
+
+### Search run L1 (2026-12-22)
+
+Commit `15b2d00` (the rules), through the adapter, `--cpuset 4,12 --cgroup-parent bench.slice
+--max-load 8`, with no `--runner-cpuset` (item 21 adds it), so the generator ran in the
+runner service on `0-3,8-11` (`environment.generator`: label `pinned`, no CPU of the
+database). The reservation was active (read back at 21:38 CET). 22:13 to 22:25 CET, 12.3
+minutes. Report `latency/p17-latency-l1-2026-12-22.json` (partial), receipt
+`27721ebf-2f95-4689-a798-e9f17cffa4e0`. It is a search run, not a smoke (R3).
+
+- **Environment.** The label of the receipt is `alone`, with no neighbor seen. The start gate
+  gave 0 % on CPUs 4 and 12. The label of the report is `reserved` at the start and the end.
+  The span: 700 s, 8 package throttle events (0.7 for each minute), no other CPU time in
+  `bench.slice`.
+- **The failure came again.** In measurement 163 (engines, `shared-4-held`, cached Avro), two
+  calls (writers 2 and 3) passed the statement timeout of 1000 ms (SQLSTATE 57014), and the
+  run stopped. The window had 1,664 writes. 162 measurements before it were complete.
+- **Rule R1: the cause is found by the samples.** The two canceled calls are long events. In
+  their open time the samples name the holder of the lock in turn: writer 0 at 352 ms,
+  writer 1 from 453 to 970 ms, writer 0 from 970 to 1202 ms, then writer 1. In each sample
+  the holder ran on a CPU or waited in `IO:WalSync` or `LWLock:WALWrite`. The cancel lines
+  of the server log have the `CONTEXT` line
+  `pg_advisory_xact_lock(hashtextextended(aggregate, 0))` in `log_insert`: the two calls
+  waited for the lock of the aggregate. The holder of the lock waited for the flush of the
+  WAL to the disk in its commit.
+  - In the 100 samples of the window, the active writers had the waits `Lock:advisory` 296
+    times, `IO:WalSync` 73, `LWLock:WALWrite` 25 and `Timeout:PgSleep` 4 (the pause of a
+    retry after a lock timeout). The class of the window is `IO:WalSync`.
+  - The writes of the queue ended one at a time, 50 to 520 ms apart, until about 2130 ms.
+    The cancel at about 1002 ms did not end the slow commits.
+  - The sequence of 2026-12-16 came again: the advisory lock waits of writers 2 and 3 started
+    at 1 ms, ended with a lock timeout at about 750 ms (`Timeout:PgSleep` at 757 ms), started
+    again at 773 ms at the end of the queue, and the statement timeout canceled them at
+    about 1002 ms.
+  - From before the window to after the drain, the database waited for I/O for 1.31 s
+    (`io.pressure` some; full 1.25 s), against 0.01 s for the CPU and 0 for the memory. The
+    host had 0.49 s of full I/O stall. `write_time` and `sync_time` of the checkpointer did
+    not change in the window. The checkpoint counts are text in the report (`bigint`), so
+    the window changes leave them out: a defect of the record, for the next harness change.
+  - One other window had long events: 139 (engines, `shared-2-held`, cached Ajv), with the
+    class `IO:WalSync`, 0.73 s of I/O stall of the database, and no failure. 145 windows had
+    the class `none`, 18 the class `IO:WalSync`, none `passed`.
+- **Result: H1, the commit waits for the disk.** The samples exclude H2 (no memory stall, no
+  reclaim) and H3 (12.7 ms of CPU stall). They also exclude a lock order fault (H4): the
+  queue of the aggregate lock was in order, and its holder waited for the WAL. The canceled
+  call of 2026-12-16 fits the same cause: the writes of 75 to 220 ms one at a time are the
+  queue behind slow commits.
+- **Host or harness: not separated.** The I/O stall of the database does not grow over the
+  run: the median of each 20 windows is 0.50 to 1.01 s, and window 163 had the largest value,
+  1.31 s. The 18 windows of the class `IO:WalSync` are at 49 to 56 and at 117 to 163. The
+  same condition at 49 to 56 had no failure. Thus the evidence shows no growth from the
+  harness, but it does not show why this flush was slow. The disk of sds-01 also holds the
+  data of the other services.
+- **Action (R1 table, the host: H1).** No change of the harness. The records stay in the
+  report. The statement timeout of 1000 ms, the lock timeout and each limit stay. The
+  latency smoke can fail again on sds-01 while a WAL flush stalls for hundreds of
+  milliseconds. This is a question for the developer: for example a disk of its own for the
+  database, or the latency smoke as it is now, with the risk of this failure. No L2: R1
+  found a cause in L1. The report names the commit `15b2d00`; main has it as `30f3a74`.
+- **The generator record.** `environment.generator` had `cgroup: null` and no CPU time in the
+  runner service: the runner sees only its own cgroup. When item 21 puts the generator in
+  `bench.slice`, its CPU time must be known, or R5 counts it as neighbor work. Correct this
+  before S1.
 
 ## Host commands
 
