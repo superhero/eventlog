@@ -907,7 +907,8 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
   - A group has an effect when the median time of the upper half is above the p75 of the
     lower half.
   - `holds`: at least 3 of 4 of the groups with both halves have an effect (the share, so
-    with 8 such groups, 6). `does not hold`: fewer. `not tested`: no group has both halves,
+    with 8 such groups, 6; the coordinator accepted this reading of "3 of 4" before the
+    run). `does not hold`: fewer. `not tested`: no group has both halves,
     for example when each window of a group has the same count.
   - The report records the result of each rule (`checkpoint_test`, `qa/latency-core.js`).
 - **Other records of each window.** The changes of `pg_stat_wal` (`wal_records`, `wal_fpi`,
@@ -930,6 +931,56 @@ page writes a full-page image to the WAL. Thus the first commits of a window wri
   - Neither rule holds (`does not hold` or `not tested` for each): the question of the disk
     goes to the developer, with the counts of full-page images as facts.
   - No limit of the latency workload changes in any case.
+
+### Test of the checkpoint before each window (2026-12-23)
+
+Commit `2660360` (tag `run/p17-checkpoint-test`; main has it as `2bfc430`), through the
+adapter, `latency --cpuset 7,15 --runner-cpuset 6,14 --cgroup-parent bench.slice --max-load 8`,
+13:48 to 14:00 CET, 12.6 minutes from the start to the end of the receipt `3ed99432`. Report
+`latency/p17-checkpoint-test-2026-12-23.json`. It is the fourth latency run of R2.
+
+- **R2 and R3: passed.** Exit 0, no problem, the label `reserved` at the start and the end,
+  the CPU list `7,15`, the report has the commit `2660360` and `dirty: false`. 7 conclusive
+  comparisons in `whole_writes` and 7 in `engines`, no `error`. `environment.generator` has
+  `6,14` and the label `reserved`.
+- **Neighbors.** The receipt label is `with neighbors`: the pilot of item 21, its database on
+  `4,12` and its runner on `5,13`. `environment.neighbors` gives 1.09 CPU of other work in
+  `bench.slice` and 36.9 package throttle events for each minute (hot by R5). The disk was
+  shared.
+- **Records.** 81 windows of the class `none`, 75 `IO:WalSync`, 12 `LWLock:WALWrite`, 407
+  samples. Two windows had long events, with no failure: window 42 (whole writes,
+  `shared-2-held`), one call from 1631 to 1761 ms, and window 131 (engines, `shared-4`, Avro),
+  four calls from 2712 to 2839 ms, each with the class `IO:WalSync`. No window had a
+  checkpoint (`num_done` did not change). The last checkpoint was 1.2 to 2.3 s before each
+  window start. Each WAL read passed, at most 155 ms. `track_wal_io_timing` is off, so the
+  WAL times are null; `fsyncs` rose by 3,281 to 7,803 in a window.
+- **Outcome by the rules: rule 1 `not tested`, rule 2 `does not hold`.** Rule 1: the two
+  windows with long events have no value. Rule 2: 3 groups had both halves, 1 with an effect.
+- **Defect of the measure of the first commits.** In 142 of the 168 windows, no commit record
+  matched: the measure needs the transaction of a commit record to change a block of the
+  copy, but the write of a writer runs in a block with an exception handler, a
+  subtransaction, so its blocks have the ID of the subtransaction. Each of the 26 windows
+  with matched commits had 24 or more full-page images in the window, so the matched
+  transactions were other work on the copy, not the first commits of the writers. Thus the
+  values of the two rules are not evidence for or against the hypothesis. No rerun: R2 allows
+  no fifth latency run.
+- **The record of the whole range is valid, and it does not support the hypothesis.** It
+  needs no commit record.
+  - From the redo position of the last checkpoint to the window start (the warm-up and the
+    priming), each window wrote 84 to 101 full-page images of the copy.
+  - In the window and the drain, 131 of 168 windows wrote at most 3 full-page images of the
+    copy, and 37 wrote 24 to 43. The two windows with long events wrote 1 each.
+  - The long events came at 1631 ms and 2712 ms, not with the first commits.
+  - Thus the warm-up and the priming write the images after the checkpoint, before the
+    window. The slow flushes of the windows do not come with full-page images of the first
+    commits.
+- **Use of the outcome.** Neither rule holds, so the question of the disk goes to the
+  developer, with these facts: H1 (the commits waited for the WAL flush), the two probes
+  (0.3 ms slower after an idle span), and this run (at most 3 full-page images in most
+  windows, 1 in each window with a long event, the images before the window). The run had a
+  neighbor on the shared disk, and 75 windows of the class `IO:WalSync` against 17 in S2,
+  which ran alone. No limit changes. The defect of the measure is recorded here. It needs no
+  fix for item 17, because no latency run is left.
 
 ## Host commands
 
