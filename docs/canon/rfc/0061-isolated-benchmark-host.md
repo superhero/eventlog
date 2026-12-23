@@ -740,7 +740,9 @@ CET). 22:13 to 22:25 CET, 12.0 minutes from the start to the end of the receipt.
 
 ### Rule of the probe of the first commit after an idle span (2026-12-23)
 
-Committed before the run. The probe tests finding 1 of the review ("Search run L1"): a
+Committed before the run. Note of 2026-12-23: 9e942a9 changed the wording of this section after the
+run, for Simplified Technical English. The rule did not change. The text of the run is at the tag
+`run/p17-idle-commit`. The probe tests finding 1 of the review ("Search run L1"): a
 commit after an idle span of 250 ms with no WAL flush is slower than a commit in a steady
 sequence.
 
@@ -799,6 +801,10 @@ CET, 1.1 minutes from the start to the end of the receipt. Report
   it is now, with the risk of the failure. No limit of the latency workload changes.
 
 ### Rule of the probe of 4 writers after a held lock (2026-12-23)
+
+Note of 2026-12-23: 9e942a9 changed the wording of this section after the run, for Simplified
+Technical English. The rule did not change. The text of the run is at the tag
+`run/p17-idle-commit-4`.
 
 Committed before the run. The probe of the idle span with one writer gave 0.3 ms. Thus it did
 not test the main pattern of the latency workload: 4 writers that wait for one lock and then
@@ -891,6 +897,10 @@ commit one after the other.
   the checkpoint before each window. No limit changes.
 
 ### Rule of the test of the checkpoint before each window (2026-12-23)
+
+Note of 2026-12-23: 9e942a9 changed the wording of this section after the run, for Simplified
+Technical English. The rule did not change. The text of the run is at the tag
+`run/p17-checkpoint-test`.
 
 Committed before the run and before the code. The test is of the hypothesis of "Smoke S1 and
 the probe of 4 writers". Each window starts on a new copy of a template database, and the copy
