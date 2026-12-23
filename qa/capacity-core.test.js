@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows } from './capacity-core.js';
+import { verdict } from './capacity-open.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -689,12 +690,21 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
   assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null });
 });
 
-test('the criteria and the signal limits have no value before the pilot; S4 has its fixed limit', () =>
+test('the criteria and the signal limits have the values of the pilot at the new seeds (RFC 0065)', () =>
 {
-  assert.deepEqual(Object.values(steadyState), [null, null, null, null, null]);
-  assert.deepEqual(disturbanceLimits, { s1: null, s2: null, s3: null, s4: 0.05 });
-  assert.equal(scheduleLagLimit, null);
-  assert.deepEqual(controlReference, { type: null, cpu_per_event: null });
+  assert.deepEqual(steadyState, { duration_seconds: 600, backlog_growth: 5 / 600, commit_p99_ms: 1000, finalization_p99_ms: 5000, errors: 1 / 600 });
+  assert.deepEqual(disturbanceLimits, { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 31989760, write_ops: 920 }, s4: 0.05 });
+  assert.equal(scheduleLagLimit, 3.19);
+  assert.deepEqual(controlReference, { type: 101, cpu_per_event: 4392.8 });
+});
+
+test('the values pass the quiet pilot holds at 0.5K and fail the holds at 1.2K (RFC 0065)', () =>
+{
+  const held = { duration_seconds: 600, backlog_growth: -0.0000014, commit_p99_ms: 14.2, finalization_p99_ms: 26.2, errors: 0 };
+  const overload = { duration_seconds: 120, backlog_growth: 0.41, commit_p99_ms: 3897.1, finalization_p99_ms: 70720.5, errors: 0.66 };
+  assert.equal(verdict(held, steadyState).passed, true);
+  assert.deepEqual(verdict(overload, steadyState).failed, ['duration_seconds', 'backlog_growth', 'commit_p99_ms', 'finalization_p99_ms', 'errors']);
+  assert.deepEqual(verdict({ ...held, errors: 2 / 600 }, steadyState).failed, ['errors']);
 });
 
 test('make bench-compare ignores the open-loop holds', () =>

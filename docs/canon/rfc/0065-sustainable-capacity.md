@@ -1,8 +1,8 @@
 # RFC 0065: Sustainable capacity
 
-2026-12-16 to 2026-12-22 · Developer and Claude Code · Outcome: Accepted as a definition; the
-rules of a parallel run and of the steady-state criteria are set before the pilot, the values are
-not set
+2026-12-16 to 2026-12-23 · Developer and Claude Code · Outcome: Accepted as a definition; the
+rules of a parallel run and of the steady-state criteria are set before the pilot, and the values
+come from the pilot at the new seeds
 
 ## Job
 
@@ -67,12 +67,16 @@ Report each rate alone. One rate is not a measure of the others.
 A rate is sustainable only when a run holds it and meets all four criteria. Set each value
 from a pilot, and commit it before the first measured run that it judges (SOP 0006).
 
-| Criterion      | Measure                                                       | Value   |
-| -------------- | ------------------------------------------------------------- | ------- |
-| Duration       | The time that a run holds the rate, after a warm-up.          | not set |
-| Backlog growth | The change of the open work over the held span.               | not set |
-| Latency        | The percentiles from the scheduled arrival.                   | not set |
-| Errors         | The rejected, dropped and failed work, as a share of offered. | not set |
+| Criterion      | Measure                                                       | Value                                                    |
+| -------------- | ------------------------------------------------------------- | -------------------------------------------------------- |
+| Duration       | The time that a run holds the rate, after a warm-up.          | 600 s at the least, after a warm-up of 60 s              |
+| Backlog growth | The change of the open work over the held span.               | 0.83 % at most (5 / 600)                                 |
+| Latency        | The percentiles from the scheduled arrival.                   | p99 1,000 ms to the commit, 5,000 ms to the finalization |
+| Errors         | The rejected, dropped and failed work, as a share of offered. | 0.17 % at most (1 / 600)                                 |
+
+The values and the signal limits are in "Pilot at the new seeds", "Proposed values", and in
+`qa/capacity-core.js`. They are the recommendation; the developer did not answer within 30
+minutes (2026-12-23).
 
 ### Rules for a claim
 
@@ -393,6 +397,7 @@ The recommendation of "Rules of the steady-state values", from this pilot:
 
 ## What stays open
 
-- The value of each criterion, from a pilot.
+- The measured run (`lifecycle-independent`, 8 writers, rates 284, 344 and 405/s, control 101)
+  and its record.
 - The open-loop generator, and the writer limit above 4.
 - The compare of reports from different profiles (issue #14) is a separate topic.
