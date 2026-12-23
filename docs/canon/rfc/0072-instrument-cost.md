@@ -1,9 +1,9 @@
 # RFC 0072: Cost of the benchmark instruments
 
-2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
-the idle pilot done (2026-12-23), the busy pilot failed on a harness defect, the defect is
-fixed, the busy pilot done after the fix, and the measured runs done; the collector is `host`,
-and the busy cell did not confirm it; stage 4 done: the SOPs name `host`, each edge read uses
+2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run. Stage 1 done.
+The idle pilot done (2026-12-23). The busy pilot failed on a harness defect, the defect is
+fixed, and the busy pilot done after the fix. The measured runs done. The collector is `host`,
+and the busy cell did not confirm it. Stage 4 done: the SOPs name `host`, each edge read uses
 it, and the check run has a valid control (2026-12-23)
 
 ## Job
@@ -305,9 +305,9 @@ The collector is `host` ("Decision on the collector"). No edge read keeps `exec`
 - **The reader of the run:** with `CPUSET`, `counterReader` gets `collector: 'host'`
   (`runCollector`), in the main run and in the registration step. A run that cannot read the
   host files fails at its start (rule 12). `environmentProblems` also gives a problem for a
-  record of another collector with `CPUSET`, so `qa/capacity.js` and `qa/latency.js` (whose
-  readers choose the collector) fail at their start too. `qa/capacity.js` does not change.
-- **With no `CPUSET`:** the reader picks the collector as before: `host` when the files are
+  record of another collector with `CPUSET`, so `qa/capacity.js` and `qa/latency.js` fail at
+  their start too. Their readers choose the collector. `qa/capacity.js` does not change.
+- **With no `CPUSET`:** the reader selects the collector as before: `host` when the files are
   visible, else `sql` on the main session. So a run with no `CPUSET` and no host files now
   reads the meter with `sql`, not `exec`. Such a run is not on reserved CPUs and is not
   evidence for a share (SOP 0019).
@@ -315,12 +315,12 @@ The collector is `host` ("Decision on the collector"). No edge read keeps `exec`
   `environment_end`) has no span counters now (`hostCounters(limits, { span: false })`). The
   start and the end record, and each restart record in `qa/capacity.js`, keep them. The
   meter of the instrument steps keeps a span read at each window edge: it is the measure of
-  the cell, and item 41 uses the same method.
-- **What does not cross this change:** each absolute share of `watcher-idle`, `job-interval`
-  and `watcher-loop`, and each CPU time of `event_id_make_sessions_cpu`, from before this
-  change. Each paused or idle window of 20 s had 2 `exec` reads, about 2 × 18,444 µs of
-  database CPU (the idle median), so about 0.18 % of one core. Net shares (a state less
-  `paused`) and ratios cross this change, because each state of a run had the same reads.
+  the cell, and item `instrument-busy-control` uses the same method.
+- **What does not cross this change:** each absolute share of `watcher-idle`, `job-interval` and
+  `watcher-loop`, and each CPU time of `event_id_make_sessions_cpu`, from before this change. Each
+  paused or idle window of 20 s (55 s in `watcher-loop`) had 2 `exec` reads, about 2 × 18,444 µs of
+  database CPU (the idle median), so about 0.18 % of one core. Net shares (a state less `paused`)
+  and ratios cross this change, because each state of a run had the same reads.
 - **Correction (2026-12-23, after the check run):** the 0.18 % above used the cost of the
   `exec` state of the idle cell, which reads 15 files with `sh`. The meter read only
   `cat cpu.stat`. The check run gives a difference of 0.059 % of one core from RFC 0070, with
@@ -329,7 +329,7 @@ The collector is `host` ("Decision on the collector"). No edge read keeps `exec`
   by design only. The check run did not confirm it ("Check run", "Net shares").
 - `qa/plv8-threads.js` keeps its `pg_read_file` reads: it reads counts and sizes, not a span.
 - **Tests** (`qa/environment.test.js`): a record of `sql` or `exec` with `CPUSET` is a problem,
-  at the start and at the end, and not with no `CPUSET`; `runCollector`; `counterDelta`, with
+  at the start and at the end, and not with no `CPUSET`. `runCollector`. `counterDelta`, with
   a value that is not known and a counter that went down.
 
 ## Stage 1 record (2026-12-22)
@@ -402,7 +402,7 @@ No problem, `reserved` at the start and the end, the gate passed, 19 of 19 rows 
   stopped with signal 9, and the run failed. The report has `status: failed` and keeps the
   environment record, but not the rows.
 - **Cause (harness defect):** the session of the busy call grows in each call. The smoke of
-  2026-12-22 had 640 MB of anon memory after 7 rows; the pilot reached the limit of 1 GiB
+  2026-12-22 had 640 MB of anon memory after 7 rows. The pilot reached the limit of 1 GiB
   after 14 rows. The plans that are not freed are not the cause: see "Cause of the OOM kill".
 - The thresholds, K and the window of the busy cell wait for a busy pilot that passes. Fix
   the defect first (SOP 0005, "Defects"), then run the busy pilot again with sds-01 alone.
@@ -428,13 +428,13 @@ container cgroup, the sum of `pg_backend_memory_contexts`, and `plv8.memory_usag
   executions, for each execution: 1,172 bytes for a `SELECT` of the 4 arguments that calls no
   routine, 1,311 bytes for `CALL contract_validate` with the 4 arguments, 157 bytes for a
   `CALL` of an empty plv8 procedure with no argument, and 24 bytes for `SELECT 1`. The memory
-  goes back at the end of the call. But `malloc` keeps it in the process: after call 2 the
+  is free again at the end of the call. But `malloc` keeps it in the process: after call 2 the
   session stays at about 323 MB.
 - **Each execution also keeps about 32 bytes until the session ends.** The growth is
   about 8 MB for each call of 250,000 in each variant. This memory is in no memory context
   (the sum stays near 2 MB). The V8 heap (`total_heap_size`) stays near 11 MB. Six calls in a
   row give about 48 MB for each row. With the 1.2 kB of one call and the other processes, the
-  memory gets to the limit of 1 GiB after about 14 rows.
+  memory reaches the limit of 1 GiB after about 14 rows.
 - **The plans are not the cause.** Each call leaked 6 plan contexts (about 13 kB). But the
   function that frees its plans increased by the same quantity: 536 MB against 537 MB after
   30 calls (a second session of the pilot function).
@@ -461,7 +461,7 @@ container cgroup, the sum of `pg_backend_memory_contexts`, and `plv8.memory_usag
   The same plpgsql routines add nothing. An append by `log_insert_with_retry` calls 2 plv8
   routines, and keeps 64.6 bytes.
 - **What frees it:** `SELECT plv8_reset ()` after each statement stops the growth (the
-  session stayed at 6 MB). So the memory goes back for reuse. `DISCARD ALL` does not stop it.
+  session stayed at 6 MB). So the memory is free for reuse. `DISCARD ALL` does not stop it.
   `plv8_reset ()` also clears the caches of plv8 in the session (the validators and the
   connection ID).
 
@@ -510,7 +510,8 @@ added a backlog item for it (SOP 0005, "Defects", item 3).
 
 ### Busy smoke and pilot after the fix (2026-12-23)
 
-Both runs are at `9536df1` (tag `run/instrument-busy-pilot`), from a clean worktree, on `4,12`
+Both runs are at `9536df1` (tag `run/instrument-busy-pilot`, on main `716f2e8`, with the same
+`qa/`, `sql/` and `lineage/` trees), from a clean worktree, on `4,12`
 with `--cgroup-parent bench.slice --max-load 12`, with no other labeled container on sds-01,
 image `eventlog-qa-postgres:in-fc1d26474a3a9171` (`sha256:1be59b7c…`, not built for the runs).
 Each report has no problem, `reserved` at the start and the end, the gate passed, an empty
@@ -519,14 +520,14 @@ Each report has no problem, `reserved` at the start and the end, the gate passed
 **Smoke, `instrument-busy-smoke-2026-12-23b` (receipt `4503fbcd`), `--budget 3`:** 7 of 31
 rows, n = 243,220.
 
-- `memory.row_peaks` has a value for each row: 127, 127, 129, 127, 127, 127 and 127 MB. The
-  growth is 2.3 MB, and `grows` is false. In each row, the anon memory increases from about
-  81 MB to 127 MB and goes back at the next row.
+- `memory.row_peaks` has a value for each row: 127, 127, 129, 127, 127, 127 and 127 MiB. The
+  growth is 2.3 MiB, and `grows` is false. In each row, the anon memory increases from about
+  81 MiB to 127 MiB and decreases at the next row.
 - `session_warmup_us` has a value for each row: 3,741,122 to 3,805,523 µs.
 
 **Pilot, `instrument-busy-pilot-2026-12-23b` (receipt `a1f4cf41`), `--neighbor 6,14`:** 37 of
 37 rows (1 warm-up, 12 of each mode), n = 241,604, no load error, a scan table of 241 MB.
-`memory.row_peaks` is 128 MB in each row (growth 0.7 MB). The work time of `none` is 3.67 to
+`memory.row_peaks` is 128 MiB in each row (growth 0.7 MiB). The work time of `none` is 3.67 to
 4.07 s. A window has 18 to 20 reads of K = 20: the call ends before the last reads.
 
 | Quantity of rule 1             | Largest range, `quiet` and `steady` | Smallest range, `on-control` | Threshold by rule 1                 |
@@ -541,7 +542,7 @@ rows, n = 243,220.
   unit: `host` 256 against -307, `sql` 1,001 against 312, `span` 1,750 against 132. So the
   measured run of the busy cell runs with no other labeled container on sds-01.
 - **Rule 4:** the control of the `quiet` rows is not in its band: CPU p25 -1,474, p75 1,373 µs
-  for each read; work p25 -1,287, p75 1,253 µs. So the busy cell uses a window of 8 s with
+  for each read. Work: p25 -1,287, p75 1,253 µs. So the busy cell uses a window of 8 s with
   K = 40. If the control of the measured busy run is still not in its band, stop: the
   developer decides.
 - Medians for each read, `quiet` rows, CPU unit (not evidence for a collector, stage 2):
@@ -563,7 +564,8 @@ Committed before the measured runs, by the pilot rules, in `CELLS` and `THRESHOL
 
 ### Measured runs (stage 3, 2026-12-23)
 
-Both runs are at `e4bc230` (tag `run/instrument-measured`, the commit of the rules of stage 2),
+Both runs are at `e4bc230` (tag `run/instrument-measured`, the commit of the rules of stage 2,
+on main `7ac97fb`, with the same `qa/`, `sql/` and `lineage/` trees),
 from a clean worktree, on `4,12` with `--cgroup-parent bench.slice --max-load 12`, with no
 other labeled container on sds-01, image `eventlog-qa-postgres:in-fc1d26474a3a9171`. Each
 report has no problem, `reserved` at the start and the end, the gate passed, an empty
@@ -584,8 +586,8 @@ Microseconds of database CPU for each read.
 
 **`instrument-busy-2026-12-23a` (receipt `10c5f9dd`):** 31 of 31 rows, n = 478,985, a window
 of 8 s with K = 40 (36 to 40 reads done), no changed row (threshold 0.09). `memory.row_peaks`
-is 192 MB in each row. The control is not in its band in either unit: CPU p25 -876, p75
-602 µs; work p25 -941, p75 601 µs for each read. So each state is `inconclusive` (rule 2).
+is 192 MiB in each row. The control is not in its band in either unit: CPU p25 -876, p75
+602 µs. Work: p25 -941, p75 601 µs for each read. So each state is `inconclusive` (rule 2).
 
 | State  | CPU p25 | CPU median | CPU p75 | Work p25 | Work median | Work p75 |
 | ------ | ------- | ---------- | ------- | -------- | ----------- | -------- |
@@ -664,20 +666,20 @@ sds-01.
 
 - **The median paused share is 0.059 % of one core lower** than in RFC 0070. This is a
   difference between two runs, at other commits, on other days and with other neighbors, not
-  a measured cost: in the check run itself, `paused` goes from 0.019 % to 0.044 %. If it came
+  a measured cost: in the check run itself, `paused` goes from 0.019 % to 0.090 % (row 3),
+  and to 0.044 % without row 3. If it came
   only from the 2 `exec` reads of a window of 20 s, each read used about 5.9 ms. The `exec`
   state of the idle cell read 15 files with `sh` in one `exec` (18,444 µs). Absolute shares do
   not compare across the change ("What does not cross this change").
-- **Two levels, not explained:** from row 4 to row 8, the absolute share of each state is
-  about two times that of rows 1 and 2: `paused` 0.037 % to 0.044 % against 0.019 %, `control`
-  0.038 % to 0.044 % against 0.019 % and 0.030 %, `alter_job` 0.120 % to 0.148 % against
-  0.055 % and 0.068 %, `fixed_skip` 0.84 % to 0.95 % against 0.41 % and 0.42 %. Row 3 has
-  `paused` 0.090 %. So the CPU of the whole database increases, not only that of the job
-  states. In rows 1 and 2 the net shares are near those of RFC 0070 (`alter_job` 0.049 % and
-  0.036 %, `fixed_skip` 0.392 % and 0.397 %). Each state had the same 2 `host` reads, which use
-  no CPU of the database. The windows have no frequency (rule 11), so the run cannot show if
-  the frequency changed. The check run does not find the cause. Its purpose is the collector
-  and the control.
+- **Two levels, not explained:** from row 4 to row 8, the absolute share of each state is about two
+  times that of rows 1 and 2: `paused` 0.037 % to 0.044 % against 0.019 %, `control` 0.038 % to
+  0.044 % against 0.019 % and 0.030 %, `alter_job` 0.120 % to 0.148 % against 0.055 % and 0.068 %,
+  `fixed_skip` 0.84 % to 0.95 % against 0.41 % and 0.42 %. Row 3 has `paused` 0.090 %. So the CPU of
+  the whole database increases, not only that of the job states. In rows 1 and 2 the net shares are
+  near those of RFC 0070 (`alter_job` 0.049 % and 0.036 %, `fixed_skip` 0.392 % and 0.397 %). Each
+  state had the same 2 `host` reads, which use no CPU of the database. The meter reads no span
+  counters, so the windows have no frequency, and the run cannot show if the frequency changed. The
+  check run does not find the cause. Its purpose is the collector and the control.
 - **Net shares (correction, 2026-12-23, after the review):** the net medians are about two
   times those of RFC 0070: `alter_job` 0.077 % against 0.037 %, `fixed_skip` 0.798 % against
   0.384 %. The control is valid, because the level changes between rows, not in a row. So a
@@ -686,7 +688,8 @@ sds-01.
   had one such row too (`fixed_skip`, row 8, 0.856 % absolute). So "net shares cross this
   change" ("Edge reads", "What does not cross this change") is true by design only. Item
   `job-interval-two-levels` holds the cause.
-- **Time:** 14 minutes 25 s for the adapter (RFC 0070: 852 s). Database memory peak 120 MiB.
+- **Time:** 14 minutes 3 s from the start to the end of the receipt (RFC 0070: 852 s). Database
+  memory peak 120 MiB.
 
 ### Record of the item
 
@@ -706,11 +709,13 @@ sds-01.
   `watcher-idle`, `watcher-loop` and `event-id`, and the records with no span counters of
   `due-drain` and `due-read`. A static read found no defect. Item `job-interval-two-levels`
   asks for a smoke of each with `BUDGET` or a small `SIZES` before its next use.
-- **The limit:** the busy cell did not confirm `host` (its control was not valid). Item 41
-  (`instrument-busy-control`) asks for a busy cell with a valid control.
-- **Stage 4:** about 1 hour (19:59 to 21:00 CET), with 2 times `make lint` and 1 time
-  `make check` (about 25 minutes) and the check run (14 minutes).
-- **AI work of stage 4:** about 250k tokens (estimate of the session; the meter was not read).
+- **The limit:** the busy cell did not confirm `host` (its control was not valid). Item
+  `instrument-busy-control` asks for a busy cell with a valid control.
+- **Stage 4:** from `83ef8d4` (19:59:50 CET) to `a062608` (20:48:51 CET), with 2 times
+  `make lint` and 1 time `make check` (about 25 minutes) and the check run (14 minutes). The
+  end of the work after `a062608` is unknown.
+- **AI work:** stage 4 about 250k tokens, an estimate of the session (the meter was not read).
+  The total of the item is unknown.
 
 ## Not measured
 
@@ -719,15 +724,16 @@ Written before the runs:
 - A read that ends before a span. The busy cell has its reads in the window, which is taken
   as an upper limit.
 - Each part of the neighbor load apart.
-- The event loop monitor and `pg_stat_statements` (only in `qa/capacity.js`).
+- The event loop monitor and `pg_stat_statements` (only in `qa/capacity.js`). Correction
+  (2026-12-23, after the review): `qa/latency.js` also has an event loop monitor.
 - Other pairs than `7,15`.
 
 After the runs:
 
 - The runs used `4,12`, not `7,15` ("Revision of the pair"). No other pair was measured.
-- The busy cell with a valid control (item 41).
-- The event loop monitor and `pg_stat_statements` of `qa/capacity.js` (item
-  `capacity-monitor-cost`).
+- The busy cell with a valid control (item `instrument-busy-control`).
+- The event loop monitor and `pg_stat_statements` of `qa/capacity.js`, and the event loop
+  monitor of `qa/latency.js` (item `capacity-monitor-cost`).
 - The cause of the two levels of the check run: the absolute share of each state, `paused`
   and `control` too, and thus the net shares of `alter_job` and `fixed_skip` (item
   `job-interval-two-levels`).

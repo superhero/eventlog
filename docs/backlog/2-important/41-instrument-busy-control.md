@@ -9,16 +9,18 @@ cell is `inconclusive` (rule 2). The collector `host` was chosen from the idle c
 
 - **Source:** [RFC 0072](../../canon/rfc/0072-instrument-cost.md), "Measured runs (stage 3,
   2026-12-23)" and "Decision on the collector"
-- **Next step:** Find the window that puts the control in its band: the band scales with the
-  spread of the work time of `none` (7.33 to 7.48 s at 8 s). Try 16 s with K = 80 in a pilot
-  of quiet rows only, with sds-01 alone.
+- **Next step:** Find the window that puts the control in its band. The band is fixed at
+  ±500 µs for each read. The spread of the control decreases with a longer window: the p25 went
+  from -1,474 µs at 4 s to -876 µs at 8 s, so 16 s can stay at the edge. Try 16 s with K = 80
+  in a pilot of quiet rows only, with sds-01 alone. The harness has no mode of quiet rows only
+  (`NEIGHBOR_MODES` in `qa/instrument-steps.js`), so that pilot needs code first.
 - **Done when:** a measured busy run has a valid control, and RFC 0072 gives the outcome of
-  `host` in both units; or the RFC shows that no window up to a stated length gives a valid
-  control.
+  `host` in both units. Or the RFC shows that no window up to 32 s gives a valid control.
 - **Estimate:**
   - Process time: a busy run of 31 rows at 16 s: about 55 minutes (31 rows of about 104 s,
     from the run of 8 s: 31 rows in 27 minutes). 1 pilot of quiet rows, about 25 minutes.
-    `make check`: about 16 minutes (RFC 0072), 1 run.
+    `make check`: about 25 minutes with 2 times `make lint` (RFC 0072, "Record of the item"),
+    1 run.
   - AI work: 100k to 250k tokens.
 
 | Resource | Configured limit                     | Expected peak   | Observed use |

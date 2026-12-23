@@ -34,25 +34,27 @@ on sds-01, `4,12` are the two threads of one core.
   `host` collector). The files of each ancestor come with them. Each record names its
   collector and the duration of the read.
 - **Collector:** each run with `CPUSET` must use the `host` collector (RFC 0072, "Decision on
-  the collector"). This applies to each record and to each read at the edge of a measured
-  span, such as the CPU time of a window or the quota pause of a round. A read with `sql` or
-  `exec` adds work to the database: an `exec` read used about 18 ms of database CPU in an
-  idle database. A run that cannot read the host files fails at its start, and a record from
-  another collector is a problem (`runCollector` and `environmentProblems` in
-  `qa/environment.js`). With no `CPUSET`, when the host files are not visible, the harness
-  reads them in the database (`sql`) or in the container (`exec`).
+  the collector"). The busy cell did not confirm this (RFC 0072). This applies to each record
+  and to each read at the edge of a measured span, such as the CPU time of a window or the quota
+  pause of a round. A read with `sql` or `exec` adds work to the database: an `exec` read used
+  about 18 ms of database CPU in an idle database. A run that cannot read the host files fails
+  at its start, and a record from another collector is a problem (`runCollector` and
+  `environmentProblems` in `qa/environment.js`). With no `CPUSET`, when the host files are not
+  visible, the harness reads them in the database (`sql`) or in the container (`exec`).
 - In a container, the root of the host cgroup tree can be mounted at another path. Give that
   path in `QA_CGROUP_ROOT`. Give the path of the CPU files of the host
   (`/sys/devices/system/cpu`) in `QA_CPU_ROOT`.
-- **Span counters** (RFC 0072): with `CPUSET`, the host record at the start, at the end and
-  at each restart has `span`. A read of `feedback_ctrs` can interrupt a run CPU, so the other
-  records in the run have no `span` (rule 11), and their windows have no frequency. `span` has
-  the counters of each run CPU and its siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`,
-  `reference_perf`, `nominal_perf`, the thermal throttle counts and times, the busy ticks of
-  `/proc/stat`, and `usage_usec` of the slice. `environment.span` gives the facts from the
-  start to the end, as the sum over each life of the container: the mean frequency of the busy
-  time, the throttle counts, the other work on the run cores (their busy time less the CPU time
-  of the database) and the CPU time of the neighbors (the slice less the database).
+- **Span counters** (RFC 0072): with `CPUSET`, the host record at the start, at the end and at
+  each restart has `span`. A read of `feedback_ctrs` can interrupt a run CPU, so the other
+  records in the run have no `span` (rule 11), and their windows have no frequency. The
+  exception: the meter of `instrument-idle` and `instrument-busy` reads `span` at each window
+  edge, because it is the measure of the cell. `span` has the counters of each run CPU and its
+  siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`, `reference_perf`, `nominal_perf`,
+  the thermal throttle counts and times, the busy ticks of `/proc/stat`, and `usage_usec` of the
+  slice. `environment.span` gives the facts from the start to the end, as the sum over each life
+  of the container: the mean frequency of the busy time, the throttle counts, the other work on
+  the run cores (their busy time less the CPU time of the database) and the CPU time of the
+  neighbors (the slice less the database).
 - **Image:** the container record (`environment.container`) names the image and its ID.
   `QA_POSTGRES_IMAGE` replaces the image `eventlog-qa-postgres:local`.
 - Without a mandatory counter, the run fails. A missing optional counter does not change the

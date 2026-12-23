@@ -1,11 +1,12 @@
-As the developer of this project, I want the cost of the event loop monitor and of
-`pg_stat_statements` in the capacity run measured, so that each capacity run uses the least
-intrusive evidence that is sufficient.
+As the developer of this project, I want the cost of the event loop monitors and of
+`pg_stat_statements` in the capacity and latency runs measured, so that each capacity run uses the
+least intrusive evidence that is sufficient.
 
 Now `qa/capacity.js` resets `pg_stat_statements` before each measurement and reads the top
 statements after it. The extension also records each statement in the measured span. The load
 generator runs an event loop monitor (`monitorEventLoopDelay`, resolution 10 ms) in each
-window. Item `instrument-cost` (RFC 0072) measured only the reads of the cgroup counters.
+window. `qa/latency.js` also runs an event loop monitor (resolution 1 ms) in each window. Item
+`instrument-cost` (RFC 0072) measured only the reads of the cgroup counters.
 
 - **Source:** [RFC 0072](../../canon/rfc/0072-instrument-cost.md), "Not measured";
   [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured"

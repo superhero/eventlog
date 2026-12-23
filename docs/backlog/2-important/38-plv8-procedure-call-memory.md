@@ -1,5 +1,5 @@
 As the operator of an event log, I want the memory of a long database session to stay bounded,
-so that a writer or a consumer session that runs for days does not get to the memory limit.
+so that a writer or a consumer session that runs for days does not reach the memory limit.
 
 plv8 keeps about 32 bytes in the server process for each execution of a statement, for each
 plv8 routine that the statement calls: a procedure (`CALL`), a function (`SELECT` or `PERFORM`)
@@ -59,7 +59,8 @@ statement (the plv8 calls are counted with `pg_stat_xact_user_functions`):
   the growth with its record.
 - **Estimate:**
   - Process time: unknown: the rate of the appends of one session is not measured.
-    `make check`: about 16 minutes (RFC 0072), 1 run.
+    `make check`: about 25 minutes with 2 times `make lint` (RFC 0072, "Record of the item"),
+    1 run.
   - AI work: 100k to 250k tokens.
 
 | Resource | Configured limit       | Expected peak             | Observed use |
