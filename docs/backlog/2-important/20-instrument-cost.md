@@ -17,8 +17,7 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Stopped:** 2026-12-23, the busy defect is fixed, and the busy pilot waits until item 17
-  ends its runs on sds-01
+- **Started:** 2026-12-23
 - **Next step:** When the developer gives the start (after item 17 ends its runs on sds-01):
   a smoke of `instrument-busy` with `BUDGET=3` on `4,12`. Confirm `memory.row_peaks` and
   `session_warmup_us` in its report, and record the smoke in RFC 0072. Then the busy pilot
