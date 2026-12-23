@@ -16,8 +16,7 @@ format 1.
   - `cpu-and-ram-profiles`
 - **Approval:** M8 of RFC 0061 is `4,12` with no quota
   ([issue #12](https://github.com/superhero/eventlog/issues/12), 2026-12-16).
-- **Stopped:** 2026-12-23, the smokes and the reference need `--runner-cpuset` of the
-  adapter (rule R3 of RFC 0061), which item 21 adds. The findings of the review are fixed.
+- **Started:** 2026-12-23
 - **Next step:** Continue with an integration probe (SOP 0021) of the first commit after an
   idle span of 250 ms against a commit in a steady sequence, through the adapter on sds-01,
   before the question of the disk goes to the developer (RFC 0061, "Search run L1"). When
