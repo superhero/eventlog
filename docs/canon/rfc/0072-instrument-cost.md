@@ -699,6 +699,13 @@ sds-01.
   - The frequency and the thermal counters in the measured span: `environment.span`, from the
     start to the end of each run (rule 11 keeps them out of the other records).
   - The other work on the run cores as a computed difference: `other_work_usec`.
+- **Steps that did not run after the change (2026-12-23, after the review):** only
+  `job-interval` ran at `feef42e` or later. `make check` does not run `qa/microbench.js`. These
+  changed paths did not run: `pace-window` with the `qa_micro_pace` of 9 arguments, the
+  `counterDelta` paths of `dead-letter-sort` and `event-id-reads`, the meters of
+  `watcher-idle`, `watcher-loop` and `event-id`, and the records with no span counters of
+  `due-drain` and `due-read`. A static read found no defect. Item `job-interval-two-levels`
+  asks for a smoke of each with `BUDGET` or a small `SIZES` before its next use.
 - **The limit:** the busy cell did not confirm `host` (its control was not valid). Item 41
   (`instrument-busy-control`) asks for a busy cell with a valid control.
 - **Stage 4:** about 1 hour (19:59 to 21:00 CET), with 2 times `make lint` and 1 time
