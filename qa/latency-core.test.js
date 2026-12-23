@@ -95,8 +95,12 @@ test('the class is the most frequent wait event of the active writers that wait 
   // A tie takes the first name in sort order.
   assert.equal(windowClass(calls, samples.slice(0, 2), { shared: true }), 'IO:WALSync');
   assert.equal(windowClass(calls, [samples[0]], { shared: true }), 'LWLock:WALWrite');
-  // No wait event of a root writer: none.
+  // A root writer on a CPU counts as none; a writer that waits for another backend does not count.
   assert.equal(windowClass(calls, [{ at_ms: 30, backends: [backend(10, 0), backend(11, 1, 'Lock:advisory', [10])] }], { shared: true }), 'none');
+  // Two roots on a CPU against one in IO:WalSync: none.
+  assert.equal(windowClass(calls, [{ at_ms: 30, backends: [backend(10, 0), backend(11, 1), backend(12, 2, 'IO:WalSync')] }], { shared: true }), 'none');
+  // A Lock wait of a root does not count, so the one IO:WalSync decides.
+  assert.equal(windowClass(calls, [{ at_ms: 30, backends: [backend(10, 0, 'Lock:transactionid'), backend(11, 1, 'Lock:advisory'), backend(12, 2, 'IO:WalSync')] }], { shared: true }), 'IO:WalSync');
 });
 
 test('the blocker is the first backend that a sample names in the open time of the call', () =>
@@ -109,6 +113,18 @@ test('the blocker is the first backend that a sample names in the open time of t
   assert.deepEqual(blockerOf(call(1, 0, 20), samples), { at_ms: 5, pid: 10, writer: 0, state: 'active', wait: 'IO:WALSync' });
   assert.equal(blockerOf(call(1, 31, 40), samples), null);
   assert.equal(blockerOf(call(0, 0, 40), samples), null);
+  // The sample counts only when its send time and its result are in the open time: the call
+  // ends at 40, and the result of the sample at 30 comes 10 ms later.
+  const late = [{ at_ms: 30, read_ms: 10, backends: samples[1].backends }];
+  assert.equal(blockerOf(call(1, 10, 40), late)?.pid, 10);
+  assert.equal(blockerOf(call(1, 10, 39.99), late), null);
+  assert.equal(blockerOf(call(1, 30.01, 50), late), null);
+  // The chain is followed to the backend that waits for no other.
+  const chain = [{ at_ms: 30, backends: [backend(11, 1, 'Lock:advisory', [12]), backend(12, 2, 'Lock:advisory', [10]), backend(10, 0, 'IO:WalSync')] }];
+  assert.deepEqual(blockerOf(call(1, 0, 40), chain), { at_ms: 30, pid: 10, writer: 0, state: 'active', wait: 'IO:WalSync' });
+  // A chain with no end in the sample, or a cycle, names no blocker.
+  assert.equal(blockerOf(call(1, 0, 40), [{ at_ms: 30, backends: [backend(11, 1, 'Lock:advisory', [12]), backend(12, 2, 'Lock:advisory', [99])] }]), null);
+  assert.equal(blockerOf(call(1, 0, 40), [{ at_ms: 30, backends: [backend(11, 1, 'Lock:advisory', [12]), backend(12, 2, 'Lock:advisory', [11])] }]), null);
   // A blocker with no sample row is not named.
   assert.equal(blockerOf(call(1, 0, 40), [{ at_ms: 5, backends: [backend(11, 1, 'Lock:advisory', [99])] }]), null);
 });
