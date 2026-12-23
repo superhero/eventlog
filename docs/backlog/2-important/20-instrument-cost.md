@@ -17,9 +17,10 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Started:** 2026-12-23
-- **Next step:** The pilot (stage 2 of RFC 0072) on `4,12` with `NEIGHBOR=6,14` when sds-01
-  has no other labeled container. Stage 1 is done, and each core throttle event counts once.
+- **Stopped:** 2026-12-23, the busy pilot failed on a harness defect (an OOM kill)
+- **Next step:** Fix the memory growth of the session of the busy call (RFC 0072, "Pilot
+  record"), then run the busy pilot again on `4,12` with `NEIGHBOR=6,14` when sds-01 has no
+  other labeled container. The idle pilot is done.
 - **Done when:**
   - The RFC gives the paired difference and its spread for each collector in each cell, and
     the benchmark SOP names the collector that each run must use.

@@ -1,7 +1,7 @@
 # RFC 0072: Cost of the benchmark instruments
 
-2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done
-(smokes 2026-12-22), the pilot is next
+2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run; stage 1 done;
+the idle pilot done (2026-12-23), the busy pilot failed on a harness defect
 
 ## Job
 
@@ -309,6 +309,47 @@ passed with shares of 0 % on `4` and `12`, and an empty `neighbors_end`. Other r
 - **Not judged:** the smokes are not evidence for a collector (stage 1). The busy cell had
   rows of the work time of `none` from 4.38 to 4.70 s for a fixed n, so its spread is much
   larger than the control band. The pilot decides this with its rule 4.
+
+## Pilot record (2026-12-23)
+
+Both runs are at `53077e5` (tag `run/instrument-pilot`), from a clean worktree, on `4,12` with
+`--cgroup-parent bench.slice --max-load 12 --neighbor 6,14`, with no other labeled container
+on sds-01. `make check` passed at that commit.
+
+### `instrument-idle-pilot-2026-12-23a` (receipt `f7f1913e`)
+
+No problem, `reserved` at the start and the end, the gate passed, 19 of 19 rows (1 warm-up,
+6 of each mode), no load error, a scan table of 241 MB.
+
+| Quantity of rule 1             | Largest range, `quiet` and `steady` | Smallest range, `on-control` | Threshold by rule 1                    |
+| ------------------------------ | ----------------------------------- | ---------------------------- | -------------------------------------- |
+| Neighbor share (of one core)   | 0.0047                              | 1.948                        | 0.05 (the floor; two times is 0.0095)  |
+| Mean frequency of the run CPUs | 2,061,785 kHz (`quiet`)             | 2,637,783 kHz                | none: two times is not below 2,637,783 |
+
+- **Rule 2 (counterexample):** each `on-control` row is a changed row, and no `quiet` or
+  `steady` row is one. The control stays in its band in each mode (`on-control`: p25 -244,
+  p75 -227 µs for each read), so this neighbor does not disturb the idle cell.
+- **Rule 3:** the median of `steady` differs from that of `quiet` by 500 µs or more: `sql`
+  900 against 202, `exec` 18,387 against 18,913. So the measured run of the idle cell runs
+  with no other labeled container on sds-01.
+- In an idle window the run CPUs have little busy time, so the mean frequency of that busy
+  time spreads by about 2 GHz between windows. That is why the frequency fails rule 1.
+- Medians for each read, `quiet` rows (not evidence for a collector, stage 2): `host` -3,
+  `sql` 900, `exec` 18,387, `span` -7 µs of database CPU.
+
+### `instrument-busy-pilot-2026-12-23a` (receipt `12800933`): failed
+
+- The first try did not start: the adapter could not inspect a container that was being
+  removed after the idle run ("the QA containers are not known"). The second try ran.
+- After 14 of 37 rows, the database had 1 OOM kill: the server process of the busy call was
+  stopped with signal 9, and the run failed. The report has `status: failed` and keeps the
+  environment record, but not the rows.
+- **Cause (harness defect):** the session of the busy call grows in each call. The smoke of
+  2026-12-22 had 640 MB of anon memory after 7 rows; the pilot reached the limit of 1 GiB
+  after 14 rows. Each call of `qa_micro_instrument_busy` prepares two plans and does not free
+  them, and keeps the session for each call.
+- The thresholds, K and the window of the busy cell wait for a busy pilot that passes. Fix
+  the defect first (SOP 0005, "Defects"), then run the busy pilot again with sds-01 alone.
 
 ## Not measured
 
