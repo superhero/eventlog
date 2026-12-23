@@ -17,7 +17,7 @@ Two parts of `qa/microbench.js` do not follow the method yet:
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Not measured" and
   "What stays open"; [RFC 0072](../../canon/rfc/0072-instrument-cost.md)
-- **Stopped:** 2026-12-23, the busy pilot failed on a harness defect (an OOM kill)
+- **Started:** 2026-12-23
 - **Next step:** Fix the memory growth of the session of the busy call (RFC 0072, "Pilot
   record"), then run the busy pilot again on `4,12` with `NEIGHBOR=6,14` when sds-01 has no
   other labeled container. The idle pilot is done.
