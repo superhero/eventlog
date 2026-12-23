@@ -17,6 +17,7 @@ export function capacityOptions(args)
     explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
     rates: { type: 'string' }, 'hold-seconds': { type: 'string' }, 'warm-seconds': { type: 'string' }, control: { type: 'string' }, queue: { type: 'string' },
+    'lifecycle-rows': { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -96,15 +97,17 @@ export function cacheVolumeName(hash, cache = null)
 // The options of the open loop (RFC 0065). RATES gives the rates of the holds, in events per
 // second, with one writer count and independent workloads only. HOLD and WARM give the held span
 // and the warm-up in seconds, CONTROL the S2 controls (a rate or closed), and QUEUE the size of
-// the queue (default: the arrivals of 1 s). Without RATES, the other options are refused.
+// the queue (default: the arrivals of 1 s). --lifecycle-rows gives the largest number of
+// coordination rows that a hold reads for its full lifecycle report (default LIFECYCLE_ROWS); the
+// two log rates always come from a count in SQL. Without RATES, the other options are refused.
 export function openOptions(values, { independent, writers })
 {
-  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue'];
+  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue', 'lifecycle-rows'];
   if (values.rates === undefined)
   {
     const given = names.filter(name => values[name] !== undefined);
     if (given.length) throw new Error(`${given.join(', ')} need rates (RATES)`);
-    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null };
+    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null };
   }
   if (!independent) throw new Error('rates need workloads with their own aggregates: ONLY=append-independent or lifecycle-independent');
   if (writers.length !== 1) throw new Error('rates need one writer count');
@@ -121,8 +124,14 @@ export function openOptions(values, { independent, writers })
   if (control.some(item => item !== 'closed' && !(Number.isFinite(item) && item > 0 && item <= 100000))) throw new Error('control must be closed or rates above 0');
   const queue = values.queue === undefined ? null : Number(values.queue);
   if (queue !== null && !(Number.isInteger(queue) && queue >= 0 && queue <= 1000000)) throw new Error('queue must be an integer between 0 and 1000000');
-  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue };
+  const lifecycleRows = values['lifecycle-rows'] === undefined ? LIFECYCLE_ROWS : Number(values['lifecycle-rows']);
+  if (!(Number.isInteger(lifecycleRows) && lifecycleRows >= 0 && lifecycleRows <= 10000000)) throw new Error('lifecycle-rows must be an integer between 0 and 10000000');
+  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue, lifecycleRows };
 }
+
+// The default limit of the coordination rows of the full lifecycle report of a hold: a hold of
+// 600 s at 300 events/s has about 600,000 rows, which the generator must not read during a run.
+export const LIFECYCLE_ROWS = 100000;
 
 // The steady-state criteria of an open-loop hold and the limits of the disturbance signals
 // (RFC 0065). Null only records, as GATE_LIMIT does. The pilot proposes the values; a commit sets
@@ -452,6 +461,73 @@ WHERE
   AND g.consumer_group_name = ANY ($1::TEXT[])
 ORDER BY
   e.event_id;`;
+
+// The two log rates of an open-loop hold (RFC 0065), as counts in SQL, with the same rows as
+// lifecycleEventsQuery and lifecycleReport: assignments are the queued and assigned rows with a
+// consumer, and finalizations each finalized row, paired or not. $2 and $3 give the held span
+// [from, to) in ms since the epoch; $4 the lower bound of the full read, so rows is the number of
+// rows that lifecycleEventsQuery returns.
+export const lifecycleCountsQuery = `SELECT
+  COUNT(*) FILTER (WHERE e.event IN ('event queued', 'event assigned')
+    AND pg_catalog.uuid_extract_timestamp (e.event_id) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.uuid_extract_timestamp (e.event_id) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS assignments,
+  COUNT(*) FILTER (WHERE e.event = 'event finalized'
+    AND pg_catalog.uuid_extract_timestamp (e.event_id) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.uuid_extract_timestamp (e.event_id) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS finalizations,
+  COUNT(*)::INTEGER AS rows
+FROM
+  log AS e
+  CROSS JOIN LATERAL (
+    SELECT
+      normalize_lowercased_text (a.name) AS consumer_group_name
+    FROM
+      ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
+    WHERE
+      e.event IN ('event queued', 'event assigned')
+      AND a.consumer_id IS NOT NULL
+    UNION ALL
+    SELECT
+      normalize_lowercased_text (e.event_body ->> 'consumer_group_name')
+    WHERE
+      e.event NOT IN ('event queued', 'event assigned')) AS g
+WHERE
+  e.aggregate = 'system consumer coordination'
+  AND e.event IN ('event queued', 'event assigned', 'event confirmed', 'event finalized', 'event released', 'event recovered', 'event dead-lettered')
+  AND e.event_id >= event_id_lower_bound ($4::TIMESTAMPTZ)
+  AND g.consumer_group_name = ANY ($1::TEXT[]);`;
+
+// The records of the duration rule of an open-loop hold (RFC 0065), at the start and at the end
+// of the held span: the checkpointer row, the vacuum counts of log and consumer_queues over all
+// their partitions, and the size of the database.
+export const holdStatsQuery = `SELECT
+  (
+    SELECT
+      pg_catalog.to_jsonb(c)
+    FROM
+      pg_catalog.pg_stat_checkpointer AS c) AS checkpointer,
+  (
+    SELECT
+      pg_catalog.jsonb_object_agg(t.parent, t.counts)
+    FROM (
+      SELECT
+        p.parent,
+        pg_catalog.jsonb_build_object('autovacuum_count', SUM(s.autovacuum_count), 'autoanalyze_count', SUM(s.autoanalyze_count), 'vacuum_count', SUM(s.vacuum_count), 'analyze_count', SUM(s.analyze_count)) AS counts
+      FROM (
+        SELECT
+          'log' AS parent,
+          relid
+        FROM
+          pg_catalog.pg_partition_tree('log')
+        UNION ALL
+        SELECT
+          'consumer_queues',
+          relid
+        FROM
+          pg_catalog.pg_partition_tree('consumer_queues')) AS p
+        INNER JOIN pg_catalog.pg_stat_all_tables AS s ON s.relid = p.relid::OID
+      GROUP BY
+        p.parent) AS t) AS tables,
+  pg_catalog.pg_database_size(pg_catalog.current_database())::FLOAT8 AS database_bytes;`;
 
 const attemptEnds = { 'event released': 'released', 'event recovered': 'recovered', 'event dead-lettered': 'dead_lettered' };
 

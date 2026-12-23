@@ -10,10 +10,10 @@ import { postgresVersion, plv8Version } from './config.js';
 import { sqlFiles } from './format.js';
 import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
-import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, signalLimits as openLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, signalLimits as openLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
-import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, queueSize, quiet, runLoop, runSweep, sampleTimes } from './capacity-open.js';
+import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -267,6 +267,82 @@ async function lifecycleReports(test, lower, from, to)
   const reports = groups.map((group, index) => lifecycleReport(attempts, unpaired, { group, from, to, seconds: test.paces?.[index]?.[1] ?? 1, pace: test.paces?.[index] ?? null, timeline: test.timeline }));
   return { reports, finalized: attempts.filter(attempt => attempt.finalized_ms !== null).length };
 }
+// One query on the run database with a server-side statement timeout, so a slow read stops in
+// the server and does not block the next query of the connection.
+async function boundedQuery(text, values, ms)
+{
+  await client.query("BEGIN;");
+  try
+  {
+    await client.query(`SET LOCAL statement_timeout = ${Number(ms)};`);
+    const result = await client.query({ text, values, query_timeout: ms + 5000 });
+    await client.query("COMMIT;");
+    return result;
+  }
+  catch (error)
+  {
+    await client.query("ROLLBACK;").catch(() =>
+    {});
+    throw error;
+  }
+}
+// The log read of an open-loop hold (RFC 0065). The two log rates come from a count in SQL for
+// the held span [from, to). The full lifecycle report reads each coordination row of the hold
+// into the generator, so it runs only when the rows are at most --lifecycle-rows. The read
+// records its rows, its time and the memory of the generator before and after. An error of a
+// read gives a flag in the hold, not a failed run.
+async function openLogRead(test, lower, from, to)
+{
+  const groups = Array.from({ length: test.groups }, (_, group) => `capacity-group-${group}`);
+  const read = { rows: null, row_limit: options.lifecycleRows, log: null, count_ms: null, report_ms: null, memory_before: null, memory_after: null, reports: null, finalized: null, error: null };
+  const counted = performance.now();
+  try
+  {
+    const row = (await boundedQuery(lifecycleCountsQuery, [groups, from, to, lower], 30000)).rows[0];
+    read.rows = row.rows;
+    read.log = { assignments: row.assignments, finalizations: row.finalizations };
+  }
+  catch (error)
+  {
+    read.error = `count: ${error.message.slice(0, 250)}`;
+    return read;
+  }
+  finally
+  {
+    read.count_ms = performance.now() - counted;
+  }
+  if (read.rows > read.row_limit) return read;
+  const memory = () => (({ rss, heapUsed }) => ({ rss_bytes: rss, heap_used_bytes: heapUsed }))(process.memoryUsage());
+  read.memory_before = memory();
+  const started = performance.now();
+  try
+  {
+    const rows = (await boundedQuery(lifecycleEventsQuery, [groups, lower], 60000)).rows;
+    const { attempts, unpaired } = lifecycleAttempts(rows);
+    read.reports = groups.map((group, index) => lifecycleReport(attempts, unpaired, { group, from, to, seconds: test.paces?.[index]?.[1] ?? 1, pace: test.paces?.[index] ?? null, timeline: test.timeline }));
+    read.finalized = attempts.filter(attempt => attempt.finalized_ms !== null).length;
+  }
+  catch (error)
+  {
+    read.error = `report: ${error.message.slice(0, 250)}`;
+  }
+  read.report_ms = performance.now() - started;
+  read.memory_after = memory();
+  return read;
+}
+// The records of the duration rule at one time of a hold (RFC 0065), on the run database. An
+// error gives a record with the error, not a failed run.
+async function holdStats()
+{
+  try
+  {
+    return { at: new Date().toISOString(), ...(await client.query(holdStatsQuery)).rows[0] };
+  }
+  catch (error)
+  {
+    return { at: new Date().toISOString(), error: error.message.slice(0, 250) };
+  }
+}
 async function drainNotifications()
 {
   // Waiting work is notified only after a confirmation, so the drain can take longer.
@@ -283,9 +359,55 @@ async function drainNotifications()
     assert.equal(new Set(event.notices.map(notice => notice.channel)).size, context.expectedGroups, 'consumer channels are unique across fixture groups');
   }
 }
-function databaseUri(username, database)
+// The address of the database (RFC 0065, "Shared parts"): the bridge address of the container,
+// so docker-proxy is not in the query path. decideDatabasePath sets it at the start. With no
+// bridge address that answers, the run connects to the published port and has the flag
+// proxy_in_path.
+let bridgeHost = null;
+function connectionUri()
 {
   const uri = new URL(container.getConnectionUri());
+  if (bridgeHost)
+  {
+    uri.hostname = bridgeHost;
+    uri.port = '5432';
+  }
+  return uri.toString();
+}
+async function decideDatabasePath()
+{
+  const record = { path: 'proxy', address: null, flag: 'proxy_in_path', reason: null };
+  try
+  {
+    const networks = container.getNetworkNames();
+    const address = networks.length ? container.getIpAddress(networks[0]) : null;
+    if (!address) throw new Error('the container has no bridge address');
+    const uri = new URL(container.getConnectionUri());
+    uri.hostname = address;
+    uri.port = '5432';
+    const probe = new pg.Client({ connectionString: uri.toString(), connectionTimeoutMillis: 5000, query_timeout: 5000 });
+    try
+    {
+      await probe.connect();
+      await probe.query("SELECT\n  1;");
+    }
+    finally
+    {
+      await probe.end().catch(() =>
+      {});
+    }
+    bridgeHost = address;
+    Object.assign(record, { path: 'bridge', address: `${address}:5432`, flag: null });
+  }
+  catch (error)
+  {
+    record.reason = error.message.slice(0, 250);
+  }
+  return record;
+}
+function databaseUri(username, database)
+{
+  const uri = new URL(connectionUri());
   if (username) uri.username = username;
   uri.pathname = `/${database}`;
   return uri.toString();
@@ -568,7 +690,7 @@ async function measurePlans(test, variant, template, cloneSeconds)
 
 async function connectAdmin()
 {
-  admin = connect(container.getConnectionUri());
+  admin = connect(connectionUri());
   await admin.connect();
   await admin.query("SET statement_timeout = '15min';");
 }
@@ -954,7 +1076,7 @@ async function controlOn(test, connections, type, when)
 {
   context = newContext(test);
   const active = context;
-  const before = await sampleResources(), signalsBefore = signalCounters(openPairs);
+  const before = await sampleResources(), signalsBefore = signalCounters(openPairs, { slice: options.limits.cgroupParent });
   let events;
   if (type === 'closed')
   {
@@ -978,7 +1100,7 @@ async function controlOn(test, connections, type, when)
     await runLoop(loop, { clock: openClock, wait: openWait, stopAt: t0 + controlSeconds(type) * 1000, settled: openSettled(test, loop) });
     events = active.events.size;
   }
-  const after = await sampleResources(), signalsAfter = signalCounters(openPairs);
+  const after = await sampleResources(), signalsAfter = signalCounters(openPairs, { slice: options.limits.cgroupParent });
   context = null;
   return controlResult({ type, when, usecBefore: before?.usage_usec, usecAfter: after?.usage_usec, events, reference: controlReference.type === type ? controlReference.cpu_per_event : null,
     quiet: quiet(signalInterval(signalsBefore, signalsAfter)) });
@@ -1013,16 +1135,18 @@ async function openHold(test, count, variant, next, times, applies)
         while (openClock() < time) await openWait(Math.max(1, Math.min(1000, time - openClock())));
       };
       await until(at[0]);
-      const samples = [signalCounters(openPairs)];
+      const samples = [signalCounters(openPairs, { slice: options.limits.cgroupParent })];
       const cpu = process.cpuUsage();
       span.database_before = await sampleResources();
+      span.stats_before = await holdStats();
       for (const time of at.slice(1))
       {
         await until(time);
-        samples.push(signalCounters(openPairs));
+        samples.push(signalCounters(openPairs, { slice: options.limits.cgroupParent }));
       }
       await until(to);
       span.database_after = await sampleResources();
+      span.stats_after = await holdStats();
       const used = process.cpuUsage(cpu);
       span.generator_cores = (used.user + used.system) / 1e6 / ((to - from) / 1000);
       span.intervals = samples.slice(1).map((sample, index) => signalInterval(samples[index], sample));
@@ -1039,7 +1163,7 @@ async function openHold(test, count, variant, next, times, applies)
     assert.equal(stored.tokens, stored.count, 'no duplicate committed input tokens');
     // The clocks of the log are wall times: performance.timeOrigin moves a time of the records.
     const wall = time => performance.timeOrigin + time;
-    const groups = test.publish && test.groups ? (await lifecycleReports(test, lower, wall(from), wall(to))).reports : null;
+    const logRead = test.publish && test.groups ? await openLogRead(test, lower, wall(from), wall(to)) : null;
     const notices = [...active.events.values()].flatMap(event => event.notices.map(notice => notice.at));
     context = null;
     await closeDatabase(copy.database, copy.connections);
@@ -1047,15 +1171,21 @@ async function openHold(test, count, variant, next, times, applies)
     for (const type of options.control) controls.push(await openControl(test, count, variant, type, 'after'));
     const databaseCpu = cpuUse(span.database_before, span.database_after, report.environment.allocation);
     const hold = holdReport({ records: loop.records, from, to, rate: next.rate, lifecycle: test.lifecycle, criteria: steadyState, applies, intervals: span.intervals, controls: controlRatios(controls, controlReference),
-      limits: openLimits, generator: { cores: span.generator_cores, quota: report.environment.generator_cpu_quota }, database: { cores: databaseCpu?.cpu_seconds_per_second ?? null, cpus: report.environment.allocation.logical_cpus }, lagLimit: scheduleLagLimit });
+      limits: openLimits, generator: { cores: span.generator_cores, quota: report.environment.generator_cpu_quota }, database: { cores: databaseCpu?.cpu_seconds_per_second ?? null, cpus: report.environment.allocation.logical_cpus }, lagLimit: scheduleLagLimit,
+      invalid: stored.count !== active.events.size ? ['log_count_differs'] : [] });
     const flags = [...hold.flags];
+    if (report.environment.database_path?.flag) flags.push(report.environment.database_path.flag);
+    if (logRead?.error) flags.push(logRead.log ? 'lifecycle_report_failed' : 'lifecycle_count_failed');
     if (stored.count !== active.events.size) flags.push('log_count_differs');
     if (drain.abandoned) flags.push('drain_abandoned');
     if (!span.database_before || !span.database_after) flags.push('database_resource_counters_unavailable');
     const measurement = { ...hold, flags, workload: test, variant, writers: count, repetition: 1, reason: next.reason, queue, times, template, clone_seconds: cloneSeconds,
-      rates: fourRates({ records: loop.records, from, to, groups, notices }), drain, controls, generator_cpu_cores: span.generator_cores, database_resources: databaseCpu,
+      rates: fourRates({ records: loop.records, from, to, log: logRead ? logRead.log ?? { assignments: null, finalizations: null } : null, notices }),
+      duration: { stats_before: span.stats_before ?? null, stats_after: span.stats_after ?? null,
+        commits_per_10s: stepCounts(loop.records.filter(record => record.outcome === 'committed').map(record => record.done), t0, to),
+        finalizations_per_10s: stepCounts(loop.records.map(record => record.finalized), t0, to) }, drain, controls, generator_cpu_cores: span.generator_cores, database_resources: databaseCpu,
       verified: { stored: stored.count, events: active.events.size, queue_rows: queues.count, finalized: queues.finalized, late_commits: loop.records.filter(record => record.late_commit).length },
-      lifecycle: groups, error_examples: active.errors, consumer_errors: active.consumer_errors, intervals: span.intervals,
+      lifecycle: logRead, error_examples: active.errors, consumer_errors: active.consumer_errors, intervals: span.intervals,
       diagnostics: { held_from: new Date(wall(from)).toISOString(), held_to: new Date(wall(to)).toISOString() } };
     report.measurements.push(measurement);
     const { counts, rates } = measurement;
@@ -1196,6 +1326,9 @@ try
   // The CPU list of the generator and its CPU time (item 17, RFC 0061, R3), not strict.
   report.environment.generator = generatorRecord(expand(options.limits.cpuset) ?? []);
   // The checks before the database starts (SOP 0019). The report keeps their result.
+  // An open-loop run with a limit that it cannot judge stops before the database starts.
+  const refusals = options.rates ? openRefusals({ limits: openLimits, reference: controlReference, control: options.control }) : [];
+  if (refusals.length) throw new Error(`the open loop: ${refusals.join('; ')}`);
   report.environment.preflight = await preflight(options.limits);
   report.environment.isolation = report.environment.preflight.isolation.label;
   if (report.environment.preflight.problems.length) throw new Error(`the checks before the start failed: ${report.environment.preflight.problems.join('; ')}`);
@@ -1218,6 +1351,8 @@ try
       throw error;
     });
   report.database_limits = await verifyDatabaseContainer(container.getId(), options.limits);
+  report.environment.database_path = await decideDatabasePath();
+  console.log(`Database path: ${report.environment.database_path.path}${report.environment.database_path.address ? ` (${report.environment.database_path.address})` : ''}${report.environment.database_path.reason ? `: ${report.environment.database_path.reason}` : ''}`);
   console.log(`Benchmark cache: volume ${cacheVolume}`);
   await connectAdmin();
   // Copies from a stopped run.

@@ -121,18 +121,24 @@ export function openLoop({ rate, writers, queue = queueSize(rate), t0, clock, se
 
 // The counts of the arrivals that are scheduled in [from, to). offered = admitted + dropped, and
 // admitted = committed + rejected + failed + not_sent + in_flight. not_sent and in_flight are 0
-// after abandon(): the arrivals that the drain did not finish are failed.
-export function holdCounts(records, from, to)
+// after abandon(): the arrivals that the drain did not finish are failed. In a lifecycle
+// workload, a committed event that is not finalized after the drain is failed too (RFC 0065):
+// not_finalized counts these events, and committed does not include them. The outcome of the
+// record does not change, so the commit rate stays the same.
+export function holdCounts(records, from, to, lifecycle = false)
 {
   const span = records.filter(({ scheduled }) => scheduled >= from && scheduled < to);
   const count = test => span.filter(test).length;
+  const unfinished = ({ outcome, finalized }) => lifecycle && outcome === 'committed' && !Number.isFinite(finalized);
+  const notFinalized = count(unfinished);
   return {
     offered: span.length,
     admitted: count(({ outcome }) => outcome !== 'dropped'),
     dropped: count(({ outcome }) => outcome === 'dropped'),
-    committed: count(({ outcome }) => outcome === 'committed'),
+    committed: count(({ outcome }) => outcome === 'committed') - notFinalized,
     rejected: count(({ outcome }) => outcome === 'rejected'),
-    failed: count(({ outcome }) => outcome === 'failed'),
+    failed: count(({ outcome }) => outcome === 'failed') + notFinalized,
+    not_finalized: notFinalized,
     not_sent: count(({ outcome, sent }) => outcome === null && sent === null),
     in_flight: count(({ outcome, sent }) => outcome === null && sent !== null),
   };
@@ -284,17 +290,20 @@ export function controlLimits(controls)
 // controls: the S2 controls before and after the hold, each a ratio to the reference. limits:
 // { s1, s2, s3: { write_bytes, write_ops }, s4 }; a null limit only records. Each measure is the
 // largest value; the deviation of S2 is rounded to 9 decimals, so 0.98 is 0.02 from 1. The hold is
-// disturbed when one signal is above its limit.
+// disturbed when one signal is above its limit. A signal with a limit and no value (no interval,
+// or no control) is not known. An interval with an empty S4 record (no other container) gives an
+// S4 of 0; an interval with no S4 record gives an S4 that is not known.
 export function disturbance(intervals, controls, limits)
 {
-  // The largest value, or NaN when a value is not a finite number: then the signal is not known.
-  const largest = values => values.some(value => !Number.isFinite(value)) ? NaN : values.length ? Math.max(...values) : null;
+  // The largest value, or NaN when a value is not a finite number or the list is empty: then the
+  // signal is not known.
+  const largest = values => values.length && values.every(value => Number.isFinite(value)) ? Math.max(...values) : NaN;
   const signals = {
     s1: { measure: largest(intervals.flatMap(({ s1 }) => s1 ? Object.values(s1) : [NaN])), limit: limits.s1 },
     s2: { measure: largest(controls.map(ratio => Number.isFinite(ratio) ? Number(Math.abs(ratio - 1).toFixed(9)) : NaN)), limit: limits.s2 },
     s3_bytes: { measure: largest(intervals.map(({ s3 }) => s3?.write_bytes ?? NaN)), limit: limits.s3?.write_bytes ?? null },
     s3_ops: { measure: largest(intervals.map(({ s3 }) => s3?.write_ops ?? NaN)), limit: limits.s3?.write_ops ?? null },
-    s4: { measure: largest(intervals.flatMap(({ s4 }) => s4 ? Object.values(s4) : [NaN])), limit: limits.s4 },
+    s4: { measure: largest(intervals.flatMap(({ s4 }) => s4 && typeof s4 === 'object' ? Object.values(s4).length ? Object.values(s4) : [0] : [NaN])), limit: limits.s4 },
   };
   for (const signal of Object.values(signals))
   {
@@ -416,10 +425,12 @@ export function sweep(rates, holds, { now, deadline, holdMs, pilot = false })
 // finalizations; else the admissions less the commits. criteria and applies: the steady-state
 // criteria and the names that apply. intervals and controls: the input of disturbance, with
 // limits. generator: { cores, quota }, database: { cores, cpus }, and lagLimit for the flags.
-export function holdReport({ records, from, to, rate, lifecycle, criteria, applies, intervals = [], controls = [], limits, generator = {}, database = {}, lagLimit: lag = null })
+// invalid: the flags that make the hold not valid whatever its verdict, for example
+// log_count_differs (the log does not have the committed events).
+export function holdReport({ records, from, to, rate, lifecycle, criteria, applies, intervals = [], controls = [], limits, generator = {}, database = {}, lagLimit: lag = null, invalid = [] })
 {
   const span = records.filter(({ scheduled }) => scheduled >= from && scheduled < to);
-  const counts = holdCounts(records, from, to);
+  const counts = holdCounts(records, from, to, lifecycle);
   const latency = holdLatency(records, from, to);
   const committed = span.filter(({ outcome }) => outcome === 'committed');
   const [starts, ends] = lifecycle
@@ -432,9 +443,11 @@ export function holdReport({ records, from, to, rate, lifecycle, criteria, appli
   const judged = verdict(measures, criteria, applies);
   const flags = generatorFlags({ generatorCores: generator.cores ?? null, quota: generator.quota ?? null, lagP99: latency.schedule_lag.p99_ms, lagLimit: lag });
   const signals = disturbance(intervals, controls, limits);
-  const { result, disturbed } = holdResult({ passed: judged.passed, disturbed: signals.disturbed, unknown: signals.unknown });
+  const judgedResult = holdResult({ passed: judged.passed, disturbed: signals.disturbed, unknown: signals.unknown });
+  const { disturbed } = judgedResult;
+  const result = invalid.length ? 'not valid' : judgedResult.result;
   const limit = result === 'not held' ? limitOf({ flags, databaseCores: database.cores ?? null, databaseCpus: database.cpus ?? null, failed: judged.failed, dropped: counts.dropped }) : null;
-  return { kind: 'open', rate, counts, latency, open_work: points, measures, verdict: judged, flags, disturbance: signals, result, disturbed, limit };
+  return { kind: 'open', rate, counts, latency, open_work: points, measures, verdict: judged, flags, disturbance: signals, result, disturbed, limit, invalid };
 }
 
 // The limit of the drain after the stop, in ms: the queue of 1 s, the query timeout of 2 s of a
@@ -510,19 +523,40 @@ export function controlRatios(controls, reference)
 // The four rates of a hold (RFC 0065), in events per second of the held span [from, to), each
 // from its own count: the commits of the generator, the assignments of the log (each publication
 // gets its assignment), the notifications that the consumers got, and the finalizations of the
-// log. groups: the lifecycle reports of the groups for the same span, or null for a workload with
-// no consumer group. notices: the times of the notifications.
-export function fourRates({ records, from, to, groups = null, notices = [] })
+// log. log: the counts of the log in the same span, { assignments, finalizations }, from a count
+// in SQL; null for a workload with no consumer group. A count that is not known (null) gives a
+// null rate. notices: the times of the notifications.
+export function fourRates({ records, from, to, log = null, notices = [] })
 {
   const seconds = (to - from) / 1000;
   const inSpan = time => Number.isFinite(time) && time >= from && time < to;
-  const sum = stage => groups ? groups.reduce((total, group) => total + group[stage].count, 0) / seconds : null;
+  const rate = count => Number.isFinite(count) ? count / seconds : null;
   return {
     commits: records.filter(({ outcome, done }) => outcome === 'committed' && inSpan(done)).length / seconds,
-    assignments: sum('assignment'),
-    notifications: groups ? notices.filter(inSpan).length / seconds : null,
-    finalizations: sum('finalization'),
+    assignments: log ? rate(log.assignments) : null,
+    notifications: log ? notices.filter(inSpan).length / seconds : null,
+    finalizations: log ? rate(log.finalizations) : null,
   };
+}
+
+// The counts of the times in each step of step ms from `from`, up to `to`, for example the
+// commits of each 10 s from the start of the warm-up (the duration rule of RFC 0065). The last
+// step can be shorter; its ms gives its length.
+export function stepCounts(times, from, to, step = 10000)
+{
+  const steps = [];
+  for (let at = from; at < to; at += step) steps.push({ from_ms: at - from, ms: Math.min(step, to - at), count: 0 });
+  for (const time of times) if (Number.isFinite(time) && time >= from && time < to) steps[Math.floor((time - from) / step)].count++;
+  return steps;
+}
+
+// The refusals of an open-loop run before the database starts (RFC 0065). An S2 limit needs a
+// control of the reference type in CONTROL, or S2 is never known.
+export function openRefusals({ limits, reference, control = [] })
+{
+  const problems = [];
+  if (limits.s2 !== null && limits.s2 !== undefined && !control.includes(reference?.type)) problems.push(`S2 has a limit, but CONTROL (${control.join(',') || 'none'}) has no control of the reference type ${reference?.type ?? 'null'}`);
+  return problems;
 }
 
 // Runs the arrivals of an open loop to stopAt, then drains it (RFC 0065). clock gives the time in

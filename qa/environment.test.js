@@ -640,6 +640,16 @@ test('the disturbance signals S1, S3 and S4 from the files of the host (RFC 0065
     // A container that is new in the interval counts from 0.
     const fresh = signalInterval({ ...before, others: {} }, after);
     assert.deepEqual(fresh.s3, { write_bytes: 500_000 + 8192, write_ops: 1 + 2 });
+    // With no slice, or a slice that cannot be read, the other containers are not known: S3 and
+    // S4 are null, so the interval is not quiet.
+    for (const slice of [null, 'missing.slice'])
+    {
+      const blind = signalCounters(pairs, { slice, root, cpuFiles: cpus, stat: () => procStat({ 4: 160, 12: 150, 5: 0, 13: 0 }) });
+      assert.equal(blind.others, null, String(slice));
+      const unknown = signalInterval(before, { ...blind, at_ms: 10_000 });
+      assert.equal(unknown.s3, null);
+      assert.equal(unknown.s4, null);
+    }
   }
   finally
   {

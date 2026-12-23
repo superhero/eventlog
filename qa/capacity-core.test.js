@@ -653,7 +653,7 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
 {
   const base = ['--profile', 'capacity', '--only', 'lifecycle-independent', '--writers', '8'];
   assert.deepEqual(capacityOptions([...base, '--rates', '50,100,100', '--hold-seconds', '600', '--warm-seconds', '60', '--control', '25,closed', '--queue', '0']),
-    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0 });
+    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0, lifecycleRows: 100000 });
   assert.deepEqual(capacityOptions(base).rates, null);
   assert.deepEqual(capacityOptions([]).control, []);
   for (const [args, message] of [
@@ -667,9 +667,11 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
     [[...base, '--rates', '50', '--control', 'open'], /control must be/u],
     [[...base, '--rates', '50', '--queue', '1.5'], /queue must be/u],
     [[...base, '--hold-seconds', '600'], /need rates/u],
+    [[...base, '--lifecycle-rows', '10'], /lifecycle-rows need rates/u],
+    [[...base, '--rates', '50', '--lifecycle-rows', '1.5'], /lifecycle-rows must be/u],
     [[...base, '--queue', '10', '--control', 'closed'], /control, queue need rates/u],
   ]) assert.throws(() => capacityOptions(args), message, JSON.stringify(args));
-  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null });
+  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null });
 });
 
 test('the criteria and the signal limits have no value before the pilot; S4 has its fixed limit', () =>
