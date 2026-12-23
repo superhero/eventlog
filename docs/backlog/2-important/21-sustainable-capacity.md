@@ -9,10 +9,11 @@ the open-loop workload and the steady-state criteria, but no criterion has a val
   [issue #13](https://github.com/superhero/eventlog/issues/13)
 - **Blocks:**
   - `cpu-and-ram-profiles`
-- **Started:** 2026-12-22. Steps 1 to 3, the open-loop runner of step 4 and `--runner-cpuset`
-  in the local adapter are done; continue with the smoke of step 4 (database `4,12`, generator
-  `5,13`). Not built yet: the connection to the bridge address of the database
-  (`environment.database_path`).
+- **Stopped:** 2026-12-23, the cycle reached its limit of 2 hours (SOP 0020). Step 4 is done:
+  the open-loop runner, `--runner-cpuset` in the local adapter, and the smoke (run `0638f21e`,
+  tag `run/cap21-smoke`, passed). Continue with the connection to the bridge address of the
+  database (`environment.database_path`, flag `proxy_in_path`), then the pilot of step 5 on
+  `4,12` and `5,13`.
 - **Next step:** Continue with the first step of "Order" (in the notes) that has no commit. The
   method is in RFC 0065, "Parallel runs".
 - **Done when:** each criterion has a value that is committed before the first measured run,

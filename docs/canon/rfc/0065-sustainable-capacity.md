@@ -154,6 +154,16 @@ A hold is `disturbed` when one signal is above its limit. Each measure is the la
   signal is not valid, as a disturbed one. A passed hold stays held.
 - Records only: the frequency each second, the thermal counters, and the I/O pressure of the
   database.
+- S1 and the tick (smoke of 2026-12-23, run `0638f21e`, commit `a86619a`, tag
+  `run/cap21-smoke`): one interval of 5 s gave S1 = -0.045 for the database pair `4,12` at 0.37
+  CPU, and 0.39 for the generator pair `5,13` at 0.07 CPU. A negative S1 is possible, because
+  `/proc/stat` counts the busy time in ticks of 10 ms, by sampling, and `cpu.stat` counts the CPU
+  time of the container exactly. The error is relative to the CPU time of the container, so it is
+  large on a short interval and on a pair with little CPU time. The pilot uses intervals of 10 s,
+  and `sampleTimes` drops a last interval below 1 s. The pilot records the range of S1 in the
+  quiet intervals of each pair. Its limit is 2 times the largest quiet value, so it includes this
+  noise. If the noise of a pair is so large that the limit is not useful, the pilot record says
+  so, and S1 of that pair only records.
 
 | Hold                                 | Result                                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
