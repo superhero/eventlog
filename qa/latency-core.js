@@ -60,8 +60,9 @@ export function passedCalls(calls, { shared, release = null, end } = {})
 // blocking_pids }] }. writer is the index of the writer, or null for another backend.
 const waitOf = backend => backend.wait_event_type ? `${backend.wait_event_type}:${backend.wait_event}` : null;
 
-// The class of a window: passed, or the most frequent wait event of the root backends (the
-// active writers that wait for no lock), or none. A tie takes the first name in sort order.
+// The class of a window: passed, or the most frequent wait of the root backends (the active
+// writers that wait for no other backend), or none. A root on a CPU (no wait event) counts as
+// none, and a Lock wait does not count. A tie takes the first name in sort order.
 export function windowClass(calls, samples, options = {})
 {
   if (passedCalls(calls, options).length) return 'passed';
@@ -70,8 +71,8 @@ export function windowClass(calls, samples, options = {})
   {
     for (const backend of sample.backends)
     {
-      const wait = waitOf(backend);
-      if (backend.writer === null || backend.state !== 'active' || backend.blocking_pids.length || wait === null) continue;
+      const wait = waitOf(backend) ?? 'none';
+      if (backend.writer === null || backend.state !== 'active' || backend.blocking_pids.length || wait.startsWith('Lock:')) continue;
       counts.set(wait, (counts.get(wait) ?? 0) + 1);
     }
   }
@@ -81,17 +82,26 @@ export function windowClass(calls, samples, options = {})
 
 // The backend that blocks a call, from the first sample in the open time of the call where its
 // writer waits for another backend, with the wait of that backend (null: no wait event, so it
-// runs on a CPU). null when no sample names one.
+// runs on a CPU). The sampler sends its query at at_ms and has the result read_ms later, so a
+// sample counts only when the two times are in the open time. The chain of blocking backends is
+// followed to a backend that waits for no other. null when no sample names one.
 export function blockerOf(call, samples, end)
 {
   const until = call.ended ?? end;
   for (const sample of samples)
   {
-    if (sample.at_ms < call.submitted || sample.at_ms > until) continue;
+    if (sample.at_ms < call.submitted || sample.at_ms + (sample.read_ms ?? 0) > until) continue;
     const own = sample.backends.find(backend => backend.writer === call.writer);
     if (!own?.blocking_pids.length) continue;
-    const blocker = sample.backends.find(backend => backend.pid === own.blocking_pids[0]);
-    if (blocker) return { at_ms: sample.at_ms, pid: blocker.pid, writer: blocker.writer, state: blocker.state, wait: waitOf(blocker) };
+    const seen = new Set([own.pid]);
+    let blocker = sample.backends.find(backend => backend.pid === own.blocking_pids[0]);
+    while (blocker?.blocking_pids.length && !seen.has(blocker.pid))
+    {
+      seen.add(blocker.pid);
+      const next = blocker.blocking_pids[0];
+      blocker = sample.backends.find(backend => backend.pid === next);
+    }
+    if (blocker && !blocker.blocking_pids.length) return { at_ms: sample.at_ms, pid: blocker.pid, writer: blocker.writer, state: blocker.state, wait: waitOf(blocker) };
   }
   return null;
 }
