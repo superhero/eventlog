@@ -10,10 +10,8 @@ latency smoke can fail again while a WAL flush stalls.
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Questions for the
   developer", M21, and "Test of the checkpoint before each window";
   [issue #27](https://github.com/superhero/eventlog/issues/27)
-- **Next step:** The developer decides M21 of RFC 0061. The options: (a) A latency reference
-  only with no other run on sds-01. (b) A disk of its own for the database (a change on
-  sds-01). (c) A label for each latency result with neighbors as an upper bound.
-  Recommendation: (c) for the daily runs, and (a) for a reference.
+- **Started:** 2026-12-24
+- **Next step:** Run V1 and V2 of RFC 0061 ("Runs of the verification"), and record them.
 - **Done when:**
   - RFC 0061 records the decision of M21, and SOP 0019 has the rule that follows from it.
   - The cause of the slow WAL flushes is recorded in RFC 0061, or the RFC records why the
