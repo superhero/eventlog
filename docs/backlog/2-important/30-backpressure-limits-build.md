@@ -7,8 +7,6 @@ starts no assignment pass.
 - **Source:** [RFC 0069](../../canon/rfc/0069-lifecycle-measurements-and-backpressure-limits.md);
   issues [#25](https://github.com/superhero/eventlog/issues/25) and
   [#26](https://github.com/superhero/eventlog/issues/26)
-- **Blocked by:**
-  - `backpressure-limits-decision`
 - **Blocks:**
   - `backpressure-prefetch-benchmark`
 - **Next step:** Build the decided limits by SOP 0004, SOP 0002, SOP 0011 and SOP 0021.

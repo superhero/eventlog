@@ -1660,7 +1660,9 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
 ### Open for the developer
 
 - The design, after the evidence.
-- Accept or reject the runs of 2026-12-12 and 2026-12-13. **Recommendation (Claude Code):**
-  accept part B, and keep part A as history, because RFC 0062 replaced its read.
+- The runs of 2026-12-12 and 2026-12-13. **Decided by Claude Code (2026-12-24)**, because the
+  developer delegated the questions that need no input of the developer: part B is accepted.
+  Part A stays as history, because RFC 0062 replaced its read. The developer did not review
+  this decision, and can change it.
 - The pacer values of RFC 0058 (round sleep, run length, schedule form) wait for this
   section.

@@ -1,7 +1,7 @@
 # RFC 0069: Lifecycle measurements and backpressure limits
 
 2026-12-22 · Developer and Claude Code · Outcome: measurements built (issue #24); the
-backpressure limits are open, the developer decides (issues #25 and #26)
+backpressure limits decided by Claude Code (2026-12-24, issues #25 and #26), not built
 
 ## Job
 
@@ -168,6 +168,19 @@ Each recommendation is the recommendation of Claude Code, not an answer of the d
 | 7   | How to count                             | A: count the rows under the group lock; unfinished is unconfirmed plus ongoing, and each end frees a slot once. B: stored counters.                                                                                                                                                                                                            | A, and B only if the measurement needs it. A draining consumer keeps its ongoing work in a group count.                |
 | 8   | Defaults                                 | Decide after the benchmark of issue #26: unconfirmed 1, ongoing at the declared capacity, and no unfinished limit, against an unfinished limit of 4.                                                                                                                                                                                           | Decide after the benchmark.                                                                                            |
 | 9   | The admin read of the paces              | A: no change; a comment tells the limit. B: `statistics_read_paces` takes a rolling peak from the log events. C: a new read of the three stages.                                                                                                                                                                                               | B, after a measurement of its cost.                                                                                    |
+
+### Decisions of 2026-12-24 (Claude Code)
+
+The developer delegated the open questions of this RFC that need no input of the developer
+(session of 2026-12-24: "if there is things you think you can work though without my input?
+if so then pls do"). Claude Code decided the points below. The developer did not review them,
+and can change each one.
+
+- **Questions 1 to 7 and 9:** the recommendation of the table.
+- **Question 8:** after the benchmark of issue #26, as recommended. Until then no new limit
+  applies by default: unconfirmed stays 1, and `ongoing` and `unfinished` are not set.
+- **Condition for question 6:** the build stops when the control of its `bench-micro` step is
+  not from 0.98 to 1.02 (the item `backpressure-limits-build`).
 
 ### Work
 

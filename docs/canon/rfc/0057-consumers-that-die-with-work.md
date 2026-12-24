@@ -285,6 +285,16 @@ and a new connection with backoff after a loss, as a new consumer.
     reason. (d) A bulk handle. **Recommendation (Claude Code):** (a). S6 shows that the list,
     the statistics and one call for each dead letter are sufficient at this size.
 
+**Decision of questions 10 to 12 (Claude Code, 2026-12-24).** The developer delegated the open
+questions that need no input of the developer (session of 2026-12-24: "if there is things you
+think you can work though without my input? if so then pls do"). The developer did not review
+these decisions, and can change each one.
+
+- **Question 10: (b).** `stop({ timeoutMilliseconds })` (backlog `consumer-stop-time-limit`).
+- **Question 11: (a).** No time limit in the system. The handbook gets the procedure (the same
+  item).
+- **Question 12: (a).** Build nothing.
+
 ## Decision (developer, 2026-12-08)
 
 - Each subscription has a recovery mode, with three values:

@@ -8,11 +8,11 @@ The guide for option E is written. Option G is built: the SDK helper `startConsu
 crash of the server. Options B, F and H have a result and a recommendation (questions 10 to 12).
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md)
-- **Next step:** The subtask recovery-options-decision.
+- **Next step:** The subtask `consumer-stop-time-limit`.
 - **Done when:** each subtask is done or dropped.
 - **Estimate:**
-  - Process time: the subtask recovery-options-decision.
-  - AI work: the subtask recovery-options-decision.
+  - Process time: the subtask consumer-stop-time-limit.
+  - AI work: the subtask consumer-stop-time-limit.
 
 Item 1 of "Recommendation and order of work" (R3, R5, R6) belongs to each consumer, outside
 this repository.

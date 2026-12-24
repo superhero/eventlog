@@ -2,7 +2,8 @@
 
 2026-12-09 to 2026-12-21 · Developer and Claude Code · Outcome: first version built
 (2026-12-09); benchmarks measured (2026-12-11); the local database reset (2026-12-16); build
-settings and runtime settings decided (2026-12-21, issue #22), the design is open
+settings and runtime settings decided (2026-12-21, issue #22), the design decided by Claude Code
+(2026-12-24), not built
 
 ## Proposal
 
@@ -993,13 +994,13 @@ RFC 0030. Scenario 2 cannot pass without it.
 
 ### Evidence
 
-| Scenario                                                     | Expected result                                                                                                                                                                                           | Exists now                                                                                                                                         | Missing                                                                                 | Possible under ADR A03                                                         |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| 1. Build two times, then change only a batch limit           | The second build gives the same routine definitions. After the change, each batch path accepts the new limit and refuses a batch above it. The other definitions do not change.                           | `qa-build` uses the defaults only (`Makefile:28-32`). `loadSettings` takes `root` and `environment` (`src/config/settings.js:266`)                 | The render step, and a fixture outside the root                                         | Yes                                                                            |
-| 2. Upgrade, apply again, replay with other local settings    | The second upgrade appends no event. The replay gives the recorded definitions and jobs. A registered subscription keeps its recovery mode and limit. A group with no match gets the documented fallback. | The replay check. The append stores the recovery defaults in the body (`lineage/0008:129-134`). The fallback is at `lineage/0177:3-10`             | An upgrade step. A replay with a kernel from other settings                             | The replay: yes. The upgrade needs the upgrade step ("Open for the developer") |
-| 3. A highest row limit below the request of the portal       | A supported configuration shows each consumer, and no list is cut with no message. A combination that is not compatible fails before the deployment.                                                      | `src/portal/server/api.ts:202` asks for 10000, with no probe row as at `src/portal/server/api.ts:183` and `:209`. The handbook range is 1 to 10000 | A read in pages, or a build check that fails                                            | Yes                                                                            |
-| 4. A runtime change, then a pair of values that is not valid | Only the intended runtime state changes. Input that is not valid changes nothing, through the CLI and through the database entry point. The CLI output tells applied changes from pending changes.        | One transaction in the CLI (`src/config/cli.js:72-89`). The output gives the changed keys and a parameter report                                   | "Applied" and "pending" in the output. The same result through `system_settings_change` | Yes                                                                            |
-| 5. Change the pacer back-off                                 | The expected pauses, calculated apart from the function, change with the fixture. The default timing scenario of issue #23 gives the same result.                                                         | Fixed pauses in `qa/pacer-back-off.js:66` and `tests/pgtap/pacer.sql:103-104`                                                                      | Expected pauses that come from the fixture, not from the function                       | Yes                                                                            |
+| Scenario                                                     | Expected result                                                                                                                                                                                           | Exists now                                                                                                                                         | Missing                                                                                 | Possible under ADR A03                                                          |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1. Build two times, then change only a batch limit           | The second build gives the same routine definitions. After the change, each batch path accepts the new limit and refuses a batch above it. The other definitions do not change.                           | `qa-build` uses the defaults only (`Makefile:28-32`). `loadSettings` takes `root` and `environment` (`src/config/settings.js:266`)                 | The render step, and a fixture outside the root                                         | Yes                                                                             |
+| 2. Upgrade, apply again, replay with other local settings    | The second upgrade appends no event. The replay gives the recorded definitions and jobs. A registered subscription keeps its recovery mode and limit. A group with no match gets the documented fallback. | The replay check. The append stores the recovery defaults in the body (`lineage/0008:129-134`). The fallback is at `lineage/0177:3-10`             | An upgrade step. A replay with a kernel from other settings                             | The replay: yes. The upgrade needs the upgrade step ("Decisions of 2026-12-24") |
+| 3. A highest row limit below the request of the portal       | A supported configuration shows each consumer, and no list is cut with no message. A combination that is not compatible fails before the deployment.                                                      | `src/portal/server/api.ts:202` asks for 10000, with no probe row as at `src/portal/server/api.ts:183` and `:209`. The handbook range is 1 to 10000 | A read in pages, or a build check that fails                                            | Yes                                                                             |
+| 4. A runtime change, then a pair of values that is not valid | Only the intended runtime state changes. Input that is not valid changes nothing, through the CLI and through the database entry point. The CLI output tells applied changes from pending changes.        | One transaction in the CLI (`src/config/cli.js:72-89`). The output gives the changed keys and a parameter report                                   | "Applied" and "pending" in the output. The same result through `system_settings_change` | Yes                                                                             |
+| 5. Change the pacer back-off                                 | The expected pauses, calculated apart from the function, change with the fixture. The default timing scenario of issue #23 gives the same result.                                                         | Fixed pauses in `qa/pacer-back-off.js:66` and `tests/pgtap/pacer.sql:103-104`                                                                      | Expected pauses that come from the fixture, not from the function                       | Yes                                                                             |
 
 ### Self-hosted PostgreSQL and RDS
 
@@ -1057,7 +1058,26 @@ rule 6):
 After a deployment, a change of a build setting needs `deriver_log`, not `writer_setting`
 (ADR C04, ADR B04). This is the owner of a build setting.
 
-### Open for the developer
+### Decisions of 2026-12-24 (Claude Code)
+
+The developer delegated the open questions of this RFC that need no input of the developer
+(session of 2026-12-24: "if there is things you think you can work though without my input?
+if so then pls do"). Claude Code decided the points below. The developer did not review them,
+and can change each one.
+
+- **Pacer run length:** B1. **Form of the pacer schedule:** (a), integer minutes that divide 60.
+  The round sleep, the run length and the schedule can still change with the design of RFC
+  0035, "Event-driven pacing (issue #30, 2026-12-22)".
+- **Values that the baseline does not place:** each recommendation of "Map of each value".
+- **Identifiers, old config files and a key that moves to `build`:** recommendations 1 to 4 of
+  "Identity and migration".
+- **Render step:** R1. **Upgrade step:** the narrow step, for routines only.
+- **Capacity baseline:** it does not block the item. The comparison of the rendered definitions
+  is the evidence.
+
+The list below is the state before these decisions.
+
+### Open for the developer (before 2026-12-24)
 
 - the pacer run length ("Pacer run length"), recommendation B1
 - the form of the pacer schedule ("Job timing"), recommendation (a)
@@ -1076,4 +1096,4 @@ checked when `make check` runs. The benchmarks ran on 2026-12-11.
 On 2026-12-21 the developer decided that each policy value is central, as a build setting by
 default or as a runtime setting, with the baseline of "Build settings and runtime settings
 (2026-12-21)" (issue #22). The hot-path values become build settings, with no lookup in a
-call. The design of the build stays open: "Open for the developer" lists the decisions.
+call. "Decisions of 2026-12-24 (Claude Code)" gives the design of the build.
