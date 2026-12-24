@@ -2237,8 +2237,7 @@ async function rootsReads(client, size, measuredRounds)
   await client.query("SET work_mem = '256MB';");
   await client.query("SET maintenance_work_mem = '256MB';");
   await rootsReadLog(client, 'qa_roots_read_log', size);
-  // B from the log; C and D from B. The minimum and the maximum of a NUMERIC are taken on its
-  // text, which sorts in the same order in the C collation.
+  // B from the log; C and D from B.
   for (const [name, variant] of [['qa_roots_read_b', 'b'], ['qa_roots_read_c', 'c'], ['qa_roots_read_d', 'd']])
   {
     const { create, indexes } = rootsTables(name, variant, true);

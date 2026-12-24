@@ -252,7 +252,7 @@ async function waitForPacer(needed)
   }
   return false;
 }
-// The assignment times of each paced group, in milliseconds, from the event IDs of the stored
+// The assignment times of each paced group, in milliseconds, from the recorded times of the stored
 // "event queued" and "event assigned" events that list a consumer for it (RFC 0035).
 async function pacedTimes(test)
 {

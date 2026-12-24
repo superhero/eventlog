@@ -42,7 +42,7 @@ every payload form it can be sent.
    work at once. Quote the channel, so that its name keeps its case:
 
    ```sql
-   LISTEN "consumer_6f1c…";
+   LISTEN "consumer_4711";
    ```
 
 4. **Register** the connection in its group with `writer_log` or
@@ -53,7 +53,7 @@ every payload form it can be sent.
    ```
 
    A failure raises an error (SOP 0009). Group names are normalized. The consumer is online from
-   the time in the returned `event_id`, and gets the group's oldest waiting event. A new
+   the time of the event of the returned `event_id`, and gets the group's oldest waiting event. A new
    connection is a new consumer. After a restart, the old consumer stays registered until
    it is unregistered. The append entry point rejects `consumer registered`.
 
@@ -200,7 +200,7 @@ every payload form it can be sent.
    ```sql
    CALL consumers_confirm_with_retry('billing', '<event_id>', NULL);
    CALL log_insert_with_retry('system consumer coordination', 'billing', 'event finalized', '1.0',
-     '{"event_id": "<event_id>", "consumer_group_name": "billing", "consumer_id": "6f1c…"}'::JSONB, NULL);
+     '{"event_id": "<event_id>", "consumer_group_name": "billing", "consumer_id": "4711"}'::JSONB, NULL);
    ```
 
    Each call raises an error if the event is not assigned to this consumer in that group,
@@ -248,7 +248,7 @@ every payload form it can be sent.
    on its channel when that call commits. Its payload is a JSON object, not an array:
 
    ```json
-   {"event": "consumer unregistered", "event_id": "…", "consumer_group_name": "billing", "consumer_id": "6f1c…", "connection_id": "…"}
+   {"event": "consumer unregistered", "event_id": "…", "consumer_group_name": "billing", "consumer_id": "4711", "connection_id": "…"}
    ```
 
    `connection_id` is the connection that unregistered the consumer. The group is `null` when

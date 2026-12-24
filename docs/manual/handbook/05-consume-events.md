@@ -350,7 +350,7 @@ text, the payload, to each connection that listens on a named channel. The consu
 the notifications after a `LISTEN` command on its channel.
 
 - **Channel:** the name of the channel is `consumer_<consumer_id>`. Quote the name,
-  because the consumer ID has hyphens.
+  because it can have a point: an event ID is a decimal number.
   - ```sql
     LISTEN "consumer_<consumer_id>";
     ```
