@@ -79,6 +79,7 @@ Feature: The plan of each make target
       | bench-micro       | MEMORY=4                                | --memory 4                                   |
       | bench-latency     | OUTPUT=out.json                         | npm run qa:latency -- --output out.json      |
       | bench-latency     | BASELINE=base.json                      | --baseline base.json                         |
+      | bench-latency     | CLASS=reference                         | --class reference                            |
       | bench-latency     | CPUSET=4,12                             | --cpuset 4,12                                |
       | bench-latency     | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench-latency     | CPU=2                                   | --cpu 2                                      |
@@ -143,6 +144,7 @@ Feature: The plan of each make target
       | bench-micro   |                                | --memory           |
       | bench-latency |                                | --output           |
       | bench-latency |                                | --baseline         |
+      | bench-latency |                                | --class            |
       | bench-latency |                                | --cpuset           |
       | bench-latency |                                | --cgroup-parent    |
       | bench-latency |                                | --cpu              |

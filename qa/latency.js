@@ -1,7 +1,7 @@
 import pg from 'pg';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { cpus, loadavg, totalmem } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -9,8 +9,10 @@ import { sqlFiles } from './format.js';
 import { databaseLimits } from './capacity-core.js';
 import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, runCommit, sliceName } from './environment.js';
+import { cgroupDirectory, cgroupRoot, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, runCommit, signalCounters, signalInterval, sliceName } from './environment.js';
 import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, lateAt, lateCalls, longCall, longEvents, serverEvents, walChanges, windowClass } from './latency-core.js';
+import { attributeWindow, comparisonProof, databaseDevice, diskChange, diskCounters, referenceRefusal, runStatus, timingLoopNs, trust, writesPer10s, MIN_FLUSH_SAMPLES, REFERENCE_LIMITS, SLOW_FLUSH_MS, TIMING_LOOP_NS } from './latency-class.js';
+import { watchNeighbors } from './run-neighbors.js';
 import { serverLog } from './server-log.js';
 
 // Whole writes in paired measurement windows (tests/event-latency.feature, first rule), then
@@ -22,6 +24,12 @@ import { serverLog } from './server-log.js';
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const output = option('--output') ?? `.agents/benchmarks/latency/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const baselineFile = option('--baseline');
+// CLASS=reference asks for a reference (RFC 0061, T7). It does not set the class: the run refuses
+// the start when the host cannot give one, and fails when its evidence does not give one.
+const classAsked = option('--class');
+if (process.argv.includes('--class') && classAsked !== 'reference') throw new Error(`--class: "${classAsked}" is not reference, the only class that a run can ask for`);
+// The label of the containers of this run. Each other value is another run (T1).
+const runId = process.env.QA_RUN_ID || `latency-${randomUUID()}`;
 // The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is also
 // set. Without them, it has the project limits.
 const cpuset = cpuList(option('--cpuset'));
@@ -106,7 +114,7 @@ const percentile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length 
 const median = values => percentile([...values].sort((a, b) => a - b), 0.5);
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-let container, admin, readCounters;
+let container, admin, readCounters, device = null, readSignals = () => null;
 const uri = database =>
 {
   const address = new URL(container.getConnectionUri());
@@ -147,6 +155,11 @@ async function prepareTemplates()
       if (result.exitCode) throw new Error(`${file}: initialization failed\n${result.output}`);
     }
   }
+  // The time of each WAL flush (RFC 0061, T2), only when the clock is fast enough (T3). The
+  // setting is of this container, and the restart of cronDatabase loads it.
+  const loop = await container.exec(['sh', '-c', 'PATH="$PATH:$(pg_config --bindir)" pg_test_timing -d 1']);
+  walTiming = { loop_ns: loop.exitCode ? null : timingLoopNs(loop.output), limit_ns: TIMING_LOOP_NS };
+  if (walTiming.loop_ns !== null && walTiming.loop_ns <= TIMING_LOOP_NS) await admin.query("ALTER SYSTEM SET track_wal_io_timing = 'on';");
   await cronDatabase('postgres');
   // pg_walinspect reads the WAL of the cluster for the test of the checkpoint before each
   // window (item 17). It is in the database postgres, so the templates and copies stay the same.
@@ -204,13 +217,14 @@ const CHECKPOINTER = "SELECT\n  num_timed::FLOAT8 AS num_timed,\n  num_requested
 // wal_sync in pg_stat_wal: the WAL rows of pg_stat_io give the syncs.
 const WAL = "SELECT\n  pg_catalog.pg_current_wal_insert_lsn()::TEXT AS lsn,\n  c.redo_lsn::TEXT AS redo_lsn,\n  c.checkpoint_time,\n  EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - c.checkpoint_time)::FLOAT8 AS checkpoint_age_s,\n  pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_insert_lsn(), c.redo_lsn)::FLOAT8 AS bytes_since_redo,\n  w.wal_records::FLOAT8 AS wal_records,\n  w.wal_fpi::FLOAT8 AS wal_fpi,\n  w.wal_bytes::FLOAT8 AS wal_bytes,\n  w.wal_buffers_full::FLOAT8 AS wal_buffers_full,\n  i.writes,\n  i.write_time,\n  i.fsyncs,\n  i.fsync_time\nFROM\n  pg_catalog.pg_control_checkpoint() AS c,\n  pg_catalog.pg_stat_wal AS w,\n  (\n    SELECT\n      SUM(s.writes)::FLOAT8 AS writes,\n      SUM(s.write_time)::FLOAT8 AS write_time,\n      SUM(s.fsyncs)::FLOAT8 AS fsyncs,\n      SUM(s.fsync_time)::FLOAT8 AS fsync_time\n    FROM\n      pg_catalog.pg_stat_io AS s\n    WHERE\n      s.object = 'wal') AS i;";
 let walIoTiming = null;
+let walTiming = null;
 let walinspectError = null;
 async function windowCounters(client)
 {
   const { rows: [checkpointer] } = await client.query(CHECKPOINTER);
   // A failed read of the WAL gives its error: a record never fails the run.
   const wal = await client.query(WAL).then(({ rows: [row] }) => ({ ...row, checkpoint_time: row.checkpoint_time?.toISOString() ?? null }), error => ({ error: error.message }));
-  return { database: await readCounters(), host: hostCounters(limits, { span: false }), checkpointer, wal };
+  return { database: await readCounters(), host: hostCounters(limits, { span: false }), checkpointer, wal, signals: readSignals() };
 }
 // The change of each number from before to after, or null when one value is not a number.
 const changes = (before, after) => Object.fromEntries(Object.keys(after ?? {}).filter(key => typeof after[key] === 'number' || typeof before?.[key] === 'number').map(key => [key, typeof after[key] === 'number' && typeof before?.[key] === 'number' ? after[key] - before[key] : null]));
@@ -256,6 +270,23 @@ async function walRecord(database, before, after)
 // The state, the wait event, the blocking backends and the locks of each backend of the
 // database copy, read by the sampler while a call is late.
 const SAMPLE = "SELECT\n  a.pid,\n  a.backend_type,\n  a.state,\n  a.wait_event_type,\n  a.wait_event,\n  pg_catalog.pg_blocking_pids(a.pid) AS blocking_pids,\n  (\n    SELECT\n      pg_catalog.json_agg(pg_catalog.json_build_object('locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, 'waitstart', l.waitstart, 'relation', l.relation, 'objid', l.objid, 'transactionid', l.transactionid))\n    FROM\n      pg_catalog.pg_locks AS l\n    WHERE\n      l.pid = a.pid\n  ) AS locks\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  (a.pid = ANY ($1::INTEGER[])\n    OR a.datname = pg_catalog.current_database())\n  AND a.pid <> pg_catalog.pg_backend_pid();";
+
+// The counters of the device of the database, on the host (RFC 0061, T2), or null.
+const readDisk = () =>
+{
+  if (!device) return null;
+  try
+  {
+    return diskCounters(readFileSync('/proc/diskstats', 'utf8'), device);
+  }
+  catch
+  {
+    return null;
+  }
+};
+// A backend keeps its counters of pg_stat_io for up to 1 s. This call reports them at its end, so
+// the change of a window has the flushes of that window only. It runs outside the window.
+const reportStatistics = writers => Promise.all(writers.map(writer => writer.query('SELECT\n  pg_catalog.pg_stat_force_next_flush();')));
 
 let copies = 0;
 // Every checked measurement, so a failed run still reports the measurements before it.
@@ -318,10 +349,21 @@ async function measure({ template, condition, design, event, payload, engine })
     }
     const results = writers.map(() => ({ latencies: [], delays: [], ids: [], drained: 0, late: 0, failed: 0, canceled: 0, errors: [], pending: false }));
     let sequence = 1;
+    await deadline(reportStatistics(writers), PREPARATION_MS, 'WAL counters before the window');
     const countersBefore = await deadline(windowCounters(sampler), PREPARATION_MS, 'counters before the window');
     // Each call of the window, with its times in ms from the start (qa/latency-core.js).
     const calls = [];
     const samples = [];
+    // The reads of the device: each 10 ms, and at the end of each late call.
+    const reads = [];
+    const disk = { read_ms: 0 };
+    const diskRead = at =>
+    {
+      const began = performance.now();
+      const counters = readDisk();
+      if (counters) reads.push({ at_ms: at, ...counters });
+      disk.read_ms += performance.now() - began;
+    };
     const pids = writers.map(writer => writer.processID);
     let sampling = null;
     let samplerErrors = 0;
@@ -330,11 +372,13 @@ async function measure({ template, condition, design, event, payload, engine })
     const startedAt = new Date().toISOString();
     const cpuStart = process.cpuUsage();
     const start = performance.now();
+    diskRead(0);
     // While a call is late, the sampler reads the backends each 10 ms, at most 100 times. A
     // window with no late call gets only the timer.
     const timer = setInterval(() =>
     {
       const now = performance.now() - start;
+      diskRead(now);
       if (sampling || samples.length >= MAX_SAMPLES || !calls.some(entry => entry.ended === null && lateAt(entry, now, condition.hold || null))) return;
       sampling = sampler.query(SAMPLE, [pids]).then(({ rows }) =>
       {
@@ -383,6 +427,7 @@ async function measure({ template, condition, design, event, payload, engine })
           result.pending = false;
           const completed = performance.now();
           entry.ended = completed - start;
+          if (lateAt(entry, entry.ended)) diskRead(entry.ended);
           if (completed <= windowEnd)
           {
             result.latencies.push(completed - submitted); result.ids.push(id);
@@ -401,6 +446,7 @@ async function measure({ template, condition, design, event, payload, engine })
         {
           result.pending = false;
           entry.ended = performance.now() - start;
+          diskRead(entry.ended);
           entry.error = error.code ?? error.message;
           // 57014: the statement timeout canceled the call.
           if (error.code === '57014') result.canceled++;
@@ -414,20 +460,30 @@ async function measure({ template, condition, design, event, payload, engine })
     const cpu = process.cpuUsage(cpuStart);
     const cpuElapsed = performance.now() - start;
     clearInterval(timer);
+    diskRead(cpuElapsed);
     await sampling;
     loopDelay.disable();
     const unfinished = results.filter(result => result.pending).length;
+    // The end of its connection gives an unfinished call an error that is not its cause, so the
+    // attribution reads the call as it was at the end of the drain.
+    const openCalls = new Set(calls.filter(entry => entry.ended === null));
     // An unfinished call ends with its connection, before the checks.
     if (unfinished) await Promise.allSettled(writers.map(close));
     await Promise.allSettled(loops);
     await release;
     if (releaseError) throw releaseError;
+    if (!unfinished) await deadline(reportStatistics(writers), PREPARATION_MS, 'WAL counters after the drain');
     const countersAfter = await deadline(windowCounters(sampler), PREPARATION_MS, 'counters after the drain');
     // The WAL record of the window (item 17).
     const wal = { writers: condition.writers, before: countersBefore.wal, after: countersAfter.wal, ...await walRecord(database, countersBefore.wal, countersAfter.wal) };
     // The cause search (item 17): the late and failed calls, the class of the window, and the
     // long events with their blockers. An unfinished call counts to the end of the drain.
     const search = { shared: condition.shared, release: lockHold, end: WINDOW_MS + DRAIN_MS };
+    // The attribution of the long events to the disk (RFC 0061, T4).
+    const attribution = attributeWindow(calls.map(entry => openCalls.has(entry) ? { ...entry, ended: null, error: null } : entry), samples, reads, search);
+    const changesOfWindow = windowChanges(countersBefore, countersAfter);
+    const { fsyncs, fsync_time: fsyncMs } = changesOfWindow.wal;
+    const others = countersBefore.signals && countersAfter.signals ? signalInterval(countersBefore.signals, countersAfter.signals) : null;
     const recorded = calls.filter(entry => entry.error !== null || entry.ended === null || lateCalls([entry], search).length);
     const elapsed = (Math.min(performance.now(), windowEnd) - start) / 1000;
     // Every reported successful append has exactly one committed event in its aggregate.
@@ -468,7 +524,13 @@ async function measure({ template, condition, design, event, payload, engine })
       window_class: windowClass(calls, samples, search),
       long_events: longEvents(calls, samples, search).map(({ writer, submitted, ended, error, class: cls, blocker }) => ({ writer, submitted, ended, error, class: cls, blocker })),
       sampler: { samples: samples.length, errors: samplerErrors, pids, records: samples },
-      window_changes: { ...windowChanges(countersBefore, countersAfter), event_loop_delay_max_ms: loopDelay.max / 1e6 },
+      disk: {
+        limited: attribution.disk_limited, failure_limited: attribution.failure_disk_limited, events: attribution.events,
+        wal_fsyncs: fsyncs, wal_fsync_ms: fsyncMs, wal_mean_fsync_ms: fsyncs > 0 && fsyncMs !== null ? fsyncMs / fsyncs : null,
+        device: reads.length ? diskChange(reads[0], reads.at(-1)) : null, reads: reads.length, read_ms: disk.read_ms,
+        others: others && { ms: others.ms, writes: others.s3, cpu: others.s4 },
+      },
+      window_changes: { ...changesOfWindow, event_loop_delay_max_ms: loopDelay.max / 1e6 },
       wal,
       // The raw samples, in milliseconds, for each writer.
       raw: { latencies_ms: results.map(result => round(result.latencies)), client_delays_ms: results.map(result => round(result.delays)) },
@@ -490,6 +552,7 @@ function validity(measurements, ratios, condition)
   else if ((Math.max(...ratios) - Math.min(...ratios)) / middle > LIMITS.paired_ratio_spread) reasons.push('paired ratio spread above 20 %');
   if (measurements.some(m => m.client_delay_p95_ms > LIMITS.client_delay_p95_ms)) reasons.push('p95 client delay above 1 ms');
   if (measurements.some(m => m.load_generator_cpu >= LIMITS.load_generator_cpu)) reasons.push('load generator at 90 % of one core or more');
+  if (measurements.some(m => m.disk.limited)) reasons.push('a long event limited by the disk (RFC 0061, T4)');
   if (condition.hold)
   {
     if (measurements.some(m => Math.abs(m.lock_hold_ms - HOLD_MS) > LIMITS.lock_hold_deviation_ms)) reasons.push('lock hold more than 10 ms from 250 ms');
@@ -504,7 +567,8 @@ function validity(measurements, ratios, condition)
 function checkMeasurement(m, condition)
 {
   completed.push(m);
-  if (m.failed || m.canceled || m.unfinished) throw new Error(`write failures in the valid workload: ${m.failed} failed, ${m.canceled} canceled, ${m.unfinished} unfinished (${m.errors.join(', ')})`);
+  // The cause goes with the error. A failure that the disk explains stays a failure (T5).
+  if (m.failed || m.canceled || m.unfinished) throw Object.assign(new Error(`write failures in the valid workload: ${m.failed} failed, ${m.canceled} canceled, ${m.unfinished} unfinished (${m.errors.join(', ')})${m.disk.failure_limited ? ', each one limited by the disk (RFC 0061, T4)' : ''}`), { disk_limited: m.disk.failure_limited === true });
   if (condition.hold && !(m.lock_waiters > 0)) throw new Error('no writer waited for the held aggregate lock');
 }
 
@@ -609,12 +673,43 @@ const serverRecord = async () =>
   }
 };
 // The environment block and its reader stay outside the try, so a failed run keeps them.
-let report, checks, environmentBlock, environment;
+const source = () => runCommit(process.env, args => execFileSync('git', args, { encoding: 'utf8' }));
+let report, checks, environmentBlock, environment, watch, signalsStart = null;
 // The raw samples make the report large, so it has no indentation.
 const save = () =>
 {
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report));
+};
+// The evidence of the class at the end of the run, and the trust block of the report (T1). The
+// records of a failed run stay, but it has the class "none".
+const judge = async failure =>
+{
+  const watched = watch ? await watch.stop() : { neighbors: null, error: 'the run stopped before the watch' };
+  const block = report.environment;
+  const signalsEnd = signalsStart ? readSignals() : null;
+  const interval = signalsStart && signalsEnd ? signalInterval(signalsStart, signalsEnd) : null;
+  const outcome = runStatus({ failure, problems: block.problems ?? [], diskLimitedWindows: completed.filter(m => m.disk.limited).length });
+  report.status = outcome.status;
+  report.trust = trust({
+    status: outcome.status, completed: failure === null, problems: block.problems ?? null,
+    isolation: block.isolation ?? null, isolation_end: block.isolation_end?.label ?? null,
+    generator: block.generator ? { label: block.generator.label, shared: block.generator.shared } : null,
+    neighbors: watched.neighbors, neighbors_error: watched.error, dirty: report.dirty ?? null,
+    neighbor_cpu_share: block.neighbors?.neighbor_cpu_share ?? null, package_throttles_per_minute: block.neighbors?.package_throttles_per_minute ?? null,
+    other_writes_per_10s: writesPer10s(interval),
+    unmeasured_windows: completed.filter(m => m.disk.wal_fsync_ms === null || m.disk.device === null).length,
+  });
+  return outcome;
+};
+const printTrust = () =>
+{
+  const { trust: { class: cls, reasons }, status } = report;
+  console.log(`Status: ${status}. Class: ${cls}${reasons.length ? ` (${reasons.join('; ')})` : ''}`);
+  completed.forEach((m, index) =>
+  {
+    if (m.disk.limited) console.log(`DISK-LIMITED: measurement ${index + 1} (${m.engine} ${m.design}, started ${m.started_at})`);
+  });
 };
 try
 {
@@ -625,8 +720,15 @@ try
   // reasons, and starts no database.
   checks = await preflight(limits);
   if (checks.problems.length) throw new Error(`the checks before the start failed: ${checks.problems.join('; ')}`);
+  watch = await watchNeighbors(runId);
+  if (classAsked)
+  {
+    const { neighbors } = watch.now();
+    const reasons = referenceRefusal({ isolation: checks.isolation.label, generator: generatorRecord(expand(limits.cpuset) ?? []), neighbors, dirty: source().dirty });
+    if (reasons.length) throw new Error(`a reference is not possible now: ${reasons.join('; ')}. Start again when the cause is gone, or run without CLASS=reference for an upper bound`);
+  }
   container = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'bench_base', username: 'bench_admin', password: 'qa-only' })
-    .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'latency' })
+    .withLabels({ 'eventlog.qa.run': runId })
     .withStartupTimeout(120000)
     // The setting on the command line would win over ALTER SYSTEM, so pg_cron moves with ALTER SYSTEM.
     .withCommand(['postgres'])
@@ -637,15 +739,21 @@ try
   // stops before a measurement. The counters come from the host, or from the database when the
   // host files are not visible (issue #17).
   readCounters = counterReader({ id: container.getId(), cgroupParent: limits.cgroupParent, client: admin });
+  const directory = cgroupDirectory(container.getId(), limits.cgroupParent);
+  if (directory) device = databaseDevice(readFileSync(join(directory, 'io.stat'), 'utf8'));
   environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
   const environmentStart = await environment();
   environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, generator: generatorRecord(expand(limits.cpuset) ?? []), start: environmentStart };
+  // The CPU time and the writes of the other cgroups (S3 and S4 of RFC 0065). They need the slice.
+  const generatorDirectory = environmentBlock.generator.cgroup ? join(cgroupRoot(), environmentBlock.generator.cgroup) : null;
+  if (limits.cpuset && limits.cgroupParent && directory && generatorDirectory) readSignals = () => signalCounters({ [limits.cpuset]: directory, [environmentBlock.generator.cpus]: generatorDirectory }, { slice: limits.cgroupParent });
+  signalsStart = readSignals();
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   report = {
     // The commit, and true in dirty when the run used code that is not committed: from the
     // adapter in a runner with no git, else from git.
-    ...runCommit(process.env, args => execFileSync('git', args, { encoding: 'utf8' })),
+    ...source(),
     source_sha256: { sql: sqlFiles('sql').concat(sqlFiles('lineage')).map(file => hash(file)).reduce((all, one) => createHash('sha256').update(all + one).digest('hex'), ''), ajv_bundle: hash('build/ajv.sql'), avro_bundle: hash('build/avro.sql') },
     packages: Object.fromEntries(['ajv', 'avro-js', 'pg'].map(name => [name, JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8')).version])),
     database: await versions(),
@@ -658,6 +766,9 @@ try
     cause_search: { late_ms: LATE_MS, held_late_ms: HELD_LATE_MS, long_ms: LONG_MS, pass_margin_ms: PASS_MARGIN_MS, sample_interval_ms: SAMPLE_INTERVAL_MS, max_samples: MAX_SAMPLES },
     // The WAL times of pg_stat_io are counted only when this is on (item 17).
     track_wal_io_timing: walIoTiming,
+    // The limits of the trust rules (RFC 0061, T1 to T4), and the device that they read.
+    trust_limits: { reference: REFERENCE_LIMITS, slow_flush_ms: SLOW_FLUSH_MS, min_flush_samples: MIN_FLUSH_SAMPLES, wal_timing: walTiming },
+    disk_device: device,
     walinspect_error: walinspectError,
   };
   report.whole_writes = await deadline(wholeWrites(), LATENCY_FEATURE_MS, 'the whole-write rule');
@@ -672,13 +783,22 @@ try
   await finishEnvironment(limits, report.environment, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
   finishGenerator(report.environment, limits);
   report.server_log = await serverRecord();
+  const outcome = await judge(null);
+  if (report.historical_ajv) report.historical_ajv.proof = comparisonProof(report.trust.class, baseline.report.trust?.class ?? null);
   save();
   for (const comparison of report.whole_writes) console.log(`whole writes ${comparison.condition.name}: cached/uncached median ${comparison.median_ratio.toFixed(3)} (${comparison.min_ratio.toFixed(3)} to ${comparison.max_ratio.toFixed(3)})${comparison.conclusive ? '' : ` inconclusive: ${comparison.reasons.join('; ')}`}`);
   for (const workload of report.engines) console.log(`engines ${workload.condition.name}: Avro/Ajv median ${workload.median_engine_ratio.toFixed(3)} (${workload.min_engine_ratio.toFixed(3)} to ${workload.max_engine_ratio.toFixed(3)})${workload.conclusive ? '' : ` inconclusive: ${workload.reasons.join('; ')}`}`);
   console.log(`Report: ${output}`);
   // The report stays, so the reader sees the cause of a problem.
   for (const problem of report.environment.problems) console.error(`ENVIRONMENT PROBLEM: ${problem}`);
-  if (report.environment.problems.length) process.exitCode = 1;
+  printTrust();
+  if (report.historical_ajv && !report.historical_ajv.proof.proof) console.log(`The comparison with ${baseline.file} is not a proof: ${report.historical_ajv.proof.reasons.join('; ')}`);
+  process.exitCode = outcome.exit;
+  if (classAsked && report.trust.class !== classAsked)
+  {
+    console.error(`CLASS=${classAsked} was asked, and the evidence gives the class "${report.trust.class}"`);
+    process.exitCode = 1;
+  }
 }
 
 catch (error)
@@ -694,12 +814,15 @@ catch (error)
     finishGenerator(report.environment, limits);
     Object.assign(report, { error: error.message, completed_measurements: completed, duration_s: (performance.now() - startedAt) / 1000 });
     if (container) report.server_log = await serverRecord();
+    await judge({ disk_limited: error.disk_limited === true });
     save();
+    printTrust();
     console.error(`Partial report: ${output}`);
   }
 }
 finally
 {
+  await watch?.stop();
   await admin?.end().catch(() => undefined);
   await container?.stop();
 }

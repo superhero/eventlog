@@ -80,28 +80,35 @@ export function windowClass(calls, samples, options = {})
   return sorted.length ? sorted[0][0] : 'none';
 }
 
+// The backend that the call of a writer waits for in one sample: the chain of blocking backends is
+// followed to a backend that waits for no other, which can be the backend of the writer itself.
+// null when the sample does not name one.
+export function rootBackend(sample, writer)
+{
+  const seen = new Set();
+  let backend = sample.backends.find(one => one.writer === writer);
+  while (backend?.blocking_pids.length && !seen.has(backend.pid))
+  {
+    seen.add(backend.pid);
+    const next = backend.blocking_pids[0];
+    backend = sample.backends.find(one => one.pid === next);
+  }
+  return backend && !backend.blocking_pids.length ? backend : null;
+}
+
 // The backend that blocks a call, from the first sample in the open time of the call where its
 // writer waits for another backend, with the wait of that backend (null: no wait event, so it
 // runs on a CPU). The sampler sends its query at at_ms and has the result read_ms later, so a
-// sample counts only when the two times are in the open time. The chain of blocking backends is
-// followed to a backend that waits for no other. null when no sample names one.
+// sample counts only when the two times are in the open time. null when no sample names one.
 export function blockerOf(call, samples, end)
 {
   const until = call.ended ?? end;
   for (const sample of samples)
   {
     if (sample.at_ms < call.submitted || sample.at_ms + (sample.read_ms ?? 0) > until) continue;
-    const own = sample.backends.find(backend => backend.writer === call.writer);
-    if (!own?.blocking_pids.length) continue;
-    const seen = new Set([own.pid]);
-    let blocker = sample.backends.find(backend => backend.pid === own.blocking_pids[0]);
-    while (blocker?.blocking_pids.length && !seen.has(blocker.pid))
-    {
-      seen.add(blocker.pid);
-      const next = blocker.blocking_pids[0];
-      blocker = sample.backends.find(backend => backend.pid === next);
-    }
-    if (blocker && !blocker.blocking_pids.length) return { at_ms: sample.at_ms, pid: blocker.pid, writer: blocker.writer, state: blocker.state, wait: waitOf(blocker) };
+    if (!sample.backends.find(backend => backend.writer === call.writer)?.blocking_pids.length) continue;
+    const blocker = rootBackend(sample, call.writer);
+    if (blocker) return { at_ms: sample.at_ms, pid: blocker.pid, writer: blocker.writer, state: blocker.state, wait: waitOf(blocker) };
   }
   return null;
 }

@@ -183,7 +183,7 @@ bench-micro: qa-build
 	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY)) $(if $(NEIGHBOR),--neighbor $(NEIGHBOR))
 
 bench-latency: qa-build
-	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) \
+	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) $(if $(CLASS),--class $(CLASS)) \
 		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
 
 # The filter of docker volume ls matches any part of a name, so the case keeps only the names
@@ -703,14 +703,17 @@ PERFORMANCE
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and
       load from other sessions moves them more than a small step changes.
-  make bench-latency [OUTPUT=file] [BASELINE=file] [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
+  make bench-latency [OUTPUT=file] [BASELINE=file] [CLASS=reference] [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
       Compares whole writes in paired 3-second windows, in a disposable
       server: the cached validator against find_function on every append,
       then Ajv against Avro (event-latency.feature and
       schema-validation-latency.feature). Each measurement runs on a new copy
       of a template database. BASELINE is an earlier report, read only, as
       the historical Ajv results. About 12 minutes. CPUSET, CGROUP_PARENT,
-      CPU and MEMORY set the database container, as in make bench.
+      CPU and MEMORY set the database container, as in make bench. The report
+      gives its class, reference or upper bound, from its evidence.
+      CLASS=reference refuses the start when another QA run uses the host,
+      and fails when the evidence does not give a reference (SOP 0019).
 
       When: to compare validation designs, when no other load runs on the
       machine.
