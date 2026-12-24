@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import type { AddressInfo, Server, Socket } from 'node:net';
 import pg from 'pg';
 import { After, Given, Then, When } from 'quickpickle';
 import { inject } from 'vitest';
@@ -23,7 +25,7 @@ interface Wait
   released: boolean;
 }
 
-type Mode = 'none' | 'finalize' | 'hold' | 'hold and fail' | 'long statement' | 'fail' | 'fatal';
+type Mode = 'none' | 'finalize' | 'hold' | 'hold and fail' | 'hang' | 'long statement' | 'fail' | 'fatal';
 
 interface HelperState
 {
@@ -46,6 +48,9 @@ interface HelperState
   releasing: boolean;
   // The connection whose createClient stops the helper, and the stop that it started.
   stopAtConnection?: number;
+  // A server that accepts a connection and never answers, for the next connection of the helper,
+  // and the sockets that it accepted.
+  silent?: { server: Server; sockets: Socket[] };
   // The count of the waits and of the online reports when the test ended a connection.
   mark: { waits: number; online: number };
 }
@@ -157,6 +162,16 @@ async function handle(
       });
       return;
     }
+    // A hung handler: it confirms, and then ignores its stop signal. Only the end of the
+    // scenario releases it.
+    case 'hang':
+      await sdk.consumersConfirmWithRetry(context.client, state.group, notification.eventId);
+      await new Promise<void>(resolve =>
+      {
+        state.held.push({ ...call, release: resolve });
+        if (state.releasing) resolve();
+      });
+      return;
     case 'long statement':
       await sdk.consumersConfirmWithRetry(context.client, state.group, notification.eventId);
       // Only the first attempt runs the long statement. The next attempt finalizes, so the
@@ -188,8 +203,12 @@ async function start(
       const address = new URL(uri);
       address.password = state.wrongPasswords > 0 ? 'wrong' : 'qa-only';
       if (state.wrongPasswords > 0) state.wrongPasswords -= 1;
+      if (state.silent) address.port = String((state.silent.server.address() as AddressInfo).port);
+      if (state.silent) address.hostname = '127.0.0.1';
       const client = new pg.Client({
         ...sdk.consumerClientDefaults,
+        // The helper waits for the silent server with no limit, so only the stop can end it.
+        ...state.silent ? { connectionTimeoutMillis: 0 } : {},
         connectionString: address.toString(),
         statement_timeout: 30_000,
         lock_timeout: 5000,
@@ -814,6 +833,8 @@ After(async (world: SdkWorld) =>
   if (!state) return;
   state.releasing = true;
   for (const held of state.held) held.release();
+  for (const socket of state.silent?.sockets ?? []) socket.destroy();
+  state.silent?.server.close();
   await state.consumer?.stop();
 });
 
@@ -845,4 +866,88 @@ When('the test ends the connection of the helper during the stop', async (world:
   const owner = await world.as('owner');
   const result = await owner.query<{ ended: boolean }>('SELECT pg_catalog.pg_terminate_backend (a.pid, 10000) AS ended FROM connections AS c JOIN pg_catalog.pg_stat_activity AS a ON a.pid = c.pg_backend_pid AND a.backend_start = c.pg_backend_start WHERE c.connection_id = $1', [consumerId]);
   assert.deepEqual(result.rows.map(row => row.ended), [true], `the server process of consumer ${consumerId} did not end`);
+});
+
+Given('the helper starts in group {string}, with a handler that confirms each event and then ignores its stop signal', async (world: SdkWorld) =>
+{
+  await started(world, 'hang');
+});
+
+// The stop of the scenario. A second stop returns the same promise, so the state keeps the
+// first one.
+When('the application starts to stop the helper with a time limit of {int} milliseconds', (world: SdkWorld, timeoutMilliseconds: number) =>
+{
+  const state = helper(world);
+  assert.ok(state.consumer, 'the helper did not start');
+  const stopping = state.consumer.stop({ timeoutMilliseconds }).then(() => void (state.stopped = true));
+  state.stopping ??= stopping;
+});
+
+When('the application stops the helper with a time limit of {float} milliseconds', async (world: SdkWorld, timeoutMilliseconds: number) =>
+{
+  const { consumer } = helper(world);
+  assert.ok(consumer, 'the helper did not start');
+  await world.attempt(() => consumer.stop({ timeoutMilliseconds }));
+});
+
+Then('the stop fails with a RangeError', (world: SdkWorld) =>
+{
+  const error = world.error();
+  assert.ok(error instanceof RangeError, `the stop failed with ${errorText([error])}`);
+});
+
+Then('the stop signal of the handler aborts, with a ConsumerStopTimeoutError of {int} milliseconds', (world: SdkWorld, milliseconds: number) =>
+{
+  const call = last(helper(world).calls, 'handler call');
+  const reason = call.context.signal.reason as unknown;
+  assert.ok(reason instanceof sdk.ConsumerStopTimeoutError, `the reason is ${errorText([reason])}`);
+  assert.deepEqual([reason.consumerId, reason.timeoutMilliseconds], [call.context.consumerId, milliseconds]);
+});
+
+Then('onError got only that error', (world: SdkWorld) =>
+{
+  const state = helper(world);
+  const reason = last(state.calls, 'handler call').context.signal.reason as unknown;
+  assert.equal(state.errors.length, 1, `onError got ${errorText(state.errors)}`);
+  assert.equal(state.errors[0], reason);
+});
+
+Then('onError got the lost connection, and then the time limit of the stop', (world: SdkWorld) =>
+{
+  const { errors } = helper(world);
+  assert.deepEqual(errors.map(error => (error as Error).name), ['ConsumerConnectionLostError', 'ConsumerStopTimeoutError'], `onError got ${errorText(errors)}`);
+});
+
+Then('onError got no error, and the stop signal of the held event is not aborted', (world: SdkWorld) =>
+{
+  const state = helper(world);
+  assert.deepEqual(state.errors, [], `onError got ${errorText(state.errors)}`);
+  assert.equal(last(state.held, 'held event').context.signal.aborted, false);
+});
+
+// The confirmed event is a dead letter of the consumer of the helper.
+Then('the event is a dead letter of the consumer of the helper in group {string}', async (world: SdkWorld, group: string) =>
+{
+  const reader = await world.as('reader');
+  let seen: sdk.DeadLetter[] = [];
+  await until(async () => (seen = await sdk.consumerQueueReadDeadLetters(reader, { groupFilter: world.name(group) })).length > 0, () => 'the dead-letter list is empty');
+  assert.deepEqual(seen.map(letter => [letter.eventId, letter.consumerId, letter.consumerConfirmedQueuedEvent instanceof Date]), [[world.id, last(helper(world).online, 'online report').consumerId, true]]);
+});
+
+Given('the next connection of the helper goes to a server that does not answer', async (world: SdkWorld) =>
+{
+  const sockets: Socket[] = [];
+  const server = createServer(socket =>
+  {
+    socket.on('error', () => undefined);
+    sockets.push(socket);
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  helper(world).silent = { server, sockets };
+});
+
+Given('the helper waits for the answer of that server', async (world: SdkWorld) =>
+{
+  const { silent } = helper(world);
+  await until(() => (silent?.sockets.length ?? 0) > 0, () => 'the helper did not connect to the server that does not answer');
 });

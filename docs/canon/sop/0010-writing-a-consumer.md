@@ -237,9 +237,15 @@ every payload form it can be sent.
    ```
 
    Unregister on the consumer's connection. `stop()` of the SDK helper unregisters each
-   group, waits for the handlers, then closes the connection. The consumer row
-   stays, with its offline time. Work that the consumer did not confirm waits again, in its
-   place in the publication order, and goes to the next free consumer of the group. Confirmed work stays
+   group, waits for the handlers, then closes the connection. With
+   `stop({ timeoutMilliseconds })`, it waits at most that time. Then it aborts the stop signal
+   and closes the connection, so the recovery mode applies to the confirmed work (step 4). Set
+   the limit below the time that your platform gives a process to stop, and exit after the
+   stop.
+
+   The consumer row stays, with its offline time. Work that the consumer did not confirm waits
+   again, in its place in the publication order, and goes to the next free consumer of the
+   group. Confirmed work stays
    with the consumer. The append entry point rejects `consumer unregistered`.
 
    Another connection can unregister the consumer, for example an administrator with

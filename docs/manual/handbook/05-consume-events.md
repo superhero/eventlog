@@ -461,7 +461,8 @@ A confirmation also fails if the queued event is already confirmed. A finalizati
 fails if the queued event is not confirmed, or is already finalized.
 
 The system has no time limit for a confirmation or for a finalization. While the
-connection of the consumer is open, the queued event stays with the consumer.
+connection of the consumer is open, the queued event stays with the consumer (see "A hung
+consumer").
 
 - The unconfirmed list returns the latency of each unconfirmed queued event
   (see chapter 4, "Read from projections").
@@ -564,6 +565,58 @@ Rules for the event recovery:
   connection of the consumer group closes, or accept the defaults for that time.
 - **Unregister:** an unregister releases queued events (see "Releases"). A release is not a
   recovery, so it does not count.
+
+### A hung consumer
+
+A hung consumer keeps its connection open, but its processing does not end. The system does
+not find it: a long processing looks the same to the system. Thus the ongoing queued event
+stays with the consumer until its connection closes. Set a time limit for the processing in
+the consumer.
+
+An operator needs these roles:
+
+- **`reader_consumer_queue`:** to read the ongoing list.
+- **`reader_log`:** to read the `connection registered` event of the consumer.
+- **`pg_read_all_stats` and `pg_signal_backend`:** to find and end the connection. They are
+  roles of PostgreSQL. Only a superuser can end the connection of a superuser.
+
+> [!WARNING]
+> The end of a connection does not stop the process of the consumer. Its side effect can
+> continue. With `DLQ_RECOVERY`, a second side effect can then start at the same time. Stop the
+> process of the consumer, if you can.
+
+Do these steps:
+
+1. Find the queued event in the ongoing list, and keep its `consumer_id`:
+
+   ```sql
+   SELECT event_id, consumer_id, consumer_confirmed_queued_event
+   FROM consumer_queue_read_ongoing(group_filter => 'billing');
+   ```
+
+2. Compare the confirmation time with the longest time that the processing can take. If the
+   processing can still be correct, wait.
+3. Stop the process of the consumer. Its connection then closes.
+4. If you cannot stop the process, end its connection. The consumer ID is the event ID of the
+   `connection registered` event, which holds the process ID and the start time of the
+   connection:
+
+   ```sql
+   SELECT pg_catalog.pg_terminate_backend(a.pid)
+   FROM event_read('<consumer_id>') AS e
+   JOIN pg_catalog.pg_stat_activity AS a
+     ON a.pid = (e.event_body ->> 'pg_backend_pid')::INTEGER
+     AND a.backend_start = (e.event_body ->> 'pg_backend_start')::TIMESTAMPTZ;
+   ```
+
+   The result is one row with true. If there is no row, the connection is already closed.
+5. Read the ongoing list again. The queued event is not there with the same `consumer_id`.
+
+The recovery mode then applies to all unfinished queued events of the consumer, in each of its
+consumer groups (see "Recovery modes"). The connection watcher starts this within about one of
+its intervals.
+
+An unregister does not help, because the ongoing queued events stay with the consumer.
 
 ## Dead letters
 

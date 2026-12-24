@@ -5,8 +5,8 @@ recovery modes (see "Decision"); the chaos test is built (question 8); the conne
 watcher is a loop (run e, 2026-12-09); option E is E1, E2 rejected (question 5,
 2026-12-14), and its guide is written (2026-12-19); option G is built in the SDK
 (2026-12-19); the chaos test covers a graceful stop, a hung consumer and a crash of the
-server, and B, F and H have a result and a recommendation (2026-12-21, questions 10 to 12); the
-other options are open
+server (2026-12-21); the stop has a time limit, the handbook has the procedure for a hung
+consumer, and B and H get no build (2026-12-24, questions 10 to 12); option C is rejected
 
 ## Problem
 
@@ -161,8 +161,8 @@ and a new connection with backoff after a loss, as a new consumer.
 5. Option D, with the SDK option.
 6. Option G in the SDK. Built: `startConsumer` ("Option G: the consumer helper").
 7. Options C, F and H, if the chaos test still shows a need. Result (2026-12-21): see
-   "Graceful stop, hung consumer, long side effect and restart". The developer decides B, F
-   and H (questions 10 to 12).
+   "Graceful stop, hung consumer, long side effect and restart". B, F and H are decided
+   (questions 10 to 12).
 
 ## Benchmarks and tests
 
@@ -290,9 +290,9 @@ questions that need no input of the developer (session of 2026-12-24: "if there 
 think you can work though without my input? if so then pls do"). The developer did not review
 these decisions, and can change each one.
 
-- **Question 10: (b).** `stop({ timeoutMilliseconds })` (backlog `consumer-stop-time-limit`).
-- **Question 11: (a).** No time limit in the system. The handbook gets the procedure (the same
-  item).
+- **Question 10: (b).** `stop({ timeoutMilliseconds })`. Built ("The time limit of the stop").
+- **Question 11: (a).** No time limit in the system. The handbook has the procedure (chapter 5,
+  "A hung consumer").
 - **Question 12: (a).** Build nothing.
 
 ## Decision (developer, 2026-12-08)
@@ -417,7 +417,8 @@ Limits:
   of 1 s). node-postgres cannot set the interval or the count, and has no
   `tcp_user_timeout`. A statement that waits for a silent server waits for the limit of the
   operating system. The helper adds no heartbeat.
-- `stop()` has no time limit. A handler that does not end blocks it (option F, question 10).
+- `stop()` without a time limit waits for a handler that does not end. Since 2026-12-24, it
+  takes a time limit ("The time limit of the stop").
 - The helper does not wait for the handlers of a lost connection before it connects again.
 - A new connection can register before the old server process ends. Then the connection
   watcher finds the closure within about one interval, not the registration.
@@ -1477,6 +1478,54 @@ lint` passed, and a parallel experiment loaded the workstation.
 
 AI work, from the usage records: about 650k tokens to the first review (plan 257k,
 implementation 343k, review about 50k). The estimate was 550k to 900k tokens.
+
+### The time limit of the stop (Claude Code, 2026-12-24)
+
+Questions 10 (b) and 11 (a). `stop({ timeoutMilliseconds })` of the SDK helper waits at most
+that time. Then it aborts the stop signal and closes the connection.
+
+| Part             | Decision                                                                                                        | Reason                                                                                                                                 |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Range            | The limit covers the full stop: the unlisten, the unregistration, the handlers and a connection attempt.        | A statement of a handler also blocks the unlisten and the unregistration, because the SDK sends the statements of a client one by one. |
+| Close            | The helper destroys the socket. It does not send a termination message.                                         | `client.end()` of an idle connection waits for the server, so a server that does not answer blocks it.                                 |
+| Result           | The promise resolves. `onError` gets a `ConsumerStopTimeoutError` one time, and it is the reason of the signal. | The same as a loss during a stop. An application can always exit after the promise.                                                    |
+| Second call      | It returns the same promise, and can give a limit to a stop that has none.                                      | A service can start a stop with no limit, and set the limit later.                                                                     |
+| Limit, not valid | A `RangeError`, and the consumer does not stop: 0 or less, NaN, or above 2147483647 ms.                         | `setTimeout` runs a longer delay at once, so the limit would end the work at once.                                                     |
+| No limit         | No change of the behavior.                                                                                      | The item asks for it. The scenarios of the stop from before pass without a change.                                                     |
+
+Limits:
+
+- A handler that ignores its signal still runs in the process. Thus the application must exit
+  after the stop.
+- The server finds a closed socket only after its current statement ends, because
+  `client_connection_check_interval` stays 0 (RFC 0028). A check showed it: the server process
+  still ran `pg_sleep` after the stop ended, and was gone after the statement. Until then, the
+  recovery mode does not apply.
+
+Tests:
+
+- `tests/sdk/consumer-helper.feature` (`make check-sdk`): 10 new tests. A handler that ignores
+  its signal gets the abort, the stop ends, and no server process stays. Then the next consumer
+  gets the event with attempt 2 (`DLQ_RECOVERY`), or the event is a confirmed dead letter
+  (`ACK_RECOVERY`).
+- `tests/chaos/consumers.feature` (`make chaos`): a stop with a time limit in the three modes,
+  with real processes. The outcome is that of a kill in a task (S2).
+- The handbook procedure: its two SQL statements ran with a login that has only the roles of the
+  procedure. The dead letter and the recovery of the two groups followed.
+
+Mutations of the helper. Each one ran alone, and was removed after its run:
+
+| Mutation                                               | Target           | Tests that failed                                                                        |
+| ------------------------------------------------------ | ---------------- | ---------------------------------------------------------------------------------------- |
+| The timer of the limit does nothing                    | `make check-sdk` | 6 of 83: each scenario in which the stop reaches its limit, at "the stop ends"           |
+| The timer of the limit does nothing                    | `make chaos`     | 3 of 27: the new scenario in the three modes, at "the stop ends"                         |
+| The socket stays open                                  | `make check-sdk` | 2: a statement of the handler, and a connection attempt                                  |
+| The signal does not abort                              | `make check-sdk` | 3: the reason of the signal, and the report to `onError`                                 |
+| The stop waits for the handlers also after the limit   | `make check-sdk` | 4: the scenarios with a hung handler                                                     |
+| `stop()` without a limit gets a default limit of 50 ms | `make check-sdk` | 5, of which 3 scenarios from before: a stop, a stop that waits, and a loss during a stop |
+
+The backlog items `consumer-stop-time-limit` and `consumer-recovery-options` are done: each
+option of this RFC is built, rejected or decided. The real token use is unknown.
 
 ## Open questions for the developer
 

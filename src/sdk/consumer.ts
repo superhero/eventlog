@@ -24,7 +24,8 @@ export interface ConsumerContext
   // The connection ID of this connection.
   consumerId: string;
   // Aborts when this connection is lost. The reason is a ConsumerConnectionLostError. A stop
-  // does not abort it, because the work in flight finishes.
+  // does not abort it, because the work in flight finishes. Only the time limit of a stop
+  // aborts it, with a ConsumerStopTimeoutError.
   signal: AbortSignal;
 }
 
@@ -61,12 +62,25 @@ export interface ConsumerOptions
   reconnect?: ReconnectOptions;
 }
 
+export interface StopOptions
+{
+  // The time limit of the stop, from this call. Above 0, at most 2147483647 ms (the limit of
+  // setTimeout). Without it, the stop waits for the handlers with no limit.
+  timeoutMilliseconds?: number;
+}
+
 export interface Consumer
 {
   // Unregisters the consumer from its groups, waits for the handlers of its connection, and
   // closes the connection. During a wait, it stops the wait. No connection follows. A second
-  // call returns the same promise.
-  stop(): Promise<void>;
+  // call returns the same promise, and can give a time limit to a stop that has none. The
+  // first limit that ends applies.
+  // After the limit, it aborts the stop signal with a ConsumerStopTimeoutError and closes the
+  // connection, also during a statement. The promise then resolves, and onError gets the
+  // error. The recovery mode applies to the confirmed work. A handler that ignores its signal
+  // can still run in the process, so the application must then exit.
+  // A limit that is not valid rejects with a RangeError, and stops nothing.
+  stop(options?: StopOptions): Promise<void>;
 }
 
 // The reason of the stop signal, and the error that onError gets for a lost connection.
@@ -78,6 +92,20 @@ export class ConsumerConnectionLostError extends Error
     this.name = 'ConsumerConnectionLostError';
   }
 }
+
+// The reason of the stop signal, and the error that onError gets, when a stop reached its time
+// limit.
+export class ConsumerStopTimeoutError extends Error
+{
+  constructor(readonly consumerId: string | null, readonly timeoutMilliseconds: number)
+  {
+    super(`the stop of consumer ${consumerId ?? '(not identified)'} reached its time limit of ${timeoutMilliseconds} ms`);
+    this.name = 'ConsumerStopTimeoutError';
+  }
+}
+
+// The highest delay of setTimeout. It runs a longer delay at once.
+const maxTimeoutMilliseconds = 2_147_483_647;
 
 // The wait before a connection attempt, after the given number of failures. The ceiling is the
 // base, doubled after each failure, at most the cap. The wait is from half the ceiling to the
@@ -110,16 +138,22 @@ class Connection
   readonly controller = new AbortController();
   readonly handlers = new Set<Promise<void>>();
   readonly lost: Promise<ConsumerConnectionLostError>;
+  // Resolves when the stop reached its time limit.
+  readonly expired: Promise<void>;
+  // The error of that limit.
+  timeout?: ConsumerStopTimeoutError;
   readonly registered: string[] = [];
   consumerId: string | null = null;
   unlisten?: () => Promise<void>;
   // Set just before the helper ends the client, so that the end is not a loss.
   closing = false;
   private markLost!: (reason: ConsumerConnectionLostError) => void;
+  private markExpired!: () => void;
 
   constructor(readonly client: Client)
   {
     this.lost = new Promise(resolve => void (this.markLost = resolve));
+    this.expired = new Promise(resolve => void (this.markExpired = resolve));
     // node-postgres can emit "error" two times and then "end" for one loss. The "error"
     // listener stays, so that no later error stops the process.
     client.on('error', error => this.lose(error));
@@ -138,6 +172,18 @@ class Connection
     const reason = new ConsumerConnectionLostError(this.consumerId, cause);
     this.controller.abort(reason);
     this.markLost(reason);
+  }
+
+  // The stop reached its time limit. client.end() can wait for a server that does not answer, so
+  // this closes the socket. Each statement that waits on the client then fails, so no step of
+  // the stop waits for one.
+  expire(timeoutMilliseconds: number): void
+  {
+    this.closing = true;
+    this.timeout = new ConsumerStopTimeoutError(this.consumerId, timeoutMilliseconds);
+    this.controller.abort(this.timeout);
+    this.client.connection.stream.destroy();
+    this.markExpired();
   }
 
   // Tests the connection with a statement in the chain of the client (serial.ts). A fatal error
@@ -205,11 +251,16 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
     if (!connection.signal.aborted) report(error);
   };
 
+  // The last connection that the helper made. The time limit of a stop ends it, also while it
+  // starts.
+  let newest: Connection | undefined;
+
   // Connects, identifies, listens and registers. A failure unregisters the groups that it
   // registered, ends the client and rejects.
   const open = async (): Promise<Connection> =>
   {
     const connection = new Connection(options.createClient());
+    newest = connection;
     const { client } = connection;
     try
     {
@@ -248,14 +299,15 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
   };
 
   // The stop of a connection that is online. A loss during the stop aborts its signal, and
-  // onError gets it one time.
+  // onError gets it one time. The same applies to the time limit of the stop.
   const close = async (connection: Connection): Promise<void> =>
   {
     await connection.unlisten?.().catch((error: unknown) => fail(connection, error));
     for (const group of options.groups) await consumersUnregisterWithRetry(connection.client, group).catch((error: unknown) => fail(connection, error));
-    await Promise.allSettled([...connection.handlers]);
+    await Promise.race([Promise.allSettled([...connection.handlers]), connection.expired]);
     await connection.end();
     if (connection.signal.aborted) report(connection.signal.reason);
+    if (connection.timeout && connection.signal.reason !== connection.timeout) report(connection.timeout);
   };
 
   // Keeps a connection online until the stop.
@@ -293,7 +345,8 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
         }
         catch (error)
         {
-          report(error);
+          // After the time limit of the stop, the error is a result of the limit.
+          report(newest?.timeout ?? error);
           failures += 1;
         }
       }
@@ -304,12 +357,24 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
   const supervised = supervise(first).catch(report);
   let stopped: Promise<void> | undefined;
   return {
-    stop(): Promise<void>
+    stop({ timeoutMilliseconds }: StopOptions = {}): Promise<void>
     {
+      if (timeoutMilliseconds !== undefined && !(timeoutMilliseconds > 0 && timeoutMilliseconds <= maxTimeoutMilliseconds))
+      {
+        return Promise.reject(new RangeError(`the time limit of the stop must be above 0 ms and at most ${maxTimeoutMilliseconds} ms: ${timeoutMilliseconds}`));
+      }
       if (!stopped)
       {
         stopping.abort();
         stopped = supervised;
+      }
+      if (timeoutMilliseconds !== undefined)
+      {
+        const timer = setTimeout(() =>
+        {
+          if (!newest?.timeout) newest?.expire(timeoutMilliseconds);
+        }, timeoutMilliseconds);
+        void supervised.then(() => clearTimeout(timer));
       }
       return stopped;
     },

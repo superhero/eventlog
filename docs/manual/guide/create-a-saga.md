@@ -45,15 +45,21 @@ import { registerContracts } from '@eventlog/sdk';
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 await registerContracts(pool, [
-  { aggregate: 'order', event: 'placed', schema: { type: 'object' } },
-  { aggregate: 'payment', event: 'charged', schema: { type: 'object' } },
-  { aggregate: 'stock', event: 'reserved', schema: { type: 'object' } },
+  { aggregate: 'order', event: 'placed', schema: { type: 'object' }, idempotent: true },
+  { aggregate: 'payment', event: 'charged', schema: { type: 'object' }, idempotent: true },
+  { aggregate: 'stock', event: 'reserved', schema: { type: 'object' }, idempotent: true },
 ]);
 ```
 
 - **One call:** `registerContracts` registers each contract in one batch. The contracts
   commit together, or none of them commits.
-
+- **Idempotent contracts:** an order can have each event of the saga only one time (see
+  chapter 3, "Idempotent contracts"). A second publication stores and publishes nothing, and
+  returns the ID of the event that exists. Thus a step that runs again does not start the next
+  step again.
+- **First registration:** set `idempotent` in the first registration of a contract. A later
+  version cannot change it.
+- **One saga for each order:** a second saga for the same order needs a different root.
 - **Version:** the system gives the first version of each contract, `1.0`.
 - **Second registration:** a second registration of the same contract registers a new
   version. Then it must give `change: 'minor'` or `change: 'major'`. Without a `change`,
@@ -108,14 +114,16 @@ await logInsertAndQueueWithRetry(pool, {
 Each step does the same five things for each queued event:
 
 1. It gets the notification, and reads the values that the notification left out.
-2. It confirms the queued event. The confirmation commits alone.
-3. It starts a transaction, and does the work of the step.
-4. It publishes the event of the step, and finalizes the queued event.
-5. It commits. Thus the event of the step and the finalization commit together, or not at
-   all.
+2. It confirms the queued event.
+3. It does the work of the step.
+4. It publishes the event of the step.
+5. It finalizes the queued event.
 
-This helper does the five things for one consumer group. Put it in a file of your service,
-for example `saga-step.ts`:
+Each of the steps 2, 4 and 5 commits alone. The service can stop between two of them (see
+"When a step stops").
+
+This helper does the five things for one consumer group. The function `step` does 3 and 4.
+Put the helper in a file of your service, for example `saga-step.ts`:
 
 ```ts
 import pg from 'pg';
@@ -124,45 +132,31 @@ import
   completeNotification, connectionsIdentify, consumersConfirmWithRetry, consumersRegisterWithRetry,
   finalizeEvent, listen, UnassignedWorkError,
 } from '@eventlog/sdk';
-import type { CompleteNotification } from '@eventlog/sdk';
+import type { CompleteNotification, LogEvent } from '@eventlog/sdk';
 
-export type Step = (consumer: pg.Client, work: CompleteNotification) => Promise<void>;
+// The queued event of a step.
+export type Work = LogEvent & { eventId: string };
 
-export interface StepConsumer
-{
-  consumer: pg.Client;
-  // Runs a task after the earlier tasks, so that two tasks never share a transaction.
-  inQueue: (task: () => Promise<void>) => Promise<void>;
-}
+export type Step = (work: Work) => Promise<void>;
 
-export async function inTransaction(consumer: pg.Client, task: () => Promise<void>): Promise<void>
-{
-  await consumer.query('BEGIN');
-  try
-  {
-    await task();
-    await consumer.query('COMMIT');
-  }
-  catch (error)
-  {
-    await consumer.query('ROLLBACK');
-    throw error;
-  }
-}
-
-export async function startStep(consumerGroupName: string, reader: pg.Pool, step: Step): Promise<StepConsumer>
+export async function startStep(consumerGroupName: string, reader: pg.Pool, step: Step): Promise<void>
 {
   const consumer = new pg.Client({ connectionString: process.env.DATABASE_URL, keepAlive: true, keepAliveInitialDelayMillis: 30000 });
-  await consumer.connect();
-  const consumerId = await connectionsIdentify(consumer);
 
-  // After a failure, the service stops. The container platform starts it again, as a new
-  // consumer.
+  // After a failure or a lost connection, the service stops, so that no step continues. The
+  // container platform starts it again, as a new consumer.
   const stop = (error: unknown): void =>
   {
     console.error(error);
     process.exit(1);
   };
+  consumer.on('error', stop);
+  consumer.on('end', () => stop(new Error('the connection of the consumer ended')));
+
+  await consumer.connect();
+  const consumerId = await connectionsIdentify(consumer);
+
+  // Runs a task after the earlier tasks.
   let queue = Promise.resolve();
   const inQueue = (task: () => Promise<void>): Promise<void> =>
   {
@@ -200,30 +194,31 @@ export async function startStep(consumerGroupName: string, reader: pg.Pool, step
         }
         throw error;
       }
-      await inTransaction(consumer, async () =>
-      {
-        await step(consumer, work);
-        await finalizeEvent(consumer, { consumerGroupName, eventId: work.eventId, consumerId });
-      });
+      await step(work);
+      await finalizeEvent(consumer, { consumerGroupName, eventId: work.eventId, consumerId });
     });
   }, stop, onUnregistered);
   await consumersRegisterWithRetry(consumer, consumerGroupName);
-  return { consumer, inQueue };
 }
 ```
 
 Rules for the helper:
 
-- **One connection:** the consumer is its connection. Make each call of the consumer on
-  this connection.
+- **One connection:** the consumer is its connection. Register, confirm and finalize on this
+  connection.
+- **No transaction:** do not open a transaction on the connection of the consumer. A step
+  publishes on the pool, so the publication commits alone.
 - **Listen first:** the helper listens before it registers, because the registration can
   assign a queued event at once.
 - **One task at a time:** a new notification can arrive while a step runs. The queue runs
-  the notifications one after another, so that two steps never share a transaction.
+  the notifications one after another. Thus the consumer has at most one ongoing queued event
+  when the service stops.
 - **Confirm first:** the work starts only after the confirmation commits. Before the
   confirmation, the system can give the queued event to another consumer.
-- **A failure:** the transaction rolls back, and the service stops. Its connection closes,
-  so the queued event becomes a dead letter (see "Dead letters").
+- **Publish, then finalize:** in the opposite order, a stop between the two loses the event of
+  the step. No list then shows the order, because its queued event is finalized.
+- **A failure:** the service stops, and its connection closes. "When a step stops" tells what
+  happens to the queued event.
 - **Unregistered by another connection:** an administrator can unregister the consumer.
   The consumer then gets an unregistration notification, and `listen` calls
   `onUnregistered`. The helper waits until the tasks in the queue end, so the confirmed
@@ -242,25 +237,49 @@ import { startStep } from './saga-step.js';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
-await startStep('payment', pool, async (consumer, work) =>
+await startStep('payment', pool, async work =>
 {
   const order = work.eventBody as { amount: number };
   await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: work.eventId });
-  await logInsertAndQueueWithRetry(consumer, { aggregate: 'payment', root: work.root, event: 'charged', version: '1.0', eventBody: work.eventBody });
+  await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: 'charged', version: '1.0', eventBody: work.eventBody });
 });
 ```
 
 `paymentProvider` is the API of the payment provider of your service.
 
 - **External calls first:** call the external service before the publication. The
-  publication locks the aggregate until the commit, so a slow call after it blocks the
-  other appends to `payment`.
+  publication commits at once, and starts the next step.
 - **Idempotency key:** give the event ID of the queued event to the external service. A
-  step can run again after a dead letter. The key prevents a second charge. For a service
-  that takes no key, see the guide "Prevent a second side effect".
+  step can run again for the same queued event. The key prevents a second charge. For a
+  service that takes no key, see the guide "Prevent a second side effect".
+- **Same answer:** for the same key, the external service must give the answer of the first
+  call again. Otherwise a second run can publish a second, different outcome of the step.
 
 The steps of `stock` and `shipping` use the same helper. The step of `shipping` publishes
 no event. It only does its work, and the helper finalizes the queued event.
+
+### When a step stops
+
+A service can stop at each point of a step, for example when its process ends. The
+subscriptions of this guide have the default recovery mode, `ACK_RECOVERY`. The system finds
+the closed connection within a few seconds (see chapter 5, "Closed connections").
+
+| The service stops                              | What is done                        | The queued event                                 | The saga                        | A second run of the step                                                          |
+| ---------------------------------------------- | ----------------------------------- | ------------------------------------------------ | ------------------------------- | --------------------------------------------------------------------------------- |
+| Before the confirmation                        | Nothing                             | Goes back to the consumer group, up to the limit | Continues with another consumer | Is the first run of the work.                                                     |
+| After the confirmation, before the work        | Nothing                             | Becomes a dead letter                            | Waits at this step              | Does the work, and publishes the event.                                           |
+| After the work, before the publication         | The work                            | Becomes a dead letter                            | Waits at this step              | Gets the first answer again with the same key, and publishes the event.           |
+| After the publication, before the finalization | The work, and the event of the step | Becomes a dead letter                            | Continues with the next step    | Gets the first answer again. The publication is skipped, so no step starts again. |
+| After the finalization                         | All                                 | Is finalized                                     | Continues with the next step    | Does not occur.                                                                   |
+
+- **A dead letter does not show if the event of the step exists.** The step can have
+  published it before the service stopped. A second run is correct in both conditions.
+- **An unknown result:** a connection can close during a call. Then the service does not know
+  if the call committed. The row before or the row after the call applies.
+- **`DLQ_RECOVERY`:** with this recovery mode, the consumer group gets the confirmed queued
+  event again, up to the recovery limit. The second run then needs no person. Each step of
+  this guide is safe to run again, so you can select this mode (see the guide "Prevent a
+  second side effect", "Select the recovery mode").
 
 ### Run more instances of a step
 
@@ -287,7 +306,8 @@ const stopped = await consumerQueueReadDeadLetters(pool, { groupFilter: 'stock' 
 
 - **Unassigned:** the orders that wait for the step.
 - **Ongoing:** the orders that the step processes now.
-- **Dead letters:** the orders on which the step stopped.
+- **Dead letters:** the orders on which the step stopped before the finalization. The next step
+  can have the order already.
 
 ## Add compensation
 
@@ -312,9 +332,9 @@ The example gets three failure paths:
 
 ```ts
 await registerContracts(pool, [
-  { aggregate: 'payment', event: 'refused', schema: { type: 'object' } },
-  { aggregate: 'payment', event: 'refunded', schema: { type: 'object' } },
-  { aggregate: 'stock', event: 'rejected', schema: { type: 'object' } },
+  { aggregate: 'payment', event: 'refused', schema: { type: 'object' }, idempotent: true },
+  { aggregate: 'payment', event: 'refunded', schema: { type: 'object' }, idempotent: true },
+  { aggregate: 'stock', event: 'rejected', schema: { type: 'object' }, idempotent: true },
 ]);
 
 await registerSubscriptions(pool, [
@@ -333,11 +353,11 @@ await registerSubscriptions(pool, [
 The step of the consumer group `stock`:
 
 ```ts
-await startStep('stock', pool, async (consumer, work) =>
+await startStep('stock', pool, async work =>
 {
   const order = work.eventBody as { items: { sku: string; quantity: number }[] };
   const reserved = await warehouse.reserve({ orderId: work.root, items: order.items, idempotencyKey: work.eventId });
-  await logInsertAndQueueWithRetry(consumer, { aggregate: 'stock', root: work.root, event: reserved ? 'reserved' : 'rejected', version: '1.0', eventBody: work.eventBody });
+  await logInsertAndQueueWithRetry(pool, { aggregate: 'stock', root: work.root, event: reserved ? 'reserved' : 'rejected', version: '1.0', eventBody: work.eventBody });
 });
 ```
 
@@ -345,25 +365,36 @@ await startStep('stock', pool, async (consumer, work) =>
 
 ### Compensate a step
 
-The step of the consumer group `payment`, with the charge and the refund:
+The step of the consumer group `payment`, with the charge and the refund. Put it in a file of
+its own, for example `charge-or-refund.ts`, because the dead letters use it too:
 
 ```ts
+import pg from 'pg';
+import { logInsertAndQueueWithRetry } from '@eventlog/sdk';
 import type { Step } from './saga-step.js';
 
-const chargeOrRefund: Step = async (consumer, work) =>
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+export const chargeOrRefund: Step = async work =>
 {
   if (work.aggregate === 'stock' && work.event === 'rejected')
   {
     await paymentProvider.refund({ orderId: work.root, idempotencyKey: work.eventId });
-    await logInsertAndQueueWithRetry(consumer, { aggregate: 'payment', root: work.root, event: 'refunded', version: '1.0', eventBody: work.eventBody });
+    await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: 'refunded', version: '1.0', eventBody: work.eventBody });
     return;
   }
   const order = work.eventBody as { amount: number };
   const charged = await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: work.eventId });
-  await logInsertAndQueueWithRetry(consumer, { aggregate: 'payment', root: work.root, event: charged ? 'charged' : 'refused', version: '1.0', eventBody: work.eventBody });
+  await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: charged ? 'charged' : 'refused', version: '1.0', eventBody: work.eventBody });
 };
+```
 
-const payment = await startStep('payment', pool, chargeOrRefund);
+The service of the consumer group `payment` starts it:
+
+```ts
+import { chargeOrRefund } from './charge-or-refund.js';
+
+await startStep('payment', pool, chargeOrRefund);
 ```
 
 Rules for a compensation:
@@ -377,40 +408,45 @@ Rules for a compensation:
 
 A dead letter is a queued event that a consumer did not finalize before its connection
 closed, and that the recovery mode of the subscription does not give back to the consumer
-group (see chapter 5, "Recovery modes"). Usually the consumer confirmed it. The
-step publishes its event in the transaction of the finalization. Thus a dead letter has no
-event of the step, and the saga stops at that step.
+group (see chapter 5, "Recovery modes"). Usually the consumer confirmed it. The step can have
+published its event or not (see "When a step stops").
 
 - **Find:** the dead-letter list returns the dead letters of the step. It needs
   `reader_consumer_queue`.
 - **Read:** `eventRead` returns the event of the dead letter. It needs `reader_log`.
-- **Decide:** run the step again, or publish the failure event to start the compensation.
-  The external service can have done its part, so use the same idempotency key.
-- **Handle:** mark the dead letter as handled in the same transaction. Any connection can
-  do this. The event references the connection, so the log shows who handled it.
+- **Run the step again:** use the same step, so that it uses the same idempotency key and
+  publishes the same event. If the event of the step exists, the publication is skipped.
+- **Handle:** mark the dead letter as handled after the step ends. Any connection can do
+  this. The event references the connection, so the log shows who handled it.
+
+> [!WARNING]
+> Do not publish a failure event by hand in place of a second run. The external service can
+> have done its part, and the event of the step can exist. The order then gets two different
+> outcomes.
 
 This code runs the step `payment` again for each dead letter. The login needs
 `reader_consumer_queue`, in addition to the roles of a step service:
 
 ```ts
+import pg from 'pg';
 import { consumerQueueReadDeadLetters, consumersHandleDeadLetterWithRetry, eventRead } from '@eventlog/sdk';
-import { inTransaction } from './saga-step.js';
+import { chargeOrRefund } from './charge-or-refund.js';
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 for (const deadLetter of await consumerQueueReadDeadLetters(pool, { groupFilter: 'payment' }))
 {
-  const event = await eventRead(pool, deadLetter.eventId);
-  if (!event) continue;
-  await payment.inQueue(() => inTransaction(payment.consumer, async () =>
-  {
-    await chargeOrRefund(payment.consumer, { ...event, groups: ['payment'] });
-    await consumersHandleDeadLetterWithRetry(payment.consumer, 'payment', deadLetter.eventId);
-  }));
+  const work = await eventRead(pool, deadLetter.eventId);
+  if (!work) continue;
+  await chargeOrRefund(work);
+  await consumersHandleDeadLetterWithRetry(pool, 'payment', deadLetter.eventId);
 }
 ```
 
-- **Queue:** the code runs in the queue of the step, so that it does not share a
-  transaction with a notification.
-- **Time:** the system finds a closed connection only in an assignment pass of the
-  consumer group. A consumer group with no consumer group pace gets an assignment pass
-  only after a publication, a registration, a confirmation, an unregister or an unpace in
-  it. Until then, the queued event of a stopped service is not a dead letter.
+- **Stop:** a stop between the step and the handling is safe. The dead letter stays in the
+  list, and the next run of this code does the step again.
+- **Limit:** one call reads at most 100 dead letters. Run the code again until it finds none.
+- **Old keys:** some external services keep an idempotency key only for a limited time. Run
+  the step again within that time. After it, find out first what the external service did.
+- **Time:** the connection watcher, a system job, finds a closed connection within a few
+  seconds. Until then, the ongoing list shows the confirmed queued event of a stopped service.

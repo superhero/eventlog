@@ -10,6 +10,7 @@ import {
   completeNotification,
   consumerClientDefaults,
   ConsumerConnectionLostError,
+  ConsumerStopTimeoutError,
   consumersConfirmWithRetry,
   finalizeEvent,
   startConsumer,
@@ -27,7 +28,8 @@ let restartExpected = false;
 
 const message = (error: unknown): string => error instanceof Error ? error.stack ?? error.message : String(error);
 
-// A lost connection is the work of the helper. Each other error is a failure of the stand-in,
+// A lost connection is the work of the helper, and the test asks for the time limit of a stop.
+// Each other error is a failure of the stand-in,
 // which fails the test, except while the test expects a restart of the server.
 function fail(error: unknown): void
 {
@@ -36,7 +38,7 @@ function fail(error: unknown): void
     void send({ type: 'attempt failed', message: message(error) });
     return;
   }
-  if (error instanceof ConsumerConnectionLostError) return;
+  if (error instanceof ConsumerConnectionLostError || error instanceof ConsumerStopTimeoutError) return;
   void send({ type: 'failed', message: message(error) }).finally(() => process.exit(exitFailed));
 }
 
@@ -190,6 +192,10 @@ process.on('message', (value: TestMessage) =>
   {
     case 'stop':
       void stop();
+      return;
+    // A second call of stop(): it gives a time limit to the stop that runs.
+    case 'limit stop':
+      void started?.then(consumer => consumer.stop({ timeoutMilliseconds: value.timeoutMilliseconds })).catch(fail);
       return;
     case 'release':
       release();

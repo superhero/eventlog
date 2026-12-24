@@ -49,7 +49,9 @@ Feature: Consumers that die with work
   A later attempt is a normal task. A side effect "that does not end" is a gate that the test
   never opens. No step of these scenarios asserts a time: each time limit only stops a test
   that hangs. To stop a consumer, the test sends a message, the stand-in calls stop() of the
-  helper, and ends with code 0. A stop is not a death. When the database refuses a
+  helper, and ends with code 0. A stop is not a death. "Gives the stop a time limit" means: the
+  stand-in calls stop() again, with that limit. The test does it after consumer "B" finalized
+  the released item, so the limit does not run while the helper unregisters. When the database refuses a
   confirmation with SQLSTATE 55000, the stand-in starts no task, and tells the test (SOP 0010,
   step 9). "The stop has not ended" means: the process answers a message of the test after the
   given state, and sent no end of the stop before that answer. "Crashes" means: a server
@@ -181,6 +183,26 @@ Feature: Consumers that die with work
       And the stop of consumer "A" has not ended
       When the test kills consumer "A" while the connection watcher runs, and no new event comes
       Then item 1 of group "tasks" is "<item 1>"
+      And each event of group "tasks" is finalized once or is a dead letter with its cause
+
+      Examples:
+        | mode         | item 1                                  |
+        | NO_RECOVERY  | a confirmed dead letter                 |
+        | ACK_RECOVERY | a confirmed dead letter                 |
+        | DLQ_RECOVERY | finalized with attempt 2, after 2 tasks |
+
+    Scenario Outline: A stop with a time limit ends while a handler hangs, and its work gets the outcome of the recovery mode
+      Given group "tasks" subscribes to the tasks with recovery mode "<mode>"
+      And consumer "A" in group "tasks" works serially
+      And the producer published 2 items, of which item 1 has a side effect that does not end
+      And consumer "A" started the task of item 1, and holds item 2 unconfirmed
+      And consumer "B" registers in group "tasks"
+      When the test stops consumer "A"
+      Then consumer "B" finalizes item 2 with attempt 1
+      And the stop of consumer "A" has not ended
+      When the test gives the stop of consumer "A" a time limit of 100 milliseconds
+      Then the stop of consumer "A" ends, and its process ends with code 0
+      And item 1 of group "tasks" is "<item 1>"
       And each event of group "tasks" is finalized once or is a dead letter with its cause
 
       Examples:
