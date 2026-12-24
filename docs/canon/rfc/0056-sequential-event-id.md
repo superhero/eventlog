@@ -3,8 +3,8 @@
 2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
 approved 2026-12-22 · Developer and Claude Code · Outcome: the developer chose the NUMERIC key
 (issue #28) and approved the build, which is on a branch. Step 3 ran on 2026-12-22, and the
-developer reviews it before the merge. The correction design and the notification channel have
-open questions
+developer reviews it before the merge. The notification channel is decided. The correction
+design has open questions
 
 ## Proposal
 
@@ -892,8 +892,12 @@ single ordering scheme."
   its start: about 45 ms for each call, against 0.15 ms with a custom plan. It is a defect of
   `main`, not of the build, and the item `idempotent-probe-planning` fixes it on `main`. The
   cells of step 3 append events that are not idempotent, so it does not change them.
-- **Next step.** The developer reviews "Results of step 3 (2026-12-22)" and question 7
-  before the merge.
+- **Next step.** The developer reviews "Results of step 3 (2026-12-22)" before the merge into
+  `main`. Question 7 is decided (below).
+- **Merge of `main` into the branch (2026-12-24).** The merge commit is `158ec1a`. `main` had
+  code that read the time from a UUIDv7, cast IDs to UUID or sorted them as text: the lifecycle
+  report and the queue statistics of the capacity seeds. The commit message has the list. No
+  benchmark ran after the merge.
 
 #### Method of step 3 (2026-12-22, before any run)
 
@@ -1080,7 +1084,8 @@ single ordering scheme."
   2 gives 5 % at 1 and 2 writers, in one window each.
 - **Generic plan of the idempotent lookup.** The branch has the old body of
   `aggregate_root_event_id`. `main` fixed its generic plan (`ecae3c4`, `75593eb`). The cells
-  of step 3 append events that are not idempotent, so the lookup does not run in them.
+  of step 3 append events that are not idempotent, so the lookup does not run in them. The
+  branch has the fix since the merge of 2026-12-24.
 - **Limits.** No upper limit applies to B. The developer reviews these results before the
   merge.
 
@@ -1089,6 +1094,17 @@ single ordering scheme."
 | #   | Question                 | Options                                                                                                                                                                                                                                                                                  | Recommendation (Claude Code)                                                                                                 |
 | --- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | 7   | The notification channel | (a) Accept that each login can find a channel `consumer_` with a sequence value, and record it in ADR E03. (b) Put a random token in the body of `connection registered`, and take the channel from it; `connections_identify` returns the channel. (c) Send notifications with no body. | (b), as an item of its own. The developer decides at the review before the merge whether it comes before or after the merge. |
+
+**Decision of question 7 (Claude Code, 2026-12-24):** option (b), as a backlog item of its own
+(`notification-channel-token`), after the merge. The developer delegated the questions that need
+no input: "if there is things you think you can work though without my input? if so then pls
+do". The developer did not review this decision. The reasons:
+
+- Option (a) lets a login read the work of another consumer: the payload can have the event
+  body, and `LISTEN` needs no privilege.
+- Option (c) adds one read for each notification, and the channel still shows when a consumer
+  gets work.
+- After the merge, because no database is deployed. Until then, the channel is easy to find.
 
 ### Proposal (2026-12-12, not agreed)
 

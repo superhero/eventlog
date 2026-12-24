@@ -10,12 +10,12 @@ of step 3 (2026-12-22)").
   #28)" and "Decision"
 - **Blocks:**
   - `event-correction`
+  - `notification-channel-token`
 - **Approval:** the build, by the developer in the session of 2026-12-22: "yes ofc you have
   my confirmation". The developer gave no answer to questions 1 to 6, so the build uses
   integers only (question 0, option b). Corrections stay in `event-correction`.
 - **Started:** 2026-12-22
-- **Next step:** The developer reviews the results of step 3 and question 7 of RFC 0056, before
-  the merge.
+- **Next step:** The developer reviews the results of step 3 of RFC 0056, before the merge.
 - **Done when:**
   - `make check` passes with the `NUMERIC` key: integers from a sequence with a cache of 1,
     made after the lock, and `recorded_at`.
@@ -50,7 +50,7 @@ The build is one change on a build branch, because `make check` passes only when
 change. It is larger than one cycle of SOP 0020. The order: `sql/` and the lineage, pgTAP and
 QA, the SDK, the portal and the schemas, the documents, then step 3. The notification channel
 `consumer_` with a consumer ID is easy to find with a sequence (RFC 0056, "Risks of the key,
-also with no correction").
+also with no correction"). `notification-channel-token` changes it.
 
 A git worktree for the build branch takes the mode of the umask: with 077, `sql/` is mode 700,
 `build/init` copies it, and the server in the container of `make up` cannot read its init

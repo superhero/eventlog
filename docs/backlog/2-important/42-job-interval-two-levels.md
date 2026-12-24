@@ -17,15 +17,15 @@ statement "net shares cross the change of the edge reads" is true by design only
   tests the frequency needs a span read at each window edge, as in the instrument steps.
   Before the next use of each step that `feef42e` changed and that did not run after it, smoke
   it with `BUDGET` or a small `SIZES`: `pace-window` (the `qa_micro_pace` of 9 arguments),
-  `dead-letter-sort` and `event-id-reads` (the `counterDelta` paths), `watcher-idle`,
-  `watcher-loop`, `event-id`, `due-drain` and `due-read` (the records with no span counters).
+  `dead-letter-sort` (the `counterDelta` path), `watcher-idle`, `watcher-loop`, `due-drain` and
+  `due-read` (the records with no span counters).
 - **Done when:** RFC 0072 gives the cause of the two levels, or shows that a run on reserved
   CPUs with sds-01 alone has one level;
   and each step of the list above has a smoke with no error after `feef42e`.
 - **Estimate:**
   - Process time: about 2 hours, and runs.
     - `make bench-micro STEP=job-interval` on sds-01: 14 minutes (RFC 0070), 1 to 2 runs.
-    - The smokes: `pace-window` 6, `event-id` 22, `watcher-idle` 20 minutes (RFC 0070); the
+    - The smokes: `pace-window` 6, `watcher-idle` 20 minutes (RFC 0070); the
       others with `BUDGET` or `SIZES=1`, unknown.
     - `make check`: about 25 minutes (RFC 0072, with 2 times `make lint`), 1 run if the method
       changes.

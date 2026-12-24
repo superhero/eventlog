@@ -53,8 +53,8 @@ every payload form it can be sent.
    ```
 
    A failure raises an error (SOP 0009). Group names are normalized. The consumer is online from
-   the time of the event of the returned `event_id`, and gets the group's oldest waiting event. A new
-   connection is a new consumer. After a restart, the old consumer stays registered until
+   the time of the event with the returned `event_id`, and gets the group's oldest waiting
+   event. A new connection is a new consumer. After a restart, the old consumer stays registered until
    it is unregistered. The append entry point rejects `consumer registered`.
 
    The group gets the events of its subscriptions. A subscription has an `lquery` pattern
