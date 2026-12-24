@@ -89,7 +89,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    | CPU of the busiest load-generator worker                     | below 90 % of one core |
    | Actual lock hold versus its target, and between paired holds | 10 ms                  |
 
-   A comparison is also inconclusive when a slow flush of the disk explains a long event in one of
+   A comparison is also inconclusive when a slow disk explains a long event in one of
    its windows (RFC 0061, T4). Then read the class of the report (`trust`, SOP 0019, "The class of
    a latency result"):
 

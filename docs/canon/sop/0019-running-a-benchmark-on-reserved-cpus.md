@@ -217,14 +217,14 @@ T7). The harness computes it from the evidence. Never set or correct it by hand.
    it again when the cause is gone.
 3. **Read `Status` and `Class`** at the end of the output (`status` and `trust` of the report):
 
-   | Status         | Meaning                                                                                                                                                                            |
-   | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `complete`     | Each write succeeded, and no long event was limited by the disk.                                                                                                                   |
-   | `disk-limited` | A slow flush of the disk explains a long event. Exit 0: the writes succeeded, and the comparisons that it touches are inconclusive. Exit 1: a write failed. The run is not a pass. |
-   | `not valid`    | The run completed, but `environment.problems` is not empty.                                                                                                                        |
-   | `failed`       | The run stopped for another cause. Find it.                                                                                                                                        |
+   | Status         | Meaning                                                                                                                                                                                 |
+   | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `complete`     | Each write succeeded, and no long event was limited by the disk.                                                                                                                        |
+   | `disk-limited` | A slow disk explains a long event. The run exits 1 and is not a pass. If each write succeeded, the class is `upper bound`, and the comparisons that the event touches are inconclusive. |
+   | `not valid`    | The run completed, but `environment.problems` is not empty.                                                                                                                             |
+   | `failed`       | The run stopped for another cause. Find it.                                                                                                                                             |
 
-4. **After a `disk-limited` failure,** start a new run. Do not change a limit or a timeout, and do
+4. **After a `disk-limited` run,** start a new run. Do not change a limit or a timeout, and do
    not count the failed run as a pass. If two runs in a row fail so, record it in RFC 0061.
 
 ## The reservation service

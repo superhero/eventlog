@@ -124,7 +124,7 @@ test('T5: a window fails for the disk only when each failed call is limited by t
 test('T5: a failure never passes, and only an attribution to the disk changes its name', () =>
 {
   assert.deepEqual(runStatus({}), { status: 'complete', exit: 0 });
-  assert.deepEqual(runStatus({ diskLimitedWindows: 1 }), { status: 'disk-limited', exit: 0 });
+  assert.deepEqual(runStatus({ diskLimitedWindows: 1 }), { status: 'disk-limited', exit: 1 });
   assert.deepEqual(runStatus({ failure: { disk_limited: true }, problems: ['the run failed'] }), { status: 'disk-limited', exit: 1 });
   assert.deepEqual(runStatus({ failure: { disk_limited: false }, diskLimitedWindows: 3 }), { status: 'failed', exit: 1 });
   assert.deepEqual(runStatus({ failure: {} }), { status: 'failed', exit: 1 });
@@ -137,9 +137,8 @@ const reference = { status: 'complete', completed: true, problems: [], isolation
 test('T1: each condition at its limit gives a reference, and one step above gives an upper bound', () =>
 {
   assert.deepEqual(runClass(reference), { class: 'reference', reasons: [] });
-  assert.equal(runClass({ ...reference, status: 'disk-limited' }).class, 'reference');
   assert.equal(runClass({ ...reference, receipt_label: 'alone' }).class, 'reference');
-  for (const change of [{ problems: ['one'] }, { isolation: 'pinned' }, { isolation_end: 'pinned' }, { generator: { label: 'pinned', shared: [] } }, { generator: { label: 'reserved', shared: [4] } },
+  for (const change of [{ status: 'disk-limited' }, { problems: ['one'] }, { isolation: 'pinned' }, { isolation_end: 'pinned' }, { generator: { label: 'pinned', shared: [] } }, { generator: { label: 'reserved', shared: [4] } },
     { neighbors: [{ name: 'other', run: 'x' }] }, { dirty: true }, { neighbor_cpu_share: 0.0501 }, { package_throttles_per_minute: 5.01 }, { other_writes_per_10s: { write_bytes: 31989761, write_ops: 0 } },
     { other_writes_per_10s: { write_bytes: 0, write_ops: 921 } }, { unmeasured_windows: 1 }, { receipt_label: 'with neighbors' }])
   {

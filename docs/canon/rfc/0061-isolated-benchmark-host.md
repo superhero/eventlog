@@ -1278,6 +1278,7 @@ run. No earlier timeout or validity limit changes.
 
   | Condition of `reference`                                                                         | Source of the limit                          |
   | ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+  | No long event is `disk-limited` (from V2 on, T5)                                                 | T5                                           |
   | `environment.problems` is empty, and the commit has no local change                              | R2, R4                                       |
   | The database is `reserved` at the start and the end                                              | R2                                           |
   | The generator is `reserved` and can use no CPU of the database                                   | R3                                           |
@@ -1326,11 +1327,15 @@ run. No earlier timeout or validity limit changes.
   | Status         | When                                                                    | Exit |
   | -------------- | ----------------------------------------------------------------------- | ---- |
   | `complete`     | Each window completed, with no `disk-limited` long event and no problem | 0    |
-  | `disk-limited` | Each window completed, and a long event is `disk-limited`               | 0    |
+  | `disk-limited` | Each window completed, and a long event is `disk-limited`               | 1    |
   | `disk-limited` | A write failed, and each failed call of its window is `disk-limited`    | 1    |
   | `not valid`    | Each window completed, and `environment.problems` is not empty          | 1    |
   | `failed`       | Each other stop                                                         | 1    |
 
+  - A completed run with a `disk-limited` window exits 1, and its class is at most `upper bound`.
+    Its conclusive comparisons keep their paired ratios. This is the rule from V2 on. V1 started
+    with the earlier rule (`bf4b373`): exit 0, and the class `reference` was possible. V1 had no
+    `disk-limited` window, so the two rules give the same result for it.
   - A write failure always exits 1 and has the class `none`. The attribution names its cause. It
     never makes a pass.
   - A comparison with a `disk-limited` window is inconclusive, in each class. No run replaces it.
@@ -1355,7 +1360,8 @@ run. No earlier timeout or validity limit changes.
 The search asked why a flush of sds-01 is slow. The answer changes no action that is available:
 a disk of its own is out, and no limit changes. T2 and T4 now measure each slow flush, so a report
 says when the disk limited it. If the cause is a neighbor, T1 gives the weaker class. If the disk is
-slow with no neighbor, T5 removes the comparison. Thus a result does not need the cause.
+slow with no neighbor, T5 fails the run and does not give it the class `reference`. Thus a result
+does not need the cause.
 
 ### Runs of the verification
 

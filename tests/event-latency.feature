@@ -75,6 +75,7 @@ Feature: Event write latency and throughput
       And slow writes count only when the database wrote less than half of the bytes of the device in the window
       And only a call with no error, a statement or lock timeout, or no end can be limited by the disk
       And a comparison with a long event limited by the disk is marked inconclusive
+      And a run with a long event limited by the disk fails, and never has the class reference
       And a write failure fails the run also when the disk explains it
       And the report computes its class from its evidence: reference, upper bound, or none for a run that did not complete
       And an unknown value never gives the class reference

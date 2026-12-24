@@ -117,12 +117,12 @@ export function attributeWindow(calls, samples, reads, options = {})
   return { disk_limited: events.some(event => event.disk_limited), failure_disk_limited: failed.length ? failed.every(event => event.disk_limited) : null, events };
 }
 
-// T5: the status and the exit code of a run. failure: null, or { disk_limited } of the stop.
+// T5: the status and the exit code of a run. Only a complete run exits 0. failure: null, or { disk_limited } of the stop.
 export function runStatus({ failure = null, problems = [], diskLimitedWindows = 0 })
 {
   if (failure) return { status: failure.disk_limited === true ? 'disk-limited' : 'failed', exit: 1 };
   if (problems.length) return { status: 'not valid', exit: 1 };
-  return { status: diskLimitedWindows > 0 ? 'disk-limited' : 'complete', exit: 0 };
+  return diskLimitedWindows > 0 ? { status: 'disk-limited', exit: 1 } : { status: 'complete', exit: 0 };
 }
 
 // The other containers of QA runs, from container records { name, run }: each one whose label
@@ -162,6 +162,7 @@ export function runClass(evidence)
   };
   if (!Array.isArray(evidence.problems)) reasons.push('the environment problems are not known');
   else if (evidence.problems.length) reasons.push(`${evidence.problems.length} environment problems`);
+  if (evidence.status === 'disk-limited') reasons.push('a long event was limited by the disk');
   if (evidence.isolation_end !== 'reserved') reasons.push(`at the end, the database is ${evidence.isolation_end ?? 'not known'}, not reserved`);
   above(evidence.neighbor_cpu_share, REFERENCE_LIMITS.neighbor_cpu_share, 'the CPU share of the neighbors');
   above(evidence.package_throttles_per_minute, REFERENCE_LIMITS.package_throttles_per_minute, 'the package throttle events for each minute');
