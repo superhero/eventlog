@@ -101,7 +101,8 @@ export class ChaosRun
   readonly failures: string[] = [];
   // The random kills: the group of the victim, the method, and the events in flight.
   readonly kills: { group: string; method: KillMethod; holds: number }[] = [];
-  // The consumer IDs of the connections that pg_terminate_backend ended.
+  // The consumer IDs of the connections that ended with work in flight, and whose process did
+  // not die: by pg_terminate_backend, a restart of the server, or the time limit of a stop.
   readonly terminated: string[] = [];
   items: ProducerItem[] = [];
   private readonly plan: { target: Target; method: KillMethod }[] = [];
@@ -430,6 +431,15 @@ export class ChaosRun
   {
     consumer.stopping = true;
     this.sendTo(consumer, { type: 'stop' });
+  }
+
+  // Gives a time limit to the stop that runs. The helper then closes the connection with its
+  // work in flight, so the connection counts as a dead consumer for the outcome.
+  limitStop(consumer: Consumer, timeoutMilliseconds: number): void
+  {
+    assert.ok(consumer.stopping && consumer.consumerId, 'the test stopped the consumer');
+    this.terminated.push(consumer.consumerId);
+    this.sendTo(consumer, { type: 'limit stop', timeoutMilliseconds });
   }
 
   // Opens the gate of the gated tasks of the process.

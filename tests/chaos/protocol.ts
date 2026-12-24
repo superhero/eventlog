@@ -79,10 +79,11 @@ export type ConsumerMessage =
   // server.
   | { type: 'attempt failed'; message: string };
 
-// The messages of the test to a consumer: stop the consumer, open the gate of the gated tasks,
+// The messages of the test to a consumer: stop the consumer, give its stop a time limit, open the gate of the gated tasks,
 // answer with "pong", and expect the connection errors of a restart of the server.
 export type TestMessage =
   | { type: 'stop' }
+  | { type: 'limit stop'; timeoutMilliseconds: number }
   | { type: 'release' }
   | { type: 'ping'; id: number }
   | { type: 'expect restart' };

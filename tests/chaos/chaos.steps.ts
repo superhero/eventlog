@@ -752,6 +752,20 @@ When('the test stops consumer {string}', async (world: ChaosWorld, consumer: str
   (await world.run()).stopConsumer(world.consumer(consumer));
 });
 
+When('the test gives the stop of consumer {string} a time limit of {int} milliseconds', async (world: ChaosWorld, consumer: string, milliseconds: number) =>
+{
+  (await world.run()).limitStop(world.consumer(consumer), milliseconds);
+});
+
+Then('the stop of consumer {string} ends, and its process ends with code 0', async (world: ChaosWorld, consumer: string) =>
+{
+  const run = await world.run();
+  const owner = world.consumer(consumer);
+  await run.until(async () => owner.alive, alive => !alive, `the process of consumer ${consumer} ends`);
+  await run.until(async () => owner.sawStopped ?? false, Boolean, `consumer ${consumer} reports the end of its stop`, 10_000);
+  assert.deepEqual({ cause: owner.cause, code: owner.code }, { cause: 'graceful', code: 0 });
+});
+
 Then('consumer {string} is unregistered from group {string}, and its connection stays open', async (world: ChaosWorld, consumer: string, name: string) =>
 {
   const run = await world.run();

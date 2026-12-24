@@ -149,7 +149,8 @@ const consumer = await startConsumer({
   },
   onError: error => console.error(error),
 });
-process.once('SIGTERM', () => void consumer.stop());
+// Set the limit below the time that the platform gives a process to stop.
+process.once('SIGTERM', () => void consumer.stop({ timeoutMilliseconds: 20_000 }).then(() => process.exit()));
 ```
 
 - **Client:** `createClient` makes a new client for each connection, because a node-postgres
@@ -158,7 +159,8 @@ process.once('SIGTERM', () => void consumer.stop());
 - **Signal:** each call of the handler gets the client, the consumer ID and the stop signal
   of its own connection. The signal aborts when that connection is lost, with a
   `ConsumerConnectionLostError`. The group can then give the work to another consumer, so stop
-  the side effect, and do not finalize. A stop does not abort the signal.
+  the side effect, and do not finalize. A stop does not abort the signal, but the time limit of
+  a stop does, with a `ConsumerStopTimeoutError`.
 - **Wait:** after a loss, the wait is from half the ceiling to the ceiling. The ceiling is
   `reconnect.baseMilliseconds` (default 200) after the first failure, doubled after each next
   failure, at most `reconnect.capMilliseconds` (default 10000). `reconnectDelay` calculates
@@ -174,7 +176,19 @@ process.once('SIGTERM', () => void consumer.stop());
 - **Stop:** `stop()` unregisters the consumer from its groups, waits for the handlers of its
   connection, and closes the connection. During a wait, it stops the wait. After the
   unregistration, a handler of released work fails with `UnassignedWorkError` or SQLSTATE
-  55000. Skip it.
+  55000. Skip it. Without a time limit, a handler that does not end blocks the stop.
+- **Time limit of the stop:** `stop({ timeoutMilliseconds })` waits at most that time, from the
+  call. After the limit:
+  - The helper aborts the signal and closes the connection, also during a statement. `onError`
+    gets the `ConsumerStopTimeoutError`, and the promise resolves.
+  - The recovery mode applies to the confirmed work. With `DLQ_RECOVERY`, another consumer can
+    start the side effect again.
+  - A handler that ignores its signal still runs. Thus exit the process after the stop.
+  - The server finds the closed connection only after its current statement ends. Until then,
+    the confirmed work stays with the consumer. To limit that time, use `statement_timeout`.
+
+  A second call can give a time limit to a stop that has none. A limit that is not above 0 ms, or
+  is above 2147483647 ms, rejects with a `RangeError`, and the consumer does not stop.
 - **Unregistered:** when another connection unregisters the consumer, `onUnregistered` gets
   the notification and the context. Without it, `onError` gets a
   `ConsumerUnregisteredError`. The helper does not register again.
@@ -182,15 +196,14 @@ process.once('SIGTERM', () => void consumer.stop());
   - Node.js finds a silent loss on an idle connection after about 40 s. node-postgres cannot
     set the interval or the count of the probes, and has no `tcp_user_timeout`. A statement
     that waits for a silent server waits for the limit of the operating system.
-  - `stop()` has no time limit. A handler that does not end blocks it.
   - The helper does not wait for the handlers of a lost connection before it connects again.
 
 `tests/chaos/consumer.ts` is a small consumer with `startConsumer` (above). After a lost
 connection, it stops the side effect and connects again as a new consumer. It stops when
 another connection unregisters it, or stays when the test asks for it. The test can also stop
-it with `stop()`. `make chaos` kills such consumers, stops them, and crashes the server, and
-shows which work each recovery mode finalizes, makes a dead letter, or runs two times (RFC
-0057).
+it with `stop()`, with or without a time limit. `make chaos` kills such consumers, stops them,
+and crashes the server, and shows which work each recovery mode finalizes, makes a dead letter,
+or runs two times (RFC 0057).
 
 ## Functions
 

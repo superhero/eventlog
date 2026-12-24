@@ -13,7 +13,9 @@ Feature: Keep a consumer online with the SDK
   connection of the helper" means: the owner calls pg_terminate_backend for the server process
   of the consumer ID, with a timeout, and the call returns true when the process is gone.
   A handler that "holds" an event confirms it, and then does not return until its stop signal
-  aborts or the test releases it.
+  aborts or the test releases it. A handler that "ignores its stop signal" is a hung handler: it
+  does not return in the scenario. A time limit of 100 ms is a limit that the stop reaches, and
+  a time limit of 600000 ms is one that it does not reach. No step asserts a time.
 
   Background:
     Given the writer registers a contract for aggregate "order" and event "placed"
@@ -168,6 +170,96 @@ Feature: Keep a consumer online with the SDK
       And the stop signal of the held event aborts, with a ConsumerConnectionLostError of that consumer ID
       And the helper reports that error to onError one time
       And the helper made 1 connection
+
+    Scenario: After its time limit, a stop ends with a hung handler, and the recovery mode applies
+      Given the helper starts in group "tasks", with a handler that confirms each event and then ignores its stop signal
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And the stop signal of the handler aborts, with a ConsumerStopTimeoutError of 100 milliseconds
+      And onError got only that error
+      And no server process of the helper stays
+      And the helper made 1 connection
+      When the consumer identifies its connection, listens, and registers in group "tasks"
+      Then the consumer gets the notification with attempt 2, for group "tasks"
+
+    Scenario: After its time limit, a stop with the mode ACK_RECOVERY makes the confirmed event a dead letter
+      Given the writer subscribes group "tasks" to aggregate "order" and event "*", with recovery mode "ACK_RECOVERY" and limit 2
+      And the helper starts in group "tasks", with a handler that confirms each event and then ignores its stop signal
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And no server process of the helper stays
+      When the consumer identifies its connection, listens, and registers in group "tasks"
+      Then the event is a dead letter of the consumer of the helper in group "tasks"
+
+    Scenario: The time limit also ends a stop that waits behind a statement of the handler
+      Given the helper starts in group "tasks", with a handler that confirms each event and then runs a long statement on its client
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the server process of the helper runs the long statement
+      When the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And the stop signal of the handler aborts, with a ConsumerStopTimeoutError of 100 milliseconds
+      And onError got only that error
+
+    Scenario: A stop that ends before its time limit is the same as a stop with no limit
+      Given the helper starts in group "tasks", with a handler that holds each event
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper with a time limit of 600000 milliseconds
+      Then group "tasks" has no online consumer
+      And the stop did not end
+      When the test releases the held event, and the handler finalizes it
+      Then the stop ends
+      And onError got no error, and the stop signal of the held event is not aborted
+      And the ongoing list of group "tasks" becomes empty
+
+    Scenario: A second call gives a time limit to a stop that has none
+      Given the helper starts in group "tasks", with a handler that confirms each event and then ignores its stop signal
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper
+      Then group "tasks" has no online consumer
+      And the stop did not end
+      When the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And onError got only that error
+
+    Scenario: The time limit ends a stop whose connection was lost while a handler hangs
+      Given the helper starts in group "tasks", with a handler that confirms each event and then ignores its stop signal
+      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
+      And the handler holds the event with attempt 1
+      When the application starts to stop the helper
+      Then group "tasks" has no online consumer
+      When the test ends the connection of the helper during the stop
+      And the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And onError got the lost connection, and then the time limit of the stop
+
+    Scenario: The time limit ends a stop that waits for a connection attempt
+      Given the helper starts in group "tasks"
+      And the next connection of the helper goes to a server that does not answer
+      When the test ends the connection of the helper
+      And the test lets the helper continue
+      And the helper waits for the answer of that server
+      And the application starts to stop the helper with a time limit of 100 milliseconds
+      Then the stop ends
+      And onError got the lost connection, and then the time limit of the stop
+      And the helper made 2 connections
+
+    Scenario Outline: Reject a time limit that is not valid, and stop nothing
+      Given the helper starts in group "tasks"
+      When the application stops the helper with a time limit of <limit> milliseconds
+      Then the stop fails with a RangeError
+      And group "tasks" has one online consumer, the consumer of the helper
+
+      Examples:
+        | limit      |
+        | 0          |
+        | -1         |
+        | 2147483648 |
 
   Rule: Reports to the application
 
