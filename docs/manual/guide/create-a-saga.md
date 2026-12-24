@@ -240,7 +240,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 await startStep('payment', pool, async work =>
 {
   const order = work.eventBody as { amount: number };
-  await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: work.eventId });
+  await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: `shop-production:${work.eventId}` });
   await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: 'charged', version: '1.0', eventBody: work.eventBody });
 });
 ```
@@ -252,6 +252,10 @@ await startStep('payment', pool, async work =>
 - **Idempotency key:** give the event ID of the queued event to the external service. A
   step can run again for the same queued event. The key prevents a second charge. For a
   service that takes no key, see the guide "Prevent a second side effect".
+- **Name of the log in the key:** an event ID is a number that is unique in one log only.
+  Put a name of the log before it, here `shop-production`. Without the name, an event of
+  another database, or of a new database, can have the same key, and the external service then
+  skips its side effect. Use a new name when you build the database again.
 - **Same answer:** for the same key, the external service must give the answer of the first
   call again. Otherwise a second run can publish a second, different outcome of the step.
 
@@ -356,7 +360,7 @@ The step of the consumer group `stock`:
 await startStep('stock', pool, async work =>
 {
   const order = work.eventBody as { items: { sku: string; quantity: number }[] };
-  const reserved = await warehouse.reserve({ orderId: work.root, items: order.items, idempotencyKey: work.eventId });
+  const reserved = await warehouse.reserve({ orderId: work.root, items: order.items, idempotencyKey: `shop-production:${work.eventId}` });
   await logInsertAndQueueWithRetry(pool, { aggregate: 'stock', root: work.root, event: reserved ? 'reserved' : 'rejected', version: '1.0', eventBody: work.eventBody });
 });
 ```
@@ -379,12 +383,12 @@ export const chargeOrRefund: Step = async work =>
 {
   if (work.aggregate === 'stock' && work.event === 'rejected')
   {
-    await paymentProvider.refund({ orderId: work.root, idempotencyKey: work.eventId });
+    await paymentProvider.refund({ orderId: work.root, idempotencyKey: `shop-production:${work.eventId}` });
     await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: 'refunded', version: '1.0', eventBody: work.eventBody });
     return;
   }
   const order = work.eventBody as { amount: number };
-  const charged = await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: work.eventId });
+  const charged = await paymentProvider.charge({ orderId: work.root, amount: order.amount, idempotencyKey: `shop-production:${work.eventId}` });
   await logInsertAndQueueWithRetry(pool, { aggregate: 'payment', root: work.root, event: charged ? 'charged' : 'refused', version: '1.0', eventBody: work.eventBody });
 };
 ```
