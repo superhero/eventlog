@@ -896,8 +896,14 @@ single ordering scheme."
   `main`. Question 7 is decided (below).
 - **Merge of `main` into the branch (2026-12-24).** The merge commit is `158ec1a`. `main` had
   code that read the time from a UUIDv7, cast IDs to UUID or sorted them as text: the lifecycle
-  report and the queue statistics of the capacity seeds. The commit message has the list. No
-  benchmark ran after the merge.
+  report and the queue statistics of the capacity seeds. The commit message has the list. Only
+  local smokes ran after the merge, with no result for a comparison.
+- **A cheaper unassigned list (2026-12-24, one local container, not a benchmark).** With 1
+  million events and 500,000 unassigned rows, the plan of 100 rows took 0.29 ms and 404
+  buffers. With an index on `(event_id)` that includes `recorded_at`, it took 0.29 ms and 305
+  buffers. With the time copied into `consumer_queues`, it took 0.09 ms and 92 buffers, but each
+  publication then writes 8 more bytes for each queue row. No change is clearly right, so none
+  is proposed.
 
 #### Method of step 3 (2026-12-22, before any run)
 
