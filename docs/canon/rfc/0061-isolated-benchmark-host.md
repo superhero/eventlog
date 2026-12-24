@@ -1305,14 +1305,22 @@ run. No earlier timeout or validity limit changes.
   - It has no error, or a time limit ended it: SQLSTATE 57014 or 55P03, or it is unfinished.
   - At least 3 samples are in its open time. In more than half of them, the backend that it waits
     for (or its own backend) waits for the WAL flush: `IO:WalSync` or `LWLock:WALWrite`.
-  - The mean flush of the device in its open time is above 10 ms. The largest commit in the two
-    probes of 2026-12-23 was 7.84 ms.
-  - The flushes of the device in its open time took at least half of the open time.
+  - The device was slow in its open time, in its flushes or in its writes. Slow means a mean time
+    above 10 ms, and a total time of at least half of the open time. The largest commit in the two
+    probes of 2026-12-23 was 7.84 ms, and a commit has one write and one flush.
+  - When only the writes were slow, the database wrote less than half of the bytes of the device in
+    the window. Otherwise the writes of the database can be the cause.
 
   The open time starts at the release of the fixture lock for a call that started before it. A
   value that is not known gives no attribution. The samples alone are not sufficient: more WAL
   from a change of the code also gives `IO:WalSync`, with many fast flushes. The attribution says
   that the disk was slow. It does not say who made it slow.
+
+  Correction before the first run on sds-01: the first text of T4 (`b5bffc7`) read only the
+  flushes. A run on the workstation, a check of the mechanics and not a measurement, had 6 windows
+  with long events of 105 to 187 ms. In 21 of the 21 events, more than half of the samples waited
+  for the WAL flush. The flushes of the device took 0 to 5 ms, but its writes took 18 to 105 ms
+  each: other work wrote 54 to 134 MB in that time. A WAL flush also waits in this queue of writes.
 - **T5, status.** `status` of the report has one of these values:
 
   | Status         | When                                                                    | Exit |
@@ -1356,8 +1364,9 @@ generator on `6,14`:
 
 - **V1:** `--class reference`, with no other run. It passes the verification when the class agrees
   with the evidence, also when the class is not `reference`.
-- **V2:** no `--class`, with a `bench` run on `4,12` and `5,13` with its own database volume. The
-  expected class is `upper bound`.
+- **V2:** no `--class`, with a `bench` run on `4,12` and `5,13` as the neighbor. It uses the volume
+  of the cache `ref17`, the profile `capacity` and only the `append-`, `publish-` and
+  `lifecycle-history-` workloads. It starts first. The expected class is `upper bound`.
 - **V3:** only after a defect of the harness in V1 or V2. It does not replace a result that a
   limit rejected.
 

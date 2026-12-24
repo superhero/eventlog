@@ -6,9 +6,12 @@ import { longCall, rootBackend } from './latency-core.js';
 // value that is not known always gives the weaker answer: no attribution, or the class
 // "upper bound".
 
-// T4: a flush of the device is slow above 10 ms. The largest commit in the two probes of
-// 2026-12-23 was 7.84 ms.
-export const SLOW_FLUSH_MS = 10;
+// T4: a flush or a write of the device is slow above 10 ms. The largest commit in the two probes
+// of 2026-12-23 was 7.84 ms, and a commit has one write and one flush.
+export const SLOW_REQUEST_MS = 10;
+// A slow write counts only when the database wrote less than this share of the bytes of the device
+// in the window. Otherwise its own writes, for example from a change of the code, can be the cause.
+export const OWN_WRITE_SHARE = 0.5;
 export const MIN_FLUSH_SAMPLES = 3;
 // T3: the largest time of one clock read for track_wal_io_timing.
 export const TIMING_LOOP_NS = 100;
@@ -73,8 +76,10 @@ export function diskInSpan(reads, from, until)
 }
 
 // T4: is a long event limited by the disk? call: a call of qa/latency-core.js. The facts stay in
-// the report, so a reader can apply the rule again.
-export function attributeCall(call, samples, reads, { release = null, end } = {})
+// the report, so a reader can apply the rule again. A flush of the WAL is a write to the device
+// and a flush of its cache, so one of the two must be slow. ownShare: the bytes that the database
+// wrote, as a share of the bytes of the device in the window, or null.
+export function attributeCall(call, samples, reads, { release = null, end, ownShare = null } = {})
 {
   const from = release !== null && call.submitted < release ? release : call.submitted;
   const until = call.ended ?? end;
@@ -85,15 +90,20 @@ export function attributeCall(call, samples, reads, { release = null, end } = {}
     return root?.state === 'active' && FLUSH_WAITS.has(`${root.wait_event_type}:${root.wait_event}`);
   }).length;
   const disk = diskInSpan(reads, from, until);
-  const facts = { open_ms: until - from, samples: own.length, flush_samples: flushing, disk, mean_flush_ms: disk?.flushes > 0 ? disk.flush_ms / disk.flushes : null };
+  const facts = { open_ms: until - from, samples: own.length, flush_samples: flushing, disk, mean_flush_ms: disk?.flushes > 0 ? disk.flush_ms / disk.flushes : null,
+    mean_write_ms: disk?.writes > 0 ? disk.write_ms / disk.writes : null, own_write_share: ownShare };
+  const slow = (mean, total) => mean !== null && mean > SLOW_REQUEST_MS && total >= facts.open_ms / 2;
+  const slowFlush = slow(facts.mean_flush_ms, disk?.flush_ms);
+  const slowWrite = slow(facts.mean_write_ms, disk?.write_ms);
   const reasons = [];
   if (call.error !== null && call.error !== undefined && !TIME_LIMITS.has(call.error)) reasons.push(`the error ${call.error} is not a time limit`);
   if (own.length < MIN_FLUSH_SAMPLES) reasons.push(`only ${own.length} samples in the open time`);
   else if (!(flushing > own.length / 2)) reasons.push(`${flushing} of ${own.length} samples wait for the WAL flush`);
-  if (facts.mean_flush_ms === null) reasons.push('the flushes of the device are not known');
-  else if (!(facts.mean_flush_ms > SLOW_FLUSH_MS)) reasons.push(`the mean flush of the device took ${facts.mean_flush_ms.toFixed(2)} ms`);
-  else if (!(disk.flush_ms >= facts.open_ms / 2)) reasons.push(`the flushes of the device took ${disk.flush_ms} ms of ${facts.open_ms.toFixed(0)} ms`);
-  return { disk_limited: reasons.length === 0, reasons, ...facts };
+  if (disk === null) reasons.push('the counters of the device are not known');
+  else if (!slowFlush && !slowWrite) reasons.push(`the device was not slow: ${disk.flushes} flushes took ${disk.flush_ms} ms, and ${disk.writes} writes took ${disk.write_ms} ms`);
+  else if (!slowFlush && !known(ownShare)) reasons.push('the share of the database in the writes is not known');
+  else if (!slowFlush && !(ownShare < OWN_WRITE_SHARE)) reasons.push(`the database wrote ${(100 * ownShare).toFixed(0)} % of the bytes of the device`);
+  return { disk_limited: reasons.length === 0, by: reasons.length ? null : slowFlush ? 'flush' : 'write', reasons, ...facts };
 }
 
 // The attribution of one window: disk_limited when a long event is limited by the disk, and
@@ -129,7 +139,7 @@ function hostReasons({ isolation, generator, neighbors, dirty })
   if (!Array.isArray(generator?.shared)) reasons.push('the CPUs that the generator shares with the database are not known');
   else if (generator.shared.length) reasons.push(`the generator can use the CPUs ${generator.shared.join(',')} of the database`);
   if (!Array.isArray(neighbors)) reasons.push('the other QA containers are not known');
-  else if (neighbors.length) reasons.push(`other QA containers: ${[...new Set(neighbors.map(one => one.name ?? 'no name'))].join(', ')}`);
+  else if (neighbors.length) reasons.push(`${neighbors.length} other QA containers: ${neighbors.slice(0, 5).map(one => one.name ?? 'no name').join(', ')}${neighbors.length > 5 ? ' and more' : ''}`);
   if (dirty !== false) reasons.push(dirty === true ? 'the tree has a local change' : 'the state of the tree is not known');
   return reasons;
 }

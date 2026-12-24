@@ -71,7 +71,8 @@ Feature: Event write latency and throughput
       And the report records the cancel lines of the server log with their context, and the checkpoint lines, also after a failure
       And each measurement records the WAL flushes and their time from PostgreSQL, and the writes and flushes of the database device with their times
       And the time of WAL I/O is recorded only when one clock read in the container takes at most 100 nanoseconds
-      And a long event is limited by the disk when most of its samples wait for the WAL flush, and the device flushes in its open time average above 10 milliseconds and take at least half of that time
+      And a long event is limited by the disk when most of its samples wait for the WAL flush, and the flushes or the writes of the device in its open time average above 10 milliseconds and take at least half of that time
+      And slow writes count only when the database wrote less than half of the bytes of the device in the window
       And only a call with no error, a statement or lock timeout, or no end can be limited by the disk
       And a comparison with a long event limited by the disk is marked inconclusive
       And a write failure fails the run also when the disk explains it

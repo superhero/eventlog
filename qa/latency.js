@@ -11,7 +11,7 @@ import { createOwnerFixture, ownerContext } from './plv8-owner.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { cgroupDirectory, cgroupRoot, counterReader, cpuList, cpuQuota, environmentProblems, expand, finishEnvironment, finishGenerator, generatorRecord, hostCounters, hostSettings, memorySize, runCommit, signalCounters, signalInterval, sliceName } from './environment.js';
 import { HELD_LATE_MS, LATE_MS, LONG_MS, MAX_SAMPLES, PASS_MARGIN_MS, SAMPLE_INTERVAL_MS, lateAt, lateCalls, longCall, longEvents, serverEvents, walChanges, windowClass } from './latency-core.js';
-import { attributeWindow, comparisonProof, databaseDevice, diskChange, diskCounters, referenceRefusal, runStatus, timingLoopNs, trust, writesPer10s, MIN_FLUSH_SAMPLES, REFERENCE_LIMITS, SLOW_FLUSH_MS, TIMING_LOOP_NS } from './latency-class.js';
+import { attributeWindow, comparisonProof, databaseDevice, diskChange, diskCounters, referenceRefusal, runStatus, timingLoopNs, trust, writesPer10s, MIN_FLUSH_SAMPLES, OWN_WRITE_SHARE, REFERENCE_LIMITS, SLOW_REQUEST_MS, TIMING_LOOP_NS } from './latency-class.js';
 import { watchNeighbors } from './run-neighbors.js';
 import { serverLog } from './server-log.js';
 
@@ -480,8 +480,11 @@ async function measure({ template, condition, design, event, payload, engine })
     // long events with their blockers. An unfinished call counts to the end of the drain.
     const search = { shared: condition.shared, release: lockHold, end: WINDOW_MS + DRAIN_MS };
     // The attribution of the long events to the disk (RFC 0061, T4).
-    const attribution = attributeWindow(calls.map(entry => openCalls.has(entry) ? { ...entry, ended: null, error: null } : entry), samples, reads, search);
     const changesOfWindow = windowChanges(countersBefore, countersAfter);
+    const deviceChange = reads.length ? diskChange(reads[0], reads.at(-1)) : null;
+    const ownBytes = changesOfWindow.database.io_write_bytes;
+    const ownShare = deviceChange?.write_bytes > 0 && typeof ownBytes === 'number' ? ownBytes / deviceChange.write_bytes : null;
+    const attribution = attributeWindow(calls.map(entry => openCalls.has(entry) ? { ...entry, ended: null, error: null } : entry), samples, reads, { ...search, ownShare });
     const { fsyncs, fsync_time: fsyncMs } = changesOfWindow.wal;
     const others = countersBefore.signals && countersAfter.signals ? signalInterval(countersBefore.signals, countersAfter.signals) : null;
     const recorded = calls.filter(entry => entry.error !== null || entry.ended === null || lateCalls([entry], search).length);
@@ -527,7 +530,7 @@ async function measure({ template, condition, design, event, payload, engine })
       disk: {
         limited: attribution.disk_limited, failure_limited: attribution.failure_disk_limited, events: attribution.events,
         wal_fsyncs: fsyncs, wal_fsync_ms: fsyncMs, wal_mean_fsync_ms: fsyncs > 0 && fsyncMs !== null ? fsyncMs / fsyncs : null,
-        device: reads.length ? diskChange(reads[0], reads.at(-1)) : null, reads: reads.length, read_ms: disk.read_ms,
+        device: deviceChange, own_write_share: ownShare, reads: reads.length, read_ms: disk.read_ms,
         others: others && { ms: others.ms, writes: others.s3, cpu: others.s4 },
       },
       window_changes: { ...changesOfWindow, event_loop_delay_max_ms: loopDelay.max / 1e6 },
@@ -767,7 +770,7 @@ try
     // The WAL times of pg_stat_io are counted only when this is on (item 17).
     track_wal_io_timing: walIoTiming,
     // The limits of the trust rules (RFC 0061, T1 to T4), and the device that they read.
-    trust_limits: { reference: REFERENCE_LIMITS, slow_flush_ms: SLOW_FLUSH_MS, min_flush_samples: MIN_FLUSH_SAMPLES, wal_timing: walTiming },
+    trust_limits: { reference: REFERENCE_LIMITS, slow_request_ms: SLOW_REQUEST_MS, own_write_share: OWN_WRITE_SHARE, min_flush_samples: MIN_FLUSH_SAMPLES, wal_timing: walTiming },
     disk_device: device,
     walinspect_error: walinspectError,
   };

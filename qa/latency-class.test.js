@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MIN_FLUSH_SAMPLES, REFERENCE_LIMITS, SLOW_FLUSH_MS, TIMING_LOOP_NS, attributeCall, attributeWindow, comparisonProof, databaseDevice, diskChange, diskCounters, diskInSpan, otherRuns, referenceRefusal, runClass, runStatus, timingLoopNs, trust, withReceiptLabel, writesPer10s } from './latency-class.js';
+import { MIN_FLUSH_SAMPLES, OWN_WRITE_SHARE, REFERENCE_LIMITS, SLOW_REQUEST_MS, TIMING_LOOP_NS, attributeCall, attributeWindow, comparisonProof, databaseDevice, diskChange, diskCounters, diskInSpan, otherRuns, referenceRefusal, runClass, runStatus, timingLoopNs, trust, withReceiptLabel, writesPer10s } from './latency-class.js';
 
 // The rules T1 to T7 of RFC 0061 ("Rules of the trust in a latency result"), with synthetic
 // input on each side of each limit (SOP 0021, step 7).
 
 test('the limits are the values of the rules', () =>
 {
-  assert.deepEqual([SLOW_FLUSH_MS, MIN_FLUSH_SAMPLES, TIMING_LOOP_NS], [10, 3, 100]);
+  assert.deepEqual([SLOW_REQUEST_MS, OWN_WRITE_SHARE, MIN_FLUSH_SAMPLES, TIMING_LOOP_NS], [10, 0.5, 3, 100]);
   assert.deepEqual(REFERENCE_LIMITS, { neighbor_cpu_share: 0.05, package_throttles_per_minute: 5, other_writes_per_10s: { write_bytes: 31989760, write_ops: 920 } });
 });
 
@@ -21,7 +21,7 @@ const sample = (at, wait = 'IO:WalSync', state = 'active') =>
   ] };
 };
 const samples = (count, wait) => Array.from({ length: count }, (_, index) => sample(30 + 10 * index, wait));
-const read = (at, flushes, flushMs) => ({ at_ms: at, writes: flushes, write_bytes: 0, write_ms: 0, flushes, flush_ms: flushMs });
+const read = (at, flushes, flushMs, writes = flushes, writeMs = 0) => ({ at_ms: at, writes, write_bytes: 0, write_ms: writeMs, flushes, flush_ms: flushMs });
 const call = (ended = 200, error = null) => ({ writer: 0, submitted: 0, ended, error });
 // 5 flushes in 200 ms that took 150 ms: 30 ms each.
 const slow = [read(0, 100, 50), read(200, 105, 200)];
@@ -48,9 +48,25 @@ test('T4: another cause is never limited by the disk', () =>
   assert.match(reasons(call(), samples(5, 'Lock:transactionid'), slow), /0 of 5 samples/);
   assert.match(reasons(call(), Array.from({ length: 5 }, (_, index) => sample(30 + 10 * index, 'IO:WalSync', 'idle in transaction')), slow), /0 of 5 samples/);
   // More WAL from a change of the code: the samples show the flush, but each flush is fast.
-  assert.match(reasons(call(), samples(5), [read(0, 0, 0), read(200, 600, 180)]), /mean flush of the device took 0\.30 ms/);
+  assert.match(reasons(call(), samples(5), [read(0, 0, 0), read(200, 600, 180)]), /device was not slow: 600 flushes took 180 ms/);
   // One slow flush does not explain a long time with no flush.
-  assert.match(reasons(call(), samples(5), [read(0, 0, 0), read(200, 1, 20)]), /took 20 ms of 200 ms/);
+  assert.match(reasons(call(), samples(5), [read(0, 0, 0), read(200, 1, 20)]), /device was not slow: 1 flushes took 20 ms/);
+});
+
+test('T4: a slow write queue of other work also limits the call, but not the writes of the database', () =>
+{
+  // Window 95 of the local run of 2026-12-24: 394 writes took 18,854 ms, and 4 flushes 1 ms.
+  const queue = [read(0, 0, 0), read(200, 4, 1, 394, 18854)];
+  const attribute = (reads, ownShare) => attributeCall(call(), samples(5), reads, { end: 4000, ownShare });
+  assert.deepEqual([attribute(queue, 0.05).disk_limited, attribute(queue, 0.05).by], [true, 'write']);
+  assert.equal(attribute(queue, 0.499).disk_limited, true);
+  assert.match(attribute(queue, 0.5).reasons.join(), /the database wrote 50 % of the bytes/);
+  assert.match(attribute(queue, null).reasons.join(), /share of the database in the writes is not known/);
+  assert.equal(attribute([read(0, 0, 0), read(200, 4, 1, 10, 100)], 0.05).disk_limited, false);
+  assert.equal(attribute([read(0, 0, 0), read(200, 4, 1, 10, 101)], 0.05).disk_limited, true);
+  assert.equal(attribute([read(0, 0, 0), read(200, 4, 1, 3, 99)], 0.05).disk_limited, false);
+  // A slow flush needs no share.
+  assert.deepEqual([attribute(slow, 1).disk_limited, attribute(slow, 1).by], [true, 'flush']);
 });
 
 test('T4: each limit, on each side', () =>
