@@ -1,0 +1,188 @@
+# RFC 0069: Lifecycle measurements and backpressure limits
+
+2026-12-22 · Developer and Claude Code · Outcome: measurements built (issue #24); the
+backpressure limits decided by Claude Code (2026-12-24, issues #25 and #26), not built
+
+## Job
+
+- **[Issue #24](https://github.com/superhero/eventlog/issues/24):** measure the assignments,
+  the confirmations and the finalizations of each consumer group: their counts, rates and
+  peaks in one rolling window, and the time between the stages of each delivery attempt.
+- **[Issue #25](https://github.com/superhero/eventlog/issues/25):** name the gate of today,
+  and support a gate on finalization.
+- **[Issue #26](https://github.com/superhero/eventlog/issues/26):** combine the backpressure
+  limits with the pace of the assignments.
+- The issues use "acknowledgement (ACK)". In the model it is the confirmation: the event
+  `event confirmed` (handbook, chapter 5, "Confirm and finalize"). This RFC uses
+  "confirmation", and says ACK only where it quotes the issues.
+
+## Measurements (issue #24)
+
+Claude Code decided these definitions. The issue asks to document the choices, not to get a
+decision, so the build did not wait for the developer.
+
+- **Source.** The report reads the coordination events in the log, not the queue rows. A
+  recovery clears the times of the queue row (`lineage/0178`), and the row keeps only the last
+  assignment. The log keeps each event:
+  - an assignment is an `event queued` that names a consumer for the group, or an
+    `event assigned`
+  - `event confirmed` and `event finalized`
+  - the ends of an attempt: `event released`, `event recovered` and `event dead-lettered`
+- **No new event and no new column.** Each change of an assignment is an event already.
+- **Time.** The time of a stage is the time of its event ID: the database clock after the
+  group lock and before the commit, cut to the millisecond. It is not the commit time, the
+  arrival of a notification or the start of the work. In one consumer group the event ID order
+  is the commit order (SOP 0002), so the pairs use the event ID order, not the time.
+- **Group name.** `event confirmed` and `event finalized` carry the spelling of the caller.
+  The report normalizes it as the queue does.
+- **Delivery attempt.** Each assignment starts a delivery attempt of the queued event in its
+  group. A confirmation or a finalization belongs to the open attempt only when the consumer
+  is the same and that stage is not set. A finalization, a release, a recovery or a dead letter
+  ends the attempt. Thus no time pairs two attempts. A delivery attempt is not the
+  "attempt number" of the ubiquitous language, which counts recoveries only: a release keeps
+  that number.
+- **Unpaired.** A stage with no open attempt is unpaired, and the report counts it apart. An
+  example is the recovery of a queue row that a benchmark seed wrote with no coordination
+  event.
+- **Period and window.** The three stages use one period `[from, to)` and one window
+  `[t, t + seconds)`, the seconds of the pace, or 1 s with no pace. A stage counts when its
+  time is in the period, also when its attempt is not complete. The peak of a stage is the
+  largest count in a window, and the report gives the counts of all three stages at that
+  window. An interval needs both events in one attempt, and belongs to the period of its later
+  event. `spanning_start` counts the intervals whose first event is before the period, and
+  `spanning_end` those whose first event is in the period and whose later event is at or after
+  its end. `not_confirmed` and `not_finalized` count the attempts that started in the period
+  and have no such event in the read. Thus the assignments of the period are the samples, less
+  `spanning_start`, plus `spanning_end` and the attempts with no later event. An unpaired
+  confirmation or finalization counts in its stage, and apart by its event name.
+- **Finalization.** Only an `event finalized` counts. The benchmark client sets a marker when
+  the calls of a consumer return, also with no lifecycle. The report never reads it.
+- **Timeline.** A workload with `timeline` stores one row for each millisecond that has an
+  event: the rolling count of each stage. `publish-paced` stores it. Above 5,000 rows the
+  report stores only their number.
+
+### Build
+
+- `qa/capacity-core.js`: `windowPeak`, `lifecycleEventsQuery`, `lifecycleAttempts` and
+  `lifecycleReport`. They are pure, except the query text.
+- `qa/capacity.js`: each workload with a pace or a lifecycle reads the events one time after
+  the window, and adds `lifecycle` to the measurement. A workload with no lifecycle must
+  report no finalization. A lifecycle workload must have one paired `event finalized` for each
+  finalized queue row.
+- `qa/lifecycle-attempts.js`, in `make check`: a recovery and a release before the
+  confirmation each start a second delivery attempt, and a confirmation with no finalization
+  counts no finalization. The probe asserts counts, order and identity of the committed
+  events, and no time. Thus step 9 of SOP 0021 does not apply.
+- SOP 0006, step 6, has the rule for the report.
+
+### Tests
+
+| Category          | Test                                                                                                                                                                                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deterministic     | 60 assignments at 990 ms and 41 at 1,010 ms give a peak of 101 at 990 ms. Two at 0 and 1,000 ms give 1                                                                                                                                                               |
+| Deterministic     | One attempt at 0, 20 and 75 ms gives 20, 55 and 75 ms                                                                                                                                                                                                                |
+| Deterministic     | Assignments at 0 and 1,200 ms, confirmations at 10 and 1,210 ms, finalizations at 100 and 1,300 ms: each peak is 1. With the first finalization at 1,250 ms, only the finalization peak is 2, and the interval from the confirmation to the finalization is 1,240 ms |
+| Deterministic     | Assignments over 5 s and five finalizations in 5 ms: the assignment peak is 1 and the finalization peak is 5. The timeline row at 5,000 ms has 0 assignments                                                                                                         |
+| Deterministic     | A release, a recovery and a dead letter end an attempt. A confirmation of another consumer, a second confirmation and a stage with no open attempt are unpaired. Two groups with one queued event. Two events in one millisecond in the order of their IDs           |
+| Deterministic     | An event at `from` counts, an event at `to` does not, an earlier first event spans the start                                                                                                                                                                         |
+| Temporal          | Two events 999, 1,000 and 1,001 ms apart give a peak of 2, 1 and 1 in each stage                                                                                                                                                                                     |
+| Integration       | `qa/lifecycle-attempts.js`, cases A to D                                                                                                                                                                                                                             |
+| Measurement check | A confirmation with no `event finalized` gives no finalization and no interval that ends at one: a unit test, case C of the probe, and the assertion of the benchmark                                                                                                |
+
+The tests of the pace (issue #26): 100 assignments at 0 ms and one at 999 ms give a window
+maximum of 101 and `above_pace`; the last at 1,000 ms gives 100. In time order, each pair 100
+positions apart is at least 1 s apart, and this agrees with `above_pace`.
+
+### Finding: the admin read of the paces
+
+`statistics_read_paces` (`lineage/0167`) counts the assignments of the queue rows in fixed
+windows. It misses a peak across two windows. It also misses each released or recovered
+assignment, because the row keeps only its last assignment time. The pace counts those
+assignments (RFC 0035). Question 9 has the options.
+
+### Results (2026-12-22)
+
+- **Mutations,** each in `qa/capacity-core.js`, then removed. Each failed `make lint`:
+  - the window with `>` in place of `>=`: 3 tests (the peaks of 101, of 999 to 1,001 ms, and of
+    the spread stages)
+  - a confirmation paired with the first assignment of the queued event: 3 tests (the ends of
+    an attempt, the unpaired stages, two groups), and case A of the probe
+  - a sort by the time, not by the event ID: 1 test (two events in one millisecond)
+  - a confirmation counted as a finalization when no `event finalized` exists: 1 test (the
+    measurement check)
+- **Checks:** `make lint` passed. `make check-integration ONLY=lifecycle-attempts` passed in
+  113 s. `make check` passed in 714 s. Another `make check` of a parallel session ran on the
+  workstation at the same time.
+- **`make bench`** (smoke, workstation, 0.5 CPU): 51 s. `lifecycle-history-100` reports 73 and
+  78 assignments, confirmations and finalizations, and each finalized queue row has its
+  `event finalized`.
+- **`make bench PROFILE=capacity JOBS=1 ONLY=publish-paced WRITERS=2 REPETITIONS=1`**
+  (workstation, 0.5 CPU): 51 s. The window maximum of the assignments equals the pace in both
+  groups (50 and 10 for each second). The confirmation peak is 52 and 12: a confirmation burst
+  is larger than the pace of the assignments, as issue #24 predicts. No finalization, because
+  the workload has no lifecycle. From the assignment to the confirmation: p50 20 ms and 14 ms,
+  p99 74 ms and 67 ms. The timelines have 489 and 100 rows.
+- **Review:** two rounds. The second `make check` passed in 741 s.
+- **Token use:** about 290k tokens for the plan, about 250k for the implementation, and about
+  65k for the two review rounds.
+
+## Backpressure limits (issues #25 and #26)
+
+### Now
+
+- One unconfirmed queued event for each consumer in a group (`lineage/0027`). A confirmation
+  frees it and can assign the next event at once (`lineage/0060`). RFC 0023 records:
+  "Confirmation, not finalization, is the right moment" (2026-11-17).
+- A finalization is an append of `event finalized`. It starts no assignment pass
+  (`tests/event-publishing.feature`, "A finalization assigns nothing").
+- Two scenarios of `@pgtap:queue-waiting` prove the examples of issue #25 with only the gate of
+  today: a confirmation of A makes B eligible.
+
+### Decided or stated by the developer
+
+- A confirmation is the ACK. A finalization tells that the processing ended.
+- One rolling pace of the assignments stays. The three rates do not become three caps. A freed
+  slot gives no credit to the pace (RFC 0035).
+- An assignment occupies one slot in each gate that applies, and each limit that applies must
+  pass.
+- The acceptance criteria of issues #25 and #26 apply if the limits are built.
+- RFC 0057: no load on the hot path with no benchmark. A consumer can confirm ahead (S5).
+
+### Proposed, not decided
+
+The finalization gate, the scope, the configuration, the defaults ("candidates pending
+discussion"), the hard limit on ongoing work, and what a finalization starts.
+
+### Questions for the developer
+
+Each recommendation is the recommendation of Claude Code, not an answer of the developer.
+
+| #   | Question                                 | Options                                                                                                                                                                                                                                                                                                                                        | Recommendation                                                                                                         |
+| --- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 1   | Term                                     | A: keep "confirmation", and name the limits by the states of a queued event: unconfirmed, ongoing and unfinished. B: rename confirmation to acknowledgement in the model, the events and the code (166 files). C: ACK only in the names of the limits.                                                                                         | A. C breaks rule 3 of SOP 0014. `ACK_RECOVERY` already exists as a name.                                               |
+| 2   | Which limits                             | A: none in the database; the SDK helper confirms only when a slot is free. B: an unfinished limit (the finalization gate of issue #25). C: B, and a hard ongoing limit with admission at the confirmation.                                                                                                                                     | B, then C. A cannot give a limit that consumers share, and a late confirmation breaks the rule to start only after it. |
+| 3   | Scope                                    | A: each consumer in a group. B: the group. C: one consumer across groups, which crosses the group locks.                                                                                                                                                                                                                                       | A and B. Not C in the first build: the consumer limits its own total.                                                  |
+| 4   | Configuration                            | A: an event of the group, as `consumer group paced`, with optional `unconfirmed`, `ongoing` and `unfinished`, a projection and its own role. Omitted is no limit, except unconfirmed, which stays 1. B: a capacity in `consumer registered`. C: a setting (SOP 0016). D: on the subscription, as the recovery mode.                            | A, and B later only if the consumers of one group need different capacities.                                           |
+| 5   | A full ongoing limit at the confirmation | A: refuse with its own SQLSTATE; the consumer confirms again after its own finalization. B: wait in the database: not possible, because the confirmation holds the group lock and the finalization needs it. C: record a pending confirmation, and admit it at a finalization with a notification.                                             | A for the consumer scope. The group scope also needs question 6.                                                       |
+| 6   | What a finalization starts               | A: nothing, as today; then the gate of issue #25 waits for an unrelated pass. B: an entry point `consumers_finalize_with_retry` that appends the event and runs the pass only in a group with a limit (a breaking change of the handbook, SOP 0010, the SDK and the tests). C: the pacer steps the groups with a limit (up to one round late). | B, with a `bench-micro` step and a control.                                                                            |
+| 7   | How to count                             | A: count the rows under the group lock; unfinished is unconfirmed plus ongoing, and each end frees a slot once. B: stored counters.                                                                                                                                                                                                            | A, and B only if the measurement needs it. A draining consumer keeps its ongoing work in a group count.                |
+| 8   | Defaults                                 | Decide after the benchmark of issue #26: unconfirmed 1, ongoing at the declared capacity, and no unfinished limit, against an unfinished limit of 4.                                                                                                                                                                                           | Decide after the benchmark.                                                                                            |
+| 9   | The admin read of the paces              | A: no change; a comment tells the limit. B: `statistics_read_paces` takes a rolling peak from the log events. C: a new read of the three stages.                                                                                                                                                                                               | B, after a measurement of its cost.                                                                                    |
+
+### Decisions of 2026-12-24 (Claude Code)
+
+The developer delegated the open questions of this RFC that need no input of the developer
+(session of 2026-12-24: "if there is things you think you can work though without my input?
+if so then pls do"). Claude Code decided the points below. The developer did not review them,
+and can change each one.
+
+- **Questions 1 to 7 and 9:** the recommendation of the table.
+- **Question 8:** after the benchmark of issue #26, as recommended. Until then no new limit
+  applies by default: unconfirmed stays 1, and `ongoing` and `unfinished` are not set.
+- **Condition for question 6:** the build stops when the control of its `bench-micro` step is
+  not from 0.98 to 1.02 (the item `backpressure-limits-build`).
+
+### Work
+
+The backlog holds the work: the decision, the build of the decided limits, the benchmark of
+the prefetch, and the admin read.

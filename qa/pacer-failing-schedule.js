@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { checkPacerTries, pacerTry } from './pacer-tries.js';
+import { serverLogBefore } from './server-log.js';
 
 // RFC 0035, RFC 0066: a schedule whose run fails each round is logged once in a run of the
 // pacer, and waits before each next try. Another connection holds the schedule lock, and the
 // pacer's session has a short lock timeout, so each run of the schedule fails. The pacer sends
-// one DEBUG message for each failed try, with its number, its time and the earliest time of the
-// next try, all from the server clock. So the probe counts each try directly. When try 7 comes,
+// one DEBUG message for each failed try, with its number, its start, its failure and the earliest
+// time of the next try, all from the server clock. So the probe counts each try directly, and
+// checks that no try starts before the end of the pause before it (issue #23). When try 7 comes,
 // the probe cancels the run: the pauses of tries 1 to 7 are 0.2, 0.4, 0.8, 1.6, 3.2 and 6.4 s,
 // then the limit of 10 s. The probe asserts no upper bound and no count in a time, so it needs
 // no proof under load (SOP 0021, step 9). The 45 s of the run and the statement timeout only
 // stop a hang. The job's own pacer waits for the schedule lock during that time, because its
 // session has no lock timeout. The schedule is removed before the lock is released, so the job
 // then finds no schedule.
-export async function validatePacerFailingSchedule(client, connectionUri)
+export async function validatePacerFailingSchedule(client, connectionUri, container)
 {
   console.log('Pacer failing schedule: a failing schedule waits a doubled pause before each try, and is logged once');
   await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-pacer-failing'::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));");
   const options = { connectionString: connectionUri, connectionTimeoutMillis: 5000, statement_timeout: 60_000 };
   const holder = new pg.Client(options);
   const runner = new pg.Client(options);
-  const tried = /^the pacer run of schedule qa-pacer-failing failed at (\S+), try (\d+): the next try is not before (\S+)$/u;
-  // Microseconds since the epoch: Date.parse keeps only the milliseconds.
-  const micros = text => Date.parse(`${text.slice(0, 19)}Z`) * 1000 + Number(text.slice(20, 26));
   const planned = [0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10];
   const warnings = [];
   const tries = [];
@@ -31,9 +31,9 @@ export async function validatePacerFailingSchedule(client, connectionUri)
     // Sort by the level: at debug1 the session can also get messages of the level LOG.
     if (notice.severity === 'DEBUG')
     {
-      const found = tried.exec(notice.message);
+      const found = pacerTry(notice.message, 'run of schedule qa-pacer-failing');
       if (!found) return;
-      tries.push({ at: micros(found[1]), number: Number(found[2]), until: micros(found[3]) });
+      tries.push(found);
       if (tries.length === planned.length && !cancelled)
         cancelled = client.query("SELECT\n  pg_catalog.pg_cancel_backend($1) AS cancelled;", [runner.processID]);
     }
@@ -53,18 +53,31 @@ export async function validatePacerFailingSchedule(client, connectionUri)
     // Only this session gets the DEBUG messages.
     await runner.query('SET client_min_messages = debug1;');
     const error = await runner.query("CALL consumer_queues_pace (INTERVAL '45 seconds');").then(() => null, failure => failure);
-    const seen = JSON.stringify(tries.map(({ at, number, until }) => [number, (at - tries[0].at) / 1e6, (until - at) / 1e6]));
-    console.log(`Pacer failing schedule: [try, seconds after try 1, pause] ${seen}`);
+    const seen = JSON.stringify(tries.map(({ started, failed, number, until }) => [number, (started - tries[0].failed) / 1e6, (failed - tries[0].failed) / 1e6, (until - failed) / 1e6]));
+    // Times in seconds after the failure of try 1, and the pause in seconds (RFC 0066).
+    console.log(`Pacer failing schedule: [try, start (s after the failure of try 1), failure (s after the failure of try 1), pause (s)] ${seen}`);
     assert.ok(cancelled, `the run reached try ${planned.length} before its end: ${seen}`);
     assert.equal((await cancelled).rows[0].cancelled, true, 'the probe cancelled the run');
     assert.equal(error?.code, '57014', `the run ends with the cancel, not with an error of its own: ${error?.message}`);
-    assert.deepEqual(tries.slice(0, planned.length).map(({ number }) => number), planned.map((pause, index) => index + 1), `the pacer reports each try with its number: ${seen}`);
-    planned.forEach((pause, index) => assert.equal(tries[index].until - tries[index].at, Math.round(pause * 1e6), `pause ${index + 1} is ${pause} s, doubled from 0.2 s, at most 10 s: ${seen}`));
-    tries.slice(1).forEach(({ at }, index) => assert.ok(at >= tries[index].until, `try ${index + 2} is not before the pause of try ${index + 1} ends: ${seen}`));
+    try
+    {
+      const { start } = checkPacerTries(tries.slice(0, planned.length), planned);
+      console.log(`Pacer failing schedule: start delays ${JSON.stringify(start.map(late => late / 1e6))} s`);
+    }
+    catch (failure)
+    {
+      assert.fail(`${failure.message}: ${seen}`);
+    }
     assert.equal(warnings.length, 1, `a schedule that fails each round is logged once in a run: ${JSON.stringify(warnings)}`);
     assert.match(warnings[0], /the pacer run of schedule qa-pacer-failing failed: .* \(SQLSTATE 55P03\)/u, 'the warning names the schedule and the failure');
     const runs = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  log\nWHERE\n  aggregate = 'system consumer coordination'\n  AND root = 'qa-pacer-failing'\n  AND event = 'schedule run';")).rows[0].runs;
     assert.equal(runs, 0, 'a failed run appends no "schedule run"');
+    // The barrier comes from another session: the handler of the runner keeps each warning that
+    // names the schedule.
+    const barrier = `qa barrier of the pacer failing schedule ${Date.now()}`;
+    await client.query(`DO $$ BEGIN RAISE WARNING '${barrier}'; END $$;`);
+    const logged = await serverLogBefore(container, barrier, /WARNING:\s+the pacer run of schedule qa-pacer-failing failed: .*\(SQLSTATE 55P03\)/u);
+    assert.equal(logged.length, 1, `the server log gets the warning one time: ${JSON.stringify(logged)}`);
     console.log(`Pacer failing schedule passed: the pacer tried the schedule ${planned.length} times, after each pause, and logged it once`);
   }
   finally

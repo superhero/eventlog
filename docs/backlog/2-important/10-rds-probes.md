@@ -16,6 +16,8 @@ no effect, and then the setup stops.
   - [RFC 0049](../../canon/rfc/0049-owner-without-cluster-rights.md), "Not done" and "RDS
     documentation"
   - [RFC 0059](../../canon/rfc/0059-make-target-tests.md), "Crash by a client login"
+  - [RFC 0068](../../canon/rfc/0068-plv8-threads-and-memory-for-each-connection.md), "Not
+    measured"
 - **Blocks:**
   - `pg-cron-without-reload`
 - **Next step:** Get an Amazon RDS instance with more CPU than the load uses.
@@ -34,3 +36,6 @@ no effect, and then the setup stops.
   - 1 hour: the setup with the `REVOKE` on plv8, and the writer `DO` block of RFC 0059.
   - 4 hours: record the results in RFC 0019, RFC 0024, RFC 0028, RFC 0036 and RFC 0049.
 - **Approval:** needed, because an RDS instance costs money.
+
+For RFC 0068, also record the task total of the instance (Enhanced Monitoring) before and after
+N connections that wrote an event, and `SHOW plv8.execution_timeout` after a plv8 call.

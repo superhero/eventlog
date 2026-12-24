@@ -170,7 +170,10 @@ developers who use or change the system.
     It changes the design of this RFC.
   - **Option 2:** change SOP 0010 and the SDK README to permit a transaction on the consumer
     client when one queue sends each statement of the consumer.
-  - **Next step:** the developer decides (backlog `saga-guide-transaction`).
+  - **Decision (Claude Code, 2026-12-24): option 1.** The developer delegated the questions
+    that need no input of the developer, did not review this decision, and can change it.
+    Option 1 uses a feature that exists, and keeps the rule of SOP 0010. The work is in the
+    backlog (`saga-guide-transaction`).
 - **Open:**
   - Write the handbook, the guides and the overview.
   - Decide if pacing and schedules (RFC 0035) need a guide.

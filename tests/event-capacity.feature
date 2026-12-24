@@ -188,6 +188,16 @@ Feature: Bounded event publication capacity curves
     And no notification exists for an unacknowledged event
     And any integrity mismatch fails the command with a nonzero exit status
 
+  Scenario: Report the stages of each consumer group from the log
+    When a load phase of a workload with a pace or a lifecycle completes
+    Then each consumer group reports the count, the rate and the peak of the assignments, the confirmations and the finalizations in windows of the pace, or of 1 s with no pace
+    And at the peak of each stage, the report gives the counts of all three stages in that window
+    And each delivery attempt gives the time from the assignment to the confirmation, from the confirmation to the finalization, and from the assignment to the finalization
+    And a release, a recovery or a dead letter ends a delivery attempt, so no time pairs across attempts
+    And only an "event finalized" counts as a finalization, so a workload with no lifecycle reports none
+    And in a lifecycle workload, the paired finalizations equal the finalized queue rows
+    And the paced workload stores a timeline of the three rolling counts
+
   Scenario: Preserve errors as load observations without inventing an SLA
     Given a sustained phase encounters bounded SQL errors or raised failures
     When the phase is reported

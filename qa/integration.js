@@ -5,6 +5,7 @@ import pg from 'pg';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sqlFiles } from './format.js';
+import { postgresImage } from './environment.js';
 import { serverLog } from './server-log.js';
 import { validateWriteApi } from './write-api.js';
 import { validateQueueAssignment } from './queue-assignment.js';
@@ -12,6 +13,7 @@ import { validateQueueNotifications } from './queue-notifications.js';
 import { validateConsumerUnregister } from './consumer-unregister.js';
 import { validateConnections } from './connections.js';
 import { validateConnectionsClosed } from './connections-closed.js';
+import { validateLifecycleAttempts } from './lifecycle-attempts.js';
 import { pauseWatcher } from './watcher.js';
 import { validateJobsAfterSetup } from './jobs-after-setup.js';
 import { validateGroupLockOrder } from './group-lock-order.js';
@@ -40,13 +42,14 @@ const probes = [
   ['consumer-unregister', (client, network, uri) => validateConsumerUnregister(client, uri)],
   ['connections', (client, network, uri) => validateConnections(client, uri)],
   ['connections-closed', (client, network, uri) => validateConnectionsClosed(client, uri)],
+  ['lifecycle-attempts', (client, network, uri) => validateLifecycleAttempts(client, uri)],
   ['group-lock-order', (client, network, uri) => validateGroupLockOrder(client, uri)],
   ['dead-letter-lock', (client, network, uri) => validateDeadLetterLock(client, uri)],
   ['dead-letter-snapshot', (client, network, uri) => validateDeadLetterSnapshot(client, uri)],
   ['pace-snapshot', (client, network, uri) => validatePaceSnapshot(client, uri)],
   ['pacer', (client, network, uri) => validatePacer(client, uri)],
-  ['pacer-back-off', (client, network, uri) => validatePacerBackOff(client, uri)],
-  ['pacer-failing-schedule', (client, network, uri) => validatePacerFailingSchedule(client, uri)],
+  ['pacer-back-off', (client, network, uri, container) => validatePacerBackOff(client, uri, container)],
+  ['pacer-failing-schedule', (client, network, uri, container) => validatePacerFailingSchedule(client, uri, container)],
   ['validator-cache-key', (client, network, uri) => validateValidatorCacheKey(client, uri)],
   ['failed-host', (client, network, uri) => validateFailedHost(client, network, uri)],
   ['concurrent-indexes', (client, network, uri) => validateConcurrentIndexes(client, uri)],
@@ -73,7 +76,7 @@ export async function integration(only = [])
   {
     // The failed-host probe removes a client container from this network (RFC 0028).
     network = await new Network().start();
-    container = await new PostgreSqlContainer('eventlog-qa-postgres:local')
+    container = await new PostgreSqlContainer(postgresImage())
       .withResourcesQuota({ memory: 1, cpu: 0.5 })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID || 'ci' })
       .withNetwork(network).withNetworkAliases('postgres')

@@ -285,6 +285,16 @@ and a new connection with backoff after a loss, as a new consumer.
     reason. (d) A bulk handle. **Recommendation (Claude Code):** (a). S6 shows that the list,
     the statistics and one call for each dead letter are sufficient at this size.
 
+**Decision of questions 10 to 12 (Claude Code, 2026-12-24).** The developer delegated the open
+questions that need no input of the developer (session of 2026-12-24: "if there is things you
+think you can work though without my input? if so then pls do"). The developer did not review
+these decisions, and can change each one.
+
+- **Question 10: (b).** `stop({ timeoutMilliseconds })` (backlog `consumer-stop-time-limit`).
+- **Question 11: (a).** No time limit in the system. The handbook gets the procedure (the same
+  item).
+- **Question 12: (a).** Build nothing.
+
 ## Decision (developer, 2026-12-08)
 
 - Each subscription has a recovery mode, with three values:
@@ -790,6 +800,299 @@ p25–p75 of the ratios.
   here. A built E2 can cost more: the `project` column has no index and no entry point.
 - **No more runs.** The run budget of this step is used. No overall run until E2 is built
   (ADR A09).
+
+### Idempotent hit ratio on reserved CPUs (2026-12-22, set before the run)
+
+Backlog item `idempotent-hit-ratio`, issue #27. The rules below are set before the first run
+on sds-01 (SOP 0006). The run uses the step `idempotent` at the current code, on the CPU
+list `4,12` with no quota, in a reserved session (SOP 0019).
+
+**Facts from the report of 2026-12-15** (`recovery-idempotent-2026-12-15a.json`):
+
+- The ratio of 5.44 is a ramp, not a level. The hit rises in each of the 40 rounds, from
+  1,958 to 7,805 µs. The other designs are flat:
+
+  | Design         | Median of rounds 1 to 10 (µs) | Median of rounds 31 to 40 (µs) | Quotient |
+  | -------------- | ----------------------------- | ------------------------------ | -------- |
+  | plain          | 857                           | 830                            | 0.97     |
+  | control        | 835                           | 863                            | 1.03     |
+  | miss, new root | 1,378                         | 1,352                          | 0.98     |
+  | miss, 15       | 1,469                         | 1,462                          | 1.00     |
+  | hit            | 2,459                         | 6,961                          | 2.83     |
+
+- The host load fell from 7.65 to 2.2 while the hit rose, and the designs ran in a balanced
+  order. Thus the load and the quota do not explain the ramp. In run b the hit was flat.
+- Three ratios moved, not one. The two misses went from 0.99 and 1.10 (run b) to 1.62 and
+  1.73: a flat extra cost of about 530 to 630 µs for each idempotent append.
+- A run at `45c8ffe` is not possible: the commit is not in this repository, and SOP 0006,
+  "Scenarios", does not rebuild old code. Each file on the append path has only the first
+  commit `a11c4ec`. Thus a regression in the code cannot get a commit below `a11c4ec`.
+- The harness changed with issue #8 (`454b970`): the old harness replaced the trigger function
+  and the entry procedures, and built and dropped an index on `log`, in each round. Now no
+  statement resets a cached plan. On 2026-12-15 the step also ran after `recovery` and
+  `recovery-notify` in one database.
+- Candidate cause, from the code only, not measured: `aggregate_root_event_id` joins the
+  partitioned `aggregates` with `log`. A flat planning cost for each call, and a part that
+  grows with the rolled-back rows at the end of `log_pkey`, fit the numbers. A hit calls the
+  probe two times.
+
+**Validity of a run:**
+
+- V1: the report has no failed status and no environment problem, the label is `reserved`
+  at the start and the end, the CPU list in effect is `4,12`, and the start gate passed.
+- V2: the commit of the report is the commit of these rules, the tree is clean, and the
+  receipt shows `system.slice` on `0-3,8-11` before and after the run.
+- V3: `control_over_plain_median` is from 0.98 to 1.02 (SOP 0006).
+- V4, the drift rule: for each design, Q is the median of rounds 31 to 40 divided by the
+  median of rounds 1 to 10. Steady is 0.80 to 1.25. A drift is 1.5 or more. A value between
+  them is not clear.
+- At most one rerun of a run that fails V1 to V3, or that is not clear in V4. After two such
+  runs, the item stops.
+
+**What the record gives:** the three ratios over the plain append, with p25 to p75, each
+against run b (0.56, 0.99 and 1.10), and the hit ratio of rounds 1 to 10 and of rounds 31 to
+40.
+
+- The hit is cheaper than a plain append when the p75 of `hit_over_plain` is below 1.0.
+- A flat extra cost is present when `miss_new_over_plain_median` is above 1.25.
+
+**Branches, all at the current code:**
+
+| Result of R1 (`idempotent` alone, no quota)    | Next                                                                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Valid, no drift, hit cheaper, no flat cost     | R2: the same with a quota of 0.5 CPU. If clean, R3: `recovery,recovery-notify,idempotent`. If clean, the cause is the host of 2026-12-15, by exclusion. V4 judges R2, R3 |
+| The hit drifts, with a valid control           | The host, the quota and the earlier steps are excluded. Run `idempotent-lookup`, then the harness variant if necessary                                                   |
+| No drift, but a flat cost or a hit not cheaper | Run `idempotent-lookup`, then the harness variant if necessary                                                                                                           |
+
+- `idempotent-lookup` gives the probe alone and the whole append at 15 events, each with a
+  control, divided by the plain append of the same report. A probe above 0.5 of a plain
+  append puts the cost in the probe itself.
+- The harness variant needs its own commit with `make check`, and its rules here, before its
+  run.
+- Names: `idempotent-reserved-2026-12-22a`, `idempotent-quota-2026-12-22a`,
+  `idempotent-lookup-reserved-2026-12-22a`. Timeouts: 45 minutes for R1 and R2, 75 minutes
+  for `idempotent-lookup` and R3.
+
+#### R1 and the first lookup run (2026-12-22)
+
+- **R1:** `idempotent-reserved-2026-12-22a.json`, commit `dcca694`, sds-01, CPU list `4,12`,
+  no quota, `reserved` at the start and the end, no environment problem, start gate passed.
+  V1 to V3 hold: the control is 1.011 (p25 to p75 0.984 to 1.027).
+- **V4 fails for the hit.** Q is 11.10 for the hit, 1.40 and 1.39 for the two misses, and 1.01
+  and 1.00 for the plain append and the control. The rounds show a step, not a ramp from the
+  start: rounds 1 to 23 of the hit are 105 to 114 µs, and from round 24 the hit is 908 µs and
+  rises by about 25 µs in each round to 1,352 µs. From round 23, both misses go up by about
+  85 µs and stay flat. The plain append does not change.
+- **Ratios of R1:** hit over plain 0.58 (p25 to p75 0.55 to 5.41), the miss on a new root 1.14
+  (1.12 to 1.54), the miss on a root of 15 events 1.22 (1.18 to 1.64). Before the step, the hit
+  is 0.55 of a plain append, as in run b (0.56). The median of 0.58 comes from where the step
+  falls (round 24 of 40): after the step, the hit is about 5.7 times a plain append.
+- **Branch:** the hit drifts with a valid control, so the host, the quota and the earlier steps
+  are excluded. The next run is `idempotent-lookup`.
+- **The first `idempotent-lookup` run failed** in 10 s
+  (`idempotent-lookup-reserved-2026-12-22a.json`, status `failed`): the step looks for the end
+  of the probe block in `contract_validate_trigger`, and that block changed when the skip got
+  the check of the contract row. This is a defect of the harness (SOP 0005, "Defects"). The
+  fix changes the anchor to the new end of the block.
+
+#### Diagnostic variant of the step `idempotent` (set before its run)
+
+The step records, with no change to the timed rounds:
+
+- the counters of autovacuum (`autovacuum_count`, `autoanalyze_count`, `n_dead_tup`) of `log`
+  and of the partition of `aggregates` of the aggregate, after each round;
+- `EXPLAIN (ANALYZE, BUFFERS)` of the probe query for the hit root and for a new root, before
+  round 1 and after the last round;
+- three hit rounds after the last round: one again as it is, one with
+  `plan_cache_mode = force_generic_plan`, and one after `VACUUM ANALYZE` of `log` and
+  `aggregates`.
+
+Reading, set before the run:
+
+- **Statistics:** if a counter of the partition rises in the round of the step of the hit
+  (one round more or less), and the plan of the probe changes between the two plans, the step
+  is a new plan after an automatic vacuum or analyze of the partition. `log` has autovacuum off
+  in the step; the partition does not.
+- **Rolled-back rows:** if the hit round after `VACUUM ANALYZE` is within 25 % of the median of
+  the hit rounds 1 to 5, the rise after the step is an effect of the rolled-back rows of the
+  method.
+- **Plan cache:** if the hit round with the generic plan is within 25 % of the median of the
+  hit rounds 1 to 5, and the round as it is is not, the cached plan is the cause.
+- The run is valid with V1 to V3. V4 is recorded, not judged: this run is a diagnosis.
+- Name: `idempotent-diagnostic-reserved-2026-12-22a`. Timeout: 45 minutes.
+
+#### Result of the idempotent hit ratio (2026-12-22)
+
+Runs at commit `4a7384a`, sds-01, CPU list `4,12`, no quota, `reserved` at the start and the
+end, no environment problem, no memory limit event (peak 0.63 GiB of 1 GiB).
+
+- **The diagnostic run** (`idempotent-diagnostic-reserved-2026-12-22a.json`, 3.6 minutes)
+  repeats R1: control 0.993, the hit 106 to 112 µs in rounds 1 to 22, then 896 µs in round 23
+  and a rise to 1,346 µs; both misses up by about 85 µs from round 23. Q of the hit is 11.23.
+- **Counters** (the report counts rounds from 0; here they count from 1): `log` had no
+  autovacuum (it is off in the step), and its dead rows grew by about 8,200 in each round. The
+  partition of the aggregate had an autovacuum in rounds 6, 23 and 33, with 4,100, 4,100 and
+  2,050 dead rows left after it, and no autoanalyze. At the first autovacuum, `n_live_tup` went
+  from 131,732 to 131,705; at the second, from 131,705 to 80,182. The hit steps in round 23,
+  the round of the second autovacuum.
+- **Plans of the probe:** the same plan before and after the rounds (an index-only scan of the
+  partition key and an index scan of `log_pkey`), with 0.02 ms of execution. The planning time
+  rose from 0.21 to 1.13 ms (hit root) and from 0.10 to 0.87 ms (new root), and the planning
+  buffers from 86 to 1,428 (hit root) and from 8 to 1,385 (new root). After `VACUUM ANALYZE`,
+  the planning took 0.11 ms and 10 buffers.
+- **Hit rounds after the last round:** 1,297 µs as it is, 135 µs with a generic plan, and
+  268 µs after `VACUUM ANALYZE`. The median of hit rounds 1 to 5 is 107 µs.
+- **`idempotent-lookup`** (`idempotent-lookup-reserved-2026-12-22b.json`, 29 minutes, all
+  controls 0.985 to 1.004): the probe alone takes 11 µs (hit) and 23 µs (miss) at 15 events,
+  0.06 and 0.12 of a plain append (196 µs). The whole append at 15 events: hit 120 µs (0.61),
+  miss 240 µs (1.22). The rounds of this step do not drift.
+
+**The rules of `dcca694`, as written:**
+
+- **Cheaper:** the hit is cheaper than a plain append when the p75 of `hit_over_plain` is
+  below 1.0. The p75 is 5.41 (R1) and 5.45 (the diagnostic run). Thus the rule does not show
+  that the hit is cheaper.
+- **Flat extra cost:** present when `miss_new_over_plain_median` is above 1.25. It is 1.14, so
+  by the rule no flat cost is present. After the step, the miss on a new root is 1.55 of a
+  plain append.
+
+**The rules of the diagnostic variant, as written:**
+
+- Statistics: the partition counter rose in the round of the step, but the plan shape did not
+  change. Not met.
+- Rolled-back rows: the hit after `VACUUM ANALYZE` is 268 µs, 2.5 times the median of rounds
+  1 to 5. Not met.
+- Plan cache: the hit with a generic plan is 135 µs, 1.26 times the median of rounds 1 to 5,
+  against a limit of 1.25. Not met, by 0.01.
+
+**Ratio on reserved CPUs with a valid control, in two states:**
+
+- **Cached plan:** a hit takes 0.55 of a plain append before the step (R1), and 0.61 in the
+  whole append of `idempotent-lookup`, with valid controls. Run b had 0.56.
+- **A plan in each call, with no dead entries:** one hit round after `VACUUM ANALYZE` took
+  268 µs, 1.37 of the plain median of 196 µs. That round has no control.
+
+**Cause of the step on 2026-12-22 (Claude Code, from the evidence above; no rule confirmed it
+alone):** an effect of the method. The step makes 2,050 appends in each round and rolls them
+back, with autovacuum off on `log`. After the second autovacuum of the partition, the probe of
+the trigger is planned again in each call, and the planning time grows with the dead entries
+that the rolled-back appends leave in `log_pkey`. The execution of the probe does not change.
+The plain append has no probe, so its time did not change.
+
+**Cause of the ratio of 5.44 of 2026-12-15:** not tested. A candidate: on 2026-12-22 the
+autovacuums of the partition came about 46, 118 and 160 s after the first round. On
+2026-12-15 a round took about 22 s at 0.5 CPU, so 118 s fell in the 5 warm-up rounds, and each
+timed round was after the step.
+
+**Regression:** none in this repository. No commit changed the append path after `a11c4ec`.
+Run b could not show the state of a plan in each call, so the time before `a11c4ec` is not
+known. `idempotent-lookup` and the harness of run b do not reach that state either: they
+vacuum or replace the functions between the designs.
+
+**A finding of the system, apart from the method:** the probe can be planned in each call.
+After `VACUUM ANALYZE`, with no dead entries, a hit still took 268 µs, against 107 µs before
+the step and 135 µs with a generic plan. The misses also changed in the same round: the miss on
+a new root from 222 to 305 µs (1.12 to 1.55 of a plain append), and the miss on a root of 15
+events from 233 to 323 µs. The backlog item `idempotent-probe-planning` holds it.
+
+**Cost:** process time about 37 minutes of runs (R1 3.7 minutes, the failed lookup run
+0.6 minutes, the diagnostic run 3.6 minutes, the lookup run 29 minutes), two runs of
+`make check` (736 s and 747 s), and the adapter stage `images` (0.6 minutes, 2 runs). AI work:
+unknown for the implementation; the plan used about 200k tokens.
+
+#### Plan of the idempotent probe (2026-12-22)
+
+The review of the build of RFC 0056 found the cause of a timeout of the `schedule-skip` step.
+The cause is in main: the plan of `aggregate_root_event_id`.
+
+- **Mechanism:** after five calls, the plan cache of a session can keep a generic plan. The
+  generic plan does not know the aggregate, so it estimates the rows of the root over all
+  partitions. The micro steps `closed-check` and `live-waiting` publish each event on root
+  `1`, so one root of an aggregate has many events. Then the estimate is large. With
+  `LIMIT 1`, the planner selects a merge join that reads `log` in ID order from its start.
+- **Source of the times:** the reviewer of the NUMERIC build measured them on PostgreSQL 18.6.
+  A call took 0.15 ms with the custom plan and 45 ms with the generic plan. The record is in
+  RFC 0056 on the branch `rfc0056-numeric-key`, which is not on main. The use of temporary
+  tables and the 60,000 events on one root come from the report of the reviewer. They have no
+  other record.
+- **Risk:** this plan is also a risk of production. Each session can get it after its fifth
+  idempotent append.
+- **Decision (Claude Code, a defect fix by SOP 0005, "Defects"):** the probe reads the event
+  name with a scalar subquery, not with a join. The plan then has no join, and the log is read
+  only by its key. The function keeps its attributes.
+- **Test:** `tests/pgtap/idempotent-probe-plan.sql` seeds 60,000 events on one root of another
+  aggregate, and forces the generic plan. It proves that the plan has no join, that each read
+  of the log has an index condition, and that a hit and a miss give the right result. With
+  the join of before, the tests of the join and of the index condition failed.
+- **Observation:** with the default `plan_cache_mode` and a root of 60,000 events in another
+  aggregate, the new body kept custom plans. The cost of the generic plan was 1,663, against
+  108 for the custom plan. Thus the function can be planned again in each call. With no large
+  root, it changed to generic plans after 5 calls. The result is correct and the execution is
+  fast. Source: the review of ecae3c4, with prepared statements of the two bodies on the
+  development database, 10 calls each, and 2,000 roots of 10 events in the aggregate of the
+  probe. Not measured through the function, and no timing.
+- **Run on the workstation** (`idempotent-probe-scalar-workstation-2026-12-22.json`, steps
+  `idempotent` and `idempotent-lookup`, 0.5 CPU, label `shared`, a host load of 7 to 12, a tree
+  with changes of other work, 76 minutes):
+  - `idempotent`: the hit takes 0.53 of a plain append (p25 0.49, p75 0.58). Q of each design
+    is 0.94 to 1.10, so the rounds show no step. The partition had 7 autovacuums, and its
+    `n_live_tup` decreased from 131,732 to 72,316. Before the fix, the hit stepped after the
+    second autovacuum. The control is 0.971, not in the range 0.98 to 1.02. Thus the ratio is
+    not valid evidence. The record is only that the rounds show no step.
+  - The hit rounds after the last round: 591 µs as is, 425 µs with a generic plan, and 499 µs
+    after `VACUUM ANALYZE`, against a median of 494 µs. The planning time of the probe stays
+    0.12 to 0.32 ms.
+  - `idempotent-lookup`: 11 controls are 0.989 to 1.015. Two controls are not in the range
+    0.98 to 1.02: the probe of a miss on a root of 15 events (0.976), and the probe of a hit on
+    a root of 100 events (1.0205). These two comparisons are not valid.
+  - The probe alone takes 33 to 34 µs for a hit, and for a miss on a root of 1 event. A miss
+    takes 81 µs on a root of 15 events and 358 µs on a root of 100 events, because it reads
+    the name of each event of the root.
+- **Run on reserved CPUs** (`idempotent-33-reserved-2026-12-22a.json`, receipt
+  `6cae9d3c`, sds-01, only the step `idempotent`, commit `1bf35b7`, a clean tree, the pair
+  `6,14` of `bench.slice` with no quota, 1 GiB, 3.1 minutes from the start to the end in the
+  receipt):
+  - **Differences from V1 and V2 as written:** the run used the pair `6,14`, because the full
+    micro run used `4,12` (SOP 0019, "Runs at the same time"). It used the commit `1bf35b7`,
+    because the run needs the fix. The receipt shows `system.slice` on `0-3,8-11` before and
+    after the run.
+  - **Neighbors:** the receipt has the label "with neighbors". The full micro run of RFC 0070
+    used the pair `4,12` during the whole run. A capacity run on the pair `5,13` started its
+    database at 17:04:29.9, about 41 s after the start of the benchmark. Thus about the first
+    5 timed rounds had one neighbor, and the other rounds had two. The runs share the L3
+    cache, the memory bandwidth, the frequency of the package, the disk and the Docker daemon.
+  - **Host:** the package temperature was 79 °C before and after the run. The package had 271
+    thermal throttle events during the run.
+  - **Validity (V1 to V3):**
+    - The label is `reserved` at the start and the end.
+    - The report has no environment problem.
+    - The start gate passed on the first try, with a share of 0 on `6,14`. The load gate does
+      not apply with neighbors.
+    - The run had no memory limit event and no OOM kill.
+    - The control is 1.006 (p25 0.981, p75 1.048), in the range 0.98 to 1.02.
+  - **Drift (V4):** Q of each design is 0.99 to 1.03, so each design is steady. The partition
+    of the aggregate had 3 autovacuums. The first came in round 6 with 1 autoanalyze. At the
+    second, in round 23, `n_live_tup` decreased from 131,732 to 80,154, as in R1. The report
+    counts the rounds from 0, so it gives 5 and 22. The hit had no step: 109 to 132 µs in all
+    40 rounds.
+  - **Ratios:** the hit takes 0.56 of a plain append (p25 0.54, p75 0.59). The p75 is below
+    1.0, so by the rule of 2026-12-22 the hit is cheaper than a plain append. The miss on a new
+    root takes 1.11 (p75 1.14), and the miss on a root of 15 events takes 1.21. The plain
+    append took a median of 207 µs, and the hit 117 µs.
+  - **The hit rounds after the last round:** 117 µs as is, 104 µs with a generic plan, and
+    114 µs after `VACUUM ANALYZE`. The planning time is 0.06 to 0.13 ms over the five plans,
+    and 0.07 to 0.13 ms for the hit root.
+  - **Result:** `Done when` of the item `idempotent-probe-planning` is met: on reserved CPUs
+    with a valid control, the hit has no step in its rounds. Before the fix, the hit stepped
+    after the second autovacuum (R1 of 2026-12-22).
+  - **The decision point on the custom plans:** this run does not show the state of the
+    decision point, because its database has no large root. Estimate from the planning time: a
+    new plan in each call adds 0.07 to 0.13 ms for each probe to a hit of 117 µs.
+    Recommendation (Claude Code): accept this cost, or measure `plan_cache_mode` with a large
+    root. The developer decides. The backlog item `idempotent-probe-custom-plans` holds this.
+- **Not done:** a run of the steps `validation`, `closed-check`, `live-waiting` and
+  `schedule-skip` in one database, at a commit with the fix. The backlog item
+  `idempotent-probe-custom-plans` holds it.
 
 ## Benchmark results (2026-12-08)
 

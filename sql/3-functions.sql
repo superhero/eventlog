@@ -231,6 +231,10 @@ $$;
 -- aggregate, so it skips the event when the root already has one. The projection aggregates
 -- gives the events of the root in event ID order, and the event table gives their names by
 -- the primary key. No other index is needed: a root has few events (RFC 0057, "Design").
+-- The name is read by a scalar subquery, not a join. A generic plan, which the plan cache
+-- can keep after five calls, does not know the aggregate. With a join, it can then read the
+-- log with no index condition when one root of any aggregate has many events (RFC 0057,
+-- "Plan of the idempotent probe").
 CREATE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
   RETURNS NUMERIC
   LANGUAGE sql
@@ -240,11 +244,18 @@ CREATE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
     a.event_id
   FROM
     aggregates AS a
-    JOIN log AS l ON l.event_id = a.event_id
   WHERE
     a.aggregate = $1
     AND a.root = $2
-    AND l.event = $3
+    AND
+    (
+      SELECT
+        l.event
+      FROM
+        log AS l
+      WHERE
+        l.event_id = a.event_id
+    ) = $3
   ORDER BY
     a.event_id
   LIMIT 1;

@@ -8,9 +8,8 @@ object. The developer decided on 2026-12-21 that they are build settings (issue 
   runtime settings (2026-12-21)"
 - **Blocks:**
   - `remaining-settings`
-- **Next step:** The developer decides the open points of RFC 0058, "Open for the
-  developer": the identifiers, the old config files, the render step and the capacity
-  baseline.
+- **Next step:** Build the objects and the render step R1 by RFC 0058, "Decisions of
+  2026-12-24 (Claude Code)".
 - **Done when:**
   - The schema, the defaults and the loader have the objects `build` and `runtime`.
   - The body limit, the batch limit, the retry attempts and the retry pause are build
@@ -25,6 +24,3 @@ object. The developer decided on 2026-12-21 that they are build settings (issue 
   - Process time: about 40 minutes.
     - `make check`: about 10 minutes (RFC 0064), 4 runs.
   - AI work: 500k to 1,000k tokens.
-
-If the developer keeps the capacity baseline, add `Blocked by:
-capacity-and-latency-on-reserved-cpus`, and the same `Blocks` in that item.

@@ -150,21 +150,28 @@ sql js md:
 
 # The application image takes the settings of ENV. The QA image takes the defaults only, so the
 # recipe builds build/ again for it.
+# The tag of the QA database image. The adapter can give each clone its own tag (RFC 0072).
+QA_POSTGRES_IMAGE ?= eventlog-qa-postgres:local
+
 images: all
 	$(SETTINGS) docker compose build
 	docker build -f qa/Dockerfile.tools -t eventlog-qa-tools:local .
 	EVENTLOG_ENV=defaults npm run build
-	docker build --target qa -t eventlog-qa-postgres:local .
+	docker build --target qa -t $(QA_POSTGRES_IMAGE) .
 
 images-qa: qa-build
-	docker build --target qa -t eventlog-qa-postgres:local .
+	docker build --target qa -t $(QA_POSTGRES_IMAGE) .
 
 bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
 		$(if $(filter 1,$(JOBS)),--jobs) $(if $(WRITERS),--writers $(WRITERS)) $(if $(REPETITIONS),--repetitions $(REPETITIONS)) \
 		$(if $(filter 1,$(EXPLAIN)),--explain) $(if $(PROBE),--probe $(PROBE)) \
-		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY))
+		$(if $(AUTOANALYZE_OFFSET_MS),--autoanalyze-offset-ms $(AUTOANALYZE_OFFSET_MS)) \
+		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY)) \
+		$(if $(BENCH_CACHE),--cache $(BENCH_CACHE)) $(if $(RATES),--rates $(RATES)) $(if $(HOLD),--hold-seconds $(HOLD)) \
+		$(if $(WARM),--warm-seconds $(WARM)) $(if $(CONTROL),--control $(CONTROL)) $(if $(QUEUE),--queue $(QUEUE)) \
+		$(if $(LIFECYCLE_ROWS),--lifecycle-rows $(LIFECYCLE_ROWS))
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -173,7 +180,7 @@ bench-compare: node_modules/.package-lock.json
 		$(if $(MODE),--mode $(MODE)) $(if $(VARY),--vary $(VARY))
 
 bench-micro: qa-build
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY)) $(if $(NEIGHBOR),--neighbor $(NEIGHBOR))
 
 bench-latency: qa-build
 	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) \
@@ -185,9 +192,12 @@ bench-latency: qa-build
 bench-clean: qa-build
 	$(if $(BENCH_VOLUMES),,$(error BENCH_VOLUMES must not be empty: it is the name prefix of the volumes that make bench-clean deletes))
 	keep=$$(npm run --silent qa:capacity -- --print-volume); \
+	if [ -z "$$keep" ]; then echo "bench-clean: the volume of the current structure is not known, so nothing is deleted" >&2; exit 1; fi; \
 	for volume in $$(docker volume ls -q --filter name=$(BENCH_VOLUMES)); do \
 	  case "$$volume" in "$(BENCH_VOLUMES)"*) ;; *) continue ;; esac; \
-	  if [ "$(ALL)" = 1 ] || [ "$$volume" != "$$keep" ]; then docker volume rm $$volume; fi; \
+	  if [ "$(EXACT)" = 1 ] && [ "$$volume" != "$(BENCH_VOLUMES)" ]; then continue; fi; \
+	  case "$$volume" in "$$keep"|"$$keep"-*) [ "$(ALL)" = 1 ] || continue ;; esac; \
+	  docker volume rm $$volume; \
 	done
 
 up: all
@@ -255,7 +265,9 @@ SETUP
 
   make images-qa
       Builds only the QA PostgreSQL image, so the application image that make up
-      uses does not change. Use it in a worktree.
+      uses does not change. Use it in a worktree. QA_POSTGRES_IMAGE gives
+      the tag of the QA PostgreSQL image (default eventlog-qa-postgres:local);
+      each QA target reads the same variable (RFC 0072).
       When: once per machine, and after changing Dockerfile or qa/Dockerfile.tools.
       Why: check, bench and up need them. The first build compiles plv8 with
       half the CPUs and can take an hour; later builds reuse that layer.
@@ -446,7 +458,10 @@ PERFORMANCE
                          [ONLY=a,b] [VARIANT=check|none|no-aggregates] [PLANS_ONLY=1]
                          [RANDOM_PAGE_COST=n] [JOBS=1] [WRITERS=n[,n]]
                          [REPETITIONS=n] [EXPLAIN=1] [PROBE=name]
+                         [AUTOANALYZE_OFFSET_MS=n]
                          [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
+                         [BENCH_CACHE=name] [RATES=n[,n]] [HOLD=s] [WARM=s]
+                         [CONTROL=n|closed[,...]] [QUEUE=n] [LIFECYCLE_ROWS=n]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -474,13 +489,27 @@ PERFORMANCE
       each second, and each queue statement. EXPLAIN=1 records the plan shapes
       of 1 statement in 20; its rates do not count. PROBE forces one mode:
       no-autovacuum, analyze-at-1s, force-generic-plan or force-custom-plan
-      (RFC 0036, OL3).
+      (RFC 0036, OL3). AUTOANALYZE_OFFSET_MS=n (with PROBE=no-autovacuum)
+      analyzes the queue one time, n ms after the start of each window.
       The database has 0.5 CPU and 1 GiB by default. CPUSET, CGROUP_PARENT,
       CPU and MEMORY set its CPUs, slice, quota and memory, as in make
       bench-micro. The report records the limits in effect, and flags
       cpu_quota_saturated only with a quota.
       Why kept: seeding 10,000,000 rows takes minutes. Each seed is built once
       for each structure, in a Docker volume, and copied for each measurement.
+      BENCH_CACHE=name (a-z, 0-9, _, . and -) gives the run its own volume,
+      eventlog-bench-<hash>-<name>, so runs at the same time never share a
+      database, for example BENCH_CACHE=cpu-6_14 with CPUSET=6,14.
+      ONLY=append-independent or lifecycle-independent gives each writer its
+      own aggregate, so WRITERS can be up to 16. RATES (events per second),
+      HOLD and WARM (seconds), CONTROL and QUEUE are the open loop of RFC 0065,
+      with one WRITERS value: one hold for each step of the sweep, each on a
+      new copy. HOLD defaults to 2 times checkpoint_timeout, and WARM to
+      autovacuum_naptime. With the committed criterion values, each RATES run
+      is a measured run: it needs CPUSET, a reserved generator, a control of
+      the reference type in CONTROL (101), and the CPU pairs, the database
+      profile and the slice of the committed limits. LIFECYCLE_ROWS sets the
+      most coordination rows that a hold reads in full (default 100,000).
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
                      [MODE=regression|profile] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
@@ -509,7 +538,7 @@ PERFORMANCE
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB] [NEIGHBOR=list]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -603,20 +632,32 @@ PERFORMANCE
         due-read-vacuum
                        due-read with autovacuum on for consumer_queues
                        (RFC 0062, diagnostic); only with STEP
+        plv8-threads   the threads and the memory of a plv8 connection, at
+                       1, 10 and 100 connections (RFC 0068); only with STEP,
+                       and with MAX_CONNECTIONS=130 or more
+        idle-commit    the first commit after an idle span of 250 ms against
+                       the tenth commit of a steady sequence, in 200 rounds
+                       (item 17, RFC 0061, a one-time probe); only with STEP,
+                       and with CPUSET
+        idle-commit-4  4 writers after a held lock of 250 ms against the
+                       tenth commit of a steady sequence of the 4, in 100
+                       rounds (item 17, RFC 0061, a one-time probe); only
+                       with STEP, and with CPUSET
       STEP runs only the named steps; an unknown name fails and lists the
-      valid ones. Without STEP, all steps take more than 14 hours.
-      Estimates for each step alone: validation about 1 minute, closed-check
-      about 1, group-indexes about 10, live-waiting about 3, pace-window about
-      10, batch about 20, recovery-notify, recovery and idempotent together
-      about 58, registration about 10, roots about 45, aggregates about 15,
-      watcher unknown, idempotent-lookup about 30, watcher-idle about 20,
-      schedule-skip about 4, watcher-lock about 2, watcher-loop about 105,
-      watcher-setting about 9, setting-read about 22, setting-cache about 15,
-      job-interval about 14, setting-retry
-      about 6, attempt-checkpoint about 31, dead-letter-sort about 180 (120 with SIZES=10),
-      due-drain about 70 and due-drain-pacer about 70 (reserved CPUs, no CPU
-      quota; due-drain about 300 to 360 at 0.5 CPU), due-read about 40
-      (reserved CPUs, no CPU quota).
+      valid ones. Without STEP, all steps take about 8.2 hours on reserved
+      CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
+      (RFC 0070, 2026-12-22): validation 0.6, closed-check 1.4, group-indexes
+      11.5, live-waiting 3.1, pace-window 6, batch 21, recovery-notify 0.8,
+      recovery 21, idempotent 3.7, registration 2.6, roots 31, aggregates
+      6.7, watcher 3.6, idempotent-lookup 29, watcher-idle 20, schedule-skip
+      4.6, watcher-lock 2.6, watcher-xact 0.8, watcher-loop 101,
+      watcher-setting 2.4, setting-read 5.4, setting-cache 4.1, job-interval
+      14, setting-retry 1.6, attempt-checkpoint 9.2, dead-letter-sort 57 with
+      SIZES=1 and 129 with SIZES=10.
+      The on-demand steps: due-drain about 70 and due-drain-pacer about 70
+      (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
+      and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
+      1.1 and idle-commit-4 about 0.7 (reserved CPUs, no CPU quota).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
@@ -643,7 +684,11 @@ PERFORMANCE
       BUDGET sets the time of the due-drain and due-read steps in minutes,
       from their start. When it is used up, the steps stop their cells, run
       the drift check, and write the report. After each repeat, the report
-      so far is in OUTPUT, with status "partial".
+      so far is in OUTPUT, with status "partial". In instrument-idle and
+      instrument-busy, BUDGET stops the step after the row in progress.
+      NEIGHBOR gives the CPUs of a synthetic neighbor of instrument-idle and
+      instrument-busy: a second database with load, for the pilot of
+      RFC 0072, for example NEIGHBOR=6,14 with CPUSET=7,15.
       When: to compare designs of one step. Run one step alone, when no other
       load runs on the machine.
       Why: whole-write benchmarks include insert, commit and transport, and
@@ -661,11 +706,15 @@ PERFORMANCE
       machine.
       Why: the microbenchmark measures the step alone; this target measures
       whole writes with 1, 2 and 4 writers and a held aggregate lock.
-  make bench-clean [ALL=1] [BENCH_VOLUMES=prefix]
+  make bench-clean [ALL=1] [BENCH_VOLUMES=prefix] [EXACT=1]
       Deletes the kept benchmark databases of other structures (the
       eventlog-bench-* volumes, or the volumes whose names start with
       BENCH_VOLUMES, which must not be empty). The volume of the current
-      structure stays, because the next run uses it. ALL=1 deletes that one too.
+      structure stays, with each BENCH_CACHE suffix, because the next run uses
+      it. ALL=1 deletes those too. Docker does not delete a volume in use.
+      BENCH_VOLUMES is a prefix, so eventlog-bench-<hash> also matches
+      eventlog-bench-<hash>-<cache>. EXACT=1 deletes only the volume with the
+      name BENCH_VOLUMES. The target stops when the current volume is not known.
       When: a comparison is done, or the disk is full. Each structure that
       was measured has its own volume, and a 10,000,000-row seed takes about 6 GB.
 

@@ -103,7 +103,7 @@ Stop the work on the item when one of these conditions occurs:
 - The evidence does not agree with the item.
 - A check fails for a cause outside the item.
 - The tree has changes of another session.
-- Another run uses the host.
+- Another run uses a CPU of this run, or the run needs the host alone.
 - The process time or the AI work goes above a limit of "Limits".
 
 Then commit the finished steps, and set `Stopped`. Correct `Next step`, `Approval` or

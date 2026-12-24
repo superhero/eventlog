@@ -30,8 +30,8 @@ of step 3 (2026-12-22)").
   - Process time: about 70 minutes, and the runs of step 3.
     - `make check`: about 10 minutes (RFC 0064), 6 runs.
     - `make format`: 71 s, and `make lint`: 145 s (RFC 0064), 2 runs each.
-    - `make bench PROFILE=capacity`: unknown on sds-01 (item
-      `capacity-and-latency-on-reserved-cpus`), at most 120 minutes for each run.
+    - `make bench PROFILE=capacity`: 43 minutes on sds-01 with the seeds present, 62 minutes
+      when it builds them (RFC 0061, "Capacity reference R"), at most 120 minutes for each run.
   - AI work: 2M to 4M tokens. The build changes about 90 lineage files and about 80 other
     files. One feature used 760k tokens (RFC 0057).
 

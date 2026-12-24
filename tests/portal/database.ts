@@ -10,7 +10,7 @@ const root = resolve(import.meta.dirname, '../..');
 // tests. It returns the URI of the setup administrator, a superuser.
 export async function startDatabase(): Promise<{ uri: string; stop: () => Promise<void> }>
 {
-  const container: StartedPostgreSqlContainer = await new PostgreSqlContainer('eventlog-qa-postgres:local')
+  const container: StartedPostgreSqlContainer = await new PostgreSqlContainer(process.env.QA_POSTGRES_IMAGE || 'eventlog-qa-postgres:local')
     .withResourcesQuota({ memory: 1, cpu: 0.5 })
     .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID || 'ci' })
     .withDatabase('eventlog').withUsername('eventlog_admin').withPassword('qa-only')

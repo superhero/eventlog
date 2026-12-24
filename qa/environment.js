@@ -109,6 +109,18 @@ const list = path =>
     return [];
   }
 };
+// The image of the test database (RFC 0072). The adapter can give each clone its own image tag
+// in QA_POSTGRES_IMAGE, so runs at different commits do not share one tag. Without it, the image
+// of make images.
+export const postgresImage = (standard = 'eventlog-qa-postgres:local') => process.env.QA_POSTGRES_IMAGE || standard;
+
+// The root of the CPU files of the host. The runner of an adapter can mount it at another path
+// (QA_CPU_ROOT), as the cgroup tree (QA_CGROUP_ROOT).
+export const cpuRoot = () => process.env.QA_CPU_ROOT || '/sys/devices/system/cpu';
+
+// A whole number in the text of a file, or null.
+const whole = text => typeof text === 'string' && /^\d+$/u.test(text) ? Number(text) : null;
+
 const cpuDirectories = () => list('/sys/devices/system/cpu').filter(name => /^cpu\d+$/u.test(name)).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
 // The total of one line of a pressure file, in microseconds, or null.
 const pressureTotal = (text, kind = 'some') =>
@@ -117,8 +129,10 @@ const pressureTotal = (text, kind = 'some') =>
   return match ? Number(match[1]) : null;
 };
 
-// The settings of the host that can change a result.
-export function hostSettings()
+// The settings of the host that can change a result. With a CPU list, also the highest
+// performance level and the base frequency of each run CPU and its siblings: the top frequency
+// can differ between cores, so microseconds do not compare between pairs (RFC 0072).
+export function hostSettings(limits = null, cpuFiles = cpuRoot())
 {
   return {
     scaling_governor: read('/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor'),
@@ -128,12 +142,111 @@ export function hostSettings()
     smt: read('/sys/devices/system/cpu/smt/control'),
     kernel: release(),
     cmdline: read('/proc/cmdline'),
+    cpus: limits?.cpuset ? Object.fromEntries(withSiblings(limits.cpuset, cpuFiles).map(cpu => [cpu, { highest_perf: whole(read(join(cpuFiles, `cpu${cpu}`, 'acpi_cppc/highest_perf'))),
+      base_frequency_khz: whole(read(join(cpuFiles, `cpu${cpu}`, 'cpufreq/base_frequency'))) }])) : null,
   };
 }
 
+// The span counters of the run CPUs at one time (RFC 0072): for each CPU, the cumulative
+// feedback counters ref and del, the base frequency, reference_perf and nominal_perf, the thermal
+// throttle counts and times, and the busy ticks of /proc/stat; and the CPU time of the slice of
+// the run. The feedback counters
+// are 64 bits, so they stay text. A read of feedback_ctrs can interrupt a busy CPU, so give only
+// the CPUs of the run and their siblings. A value that is not known is null.
+export function spanCounters(cpus, { cgroupParent = null, root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
+{
+  const ticks = cpuTimes(stat());
+  const file = (cpu, name) => read(join(cpuFiles, `cpu${cpu}`, name));
+  const slice = cgroupParent ? /^usage_usec (\d+)$/mu.exec(read(join(root, cgroupParent, 'cpu.stat')) ?? '') : null;
+  return {
+    at_ms: performance.now(),
+    cpus: Object.fromEntries(cpus.map(cpu =>
+    {
+      const feedback = /ref:(\d+)\s+del:(\d+)/u.exec(file(cpu, 'acpi_cppc/feedback_ctrs') ?? '');
+      return [cpu, { ref: feedback?.[1] ?? null, del: feedback?.[2] ?? null, base_frequency_khz: whole(file(cpu, 'cpufreq/base_frequency')),
+        reference_perf: whole(file(cpu, 'acpi_cppc/reference_perf')), nominal_perf: whole(file(cpu, 'acpi_cppc/nominal_perf')),
+        core_throttle_count: whole(file(cpu, 'thermal_throttle/core_throttle_count')), core_throttle_ms: whole(file(cpu, 'thermal_throttle/core_throttle_total_time_ms')),
+        package_throttle_count: whole(file(cpu, 'thermal_throttle/package_throttle_count')), package_throttle_ms: whole(file(cpu, 'thermal_throttle/package_throttle_total_time_ms')),
+        busy_ticks: ticks[`cpu${cpu}`]?.busy ?? null, core: [file(cpu, 'topology/physical_package_id'), file(cpu, 'topology/core_id')].includes(null) ? null : `${file(cpu, 'topology/physical_package_id')}:${file(cpu, 'topology/core_id')}` }];
+    })),
+    slice_usage_usec: slice ? Number(slice[1]) : null,
+  };
+}
+
+// The changes of the span counters from one read to a later one, or null without the two reads.
+// A change is null when a value is not known or went down.
+export function spanChanges(before, after)
+{
+  if (!before || !after) return null;
+  const delta = (a, b) => typeof a === 'number' && typeof b === 'number' && b >= a ? b - a : null;
+  const large = (a, b) => typeof a === 'string' && typeof b === 'string' && BigInt(b) >= BigInt(a) ? Number(BigInt(b) - BigInt(a)) : null;
+  return {
+    ms: delta(before.at_ms, after.at_ms),
+    cpus: Object.fromEntries(Object.entries(after.cpus).map(([cpu, last]) =>
+    {
+      const first = before.cpus?.[cpu] ?? {};
+      return [cpu, { ref: large(first.ref, last.ref), del: large(first.del, last.del), base_frequency_khz: last.base_frequency_khz,
+        reference_perf: last.reference_perf ?? null, nominal_perf: last.nominal_perf ?? null, core: last.core ?? null,
+        ...Object.fromEntries(['core_throttle_count', 'core_throttle_ms', 'package_throttle_count', 'package_throttle_ms', 'busy_ticks'].map(key => [key, delta(first[key], last[key])])) }];
+    })),
+    slice_usage_usec: delta(before.slice_usage_usec, after.slice_usage_usec),
+  };
+}
+
+// The facts of a span from the changes of one or more parts, such as each life of the container
+// (RFC 0072). The mean frequency of the busy time is base_frequency * del / ref. ref counts at
+// reference_perf and base_frequency is the frequency of nominal_perf, so the frequency is null
+// when the two levels are known and differ. The other work
+// on the run cores is their busy time less the CPU time of the database. The CPU time of the
+// neighbors is the CPU time of the slice less that of the database. The two threads of one core
+// give the same core throttle count, so the core counts of the span are the sum over the cores,
+// with the largest value of the threads of each core (RFC 0072, "Stage 1 record"). A CPU with no
+// known core counts as its own core. The package counts are the same for each CPU of a package,
+// so the largest one is given. A value that is not known is null.
+export function spanFacts(changes, databaseUsec = null, ticksPerSecond = 100)
+{
+  if (!changes.length || changes.some(change => !change)) return null;
+  const sum = values => values.some(value => value === null || value === undefined) ? null : values.reduce((total, value) => total + value, 0);
+  const cpus = Object.keys(changes.at(-1).cpus);
+  const field = (cpu, key) => sum(changes.map(change => change.cpus[cpu]?.[key] ?? null));
+  const base = cpu =>
+  {
+    const { base_frequency_khz: frequency = null, reference_perf: reference = null, nominal_perf: nominal = null } = changes.at(-1).cpus[cpu];
+    return typeof reference === 'number' && typeof nominal === 'number' && reference !== nominal ? null : frequency;
+  };
+  const facts = Object.fromEntries(cpus.map(cpu =>
+  {
+    const ref = field(cpu, 'ref'), del = field(cpu, 'del'), busy = field(cpu, 'busy_ticks');
+    return [cpu, { mean_frequency_khz: ref && del !== null && base(cpu) !== null ? base(cpu) * del / ref : null,
+      core_throttle_count: field(cpu, 'core_throttle_count'), core_throttle_ms: field(cpu, 'core_throttle_ms'),
+      package_throttle_count: field(cpu, 'package_throttle_count'), package_throttle_ms: field(cpu, 'package_throttle_ms'),
+      busy_usec: busy === null ? null : busy * 1e6 / ticksPerSecond }];
+  }));
+  const refs = sum(cpus.map(cpu => field(cpu, 'ref')));
+  const weighted = sum(cpus.map(cpu => field(cpu, 'ref') === null || field(cpu, 'del') === null || base(cpu) === null ? null : base(cpu) * field(cpu, 'del')));
+  const largest = key => cpus.some(cpu => facts[cpu][key] === null) ? null : Math.max(...cpus.map(cpu => facts[cpu][key]));
+  const busy = sum(cpus.map(cpu => facts[cpu].busy_usec));
+  const cores = Object.values(Object.groupBy(cpus, cpu => changes.at(-1).cpus[cpu].core ?? `cpu${cpu}`));
+  const eachCore = key => cores.some(group => group.some(cpu => facts[cpu][key] === null)) ? null : sum(cores.map(group => Math.max(...group.map(cpu => facts[cpu][key]))));
+  const slice = sum(changes.map(change => change.slice_usage_usec));
+  const known = typeof databaseUsec === 'number';
+  return {
+    ms: sum(changes.map(change => change.ms)), parts: changes.length, mean_frequency_khz: weighted === null || !refs ? null : weighted / refs,
+    core_throttle_count: eachCore('core_throttle_count'), core_throttle_ms: eachCore('core_throttle_ms'),
+    package_throttle_count: largest('package_throttle_count'), package_throttle_ms: largest('package_throttle_ms'),
+    busy_usec: busy, database_usec: known ? databaseUsec : null, other_work_usec: busy === null || !known ? null : busy - databaseUsec,
+    neighbor_usec: slice === null || !known ? null : slice - databaseUsec, cpus: facts,
+  };
+}
+
+// The facts of the span between two reads of the span counters.
+export const spanDelta = (before, after, databaseUsec = null) => spanFacts([spanChanges(before, after)], databaseUsec);
+
 // The counters of the host at one time. In a container, most files of /proc and /sys show the
-// values of the host.
-export function hostCounters()
+// values of the host. With a CPU list, the span counters of its CPUs and their siblings too,
+// unless span is false: a read of feedback_ctrs can interrupt a run CPU, so a repeated record in
+// a measured span can leave them out (RFC 0072).
+export function hostCounters(limits = null, { span = true } = {})
 {
   const zone = list('/sys/class/thermal').find(name => read(`/sys/class/thermal/${name}/type`) === 'x86_pkg_temp');
   const temperature = zone ? read(`/sys/class/thermal/${zone}/temp`) : null;
@@ -157,6 +270,7 @@ export function hostCounters()
       const text = read(`/proc/pressure/${kind}`);
       return [kind, { some_us: pressureTotal(text), full_us: pressureTotal(text, 'full') }];
     })),
+    span: span && limits?.cpuset ? spanCounters(withSiblings(limits.cpuset, cpuRoot()), { cgroupParent: limits.cgroupParent ?? null }) : null,
   };
 }
 
@@ -284,10 +398,16 @@ export function ancestorLimits(directory, root = cgroupRoot())
 // reads the files of the host, outside the container, so it adds no work to the database, and
 // it also reads the ancestors. Without the directory, the sql collector reads the files with
 // pg_read_file in the database, or the exec collector with cat in the container. Each record
-// names its collector, the duration of the read, and the time after it (at_ms).
-export function counterReader({ id, cgroupParent = null, client = null, container = null, root = cgroupRoot() })
+// names its collector, the duration of the read, and the time after it (at_ms). A collector
+// can be forced (RFC 0072): host, sql or exec. A forced collector that cannot read throws. A
+// run on a CPU list forces host (runCollector).
+export function counterReader({ id, cgroupParent = null, client = null, container = null, root = cgroupRoot(), collector: forced = null })
 {
-  const directory = cgroupDirectory(id, cgroupParent, root);
+  if (forced !== null && !['host', 'sql', 'exec'].includes(forced)) throw new Error(`counterReader: the collector "${forced}" is not host, sql or exec`);
+  const directory = forced === null || forced === 'host' ? cgroupDirectory(id, cgroupParent, root) : null;
+  if (forced === 'host' && !directory) throw new Error(`counterReader: the host collector finds no cgroup directory of the container ${id} under ${root}`);
+  if (forced === 'sql' && !client) throw new Error('counterReader: the sql collector needs a client');
+  if (forced === 'exec' && !container) throw new Error('counterReader: the exec collector needs a container');
   const files = Object.values(cgroupFiles).join(' ');
   return async () =>
   {
@@ -299,7 +419,7 @@ export function counterReader({ id, cgroupParent = null, client = null, containe
       row = readCgroupFiles(directory);
       ancestors = ancestorLimits(directory, root);
     }
-    else if (client)
+    else if (client && forced !== 'exec')
     {
       collector = 'sql';
       row = await sqlRow(client);
@@ -324,6 +444,14 @@ const change = (start, end, key) =>
   const before = start?.database?.[key], after = end?.database?.[key];
   return typeof before === 'number' && typeof after === 'number' && after >= before ? after - before : null;
 };
+
+// The change of one counter between two records of a counter reader, or null as above. The
+// edge reads of a measured span use it (RFC 0072, "Edge reads").
+export const counterDelta = (before, after, key) => change({ database: before }, { database: after }, key);
+
+// The collector that a run must use: host with a CPU list (SOP 0019, RFC 0072, rule 12), so a
+// run that cannot read the host files fails at its start. With no CPU list, the reader selects.
+export const runCollector = limits => limits?.cpuset ? 'host' : null;
 
 // The counters that a run on a CPU list must have, from each collector (SOP 0019). Without
 // one of them, the run cannot prove its configuration.
@@ -353,6 +481,11 @@ export function environmentProblems(limits, start, end)
       if (asked && allowed && asked.some(cpu => !allowed.includes(cpu))) problems.push(`at the ${moment}, the ancestor ${ancestor.path} has the CPUs ${ancestor.cpuset_effective}, not each CPU asked, ${limits.cpuset}`);
     }
     if (limits.cpuset) for (const key of mandatoryCounters.filter(name => database[name] === null || database[name] === undefined)) problems.push(`at the ${moment}, the mandatory counter ${key} is not known`);
+    // With a CPU list, each record uses the host collector (SOP 0019, RFC 0072, rule 12): the sql
+    // and exec reads add work to the database. A record with no collector cannot show that it is
+    // from the host, so it is a problem too.
+    if (limits.cpuset && database.collector !== 'host')
+      problems.push(`at the ${moment}, the counters come from the ${typeof database.collector === 'string' ? database.collector : 'unknown'} collector, not from the host collector`);
     if (limits.cpuset && JSON.stringify(expand(database.cpuset_effective)) !== JSON.stringify(expand(limits.cpuset)))
       problems.push(`at the ${moment}, the CPU list in effect is ${database.cpuset_effective ?? 'not known'}, not the list asked, ${limits.cpuset}`);
     // Docker inspect also checks the swap limit, so only a value that is not 0 is a problem.
@@ -456,18 +589,18 @@ export async function startGate({ cpus, limit = GATE_LIMIT, spanMs = 1000, tries
 
 // The number of cores of a CPU list, from the topology of the host, or null when a core is not
 // known. Two SMT threads of one core count once: they do less work than two cores.
-export function coreCount(list, cpuRoot = '/sys/devices/system/cpu')
+export function coreCount(list, cpuFiles = cpuRoot())
 {
-  const cores = (expand(list) ?? []).map(cpu => ['physical_package_id', 'core_id'].map(file => read(join(cpuRoot, `cpu${cpu}`, 'topology', file))));
+  const cores = (expand(list) ?? []).map(cpu => ['physical_package_id', 'core_id'].map(file => read(join(cpuFiles, `cpu${cpu}`, 'topology', file))));
   return !cores.length || cores.some(ids => ids.includes(null)) ? null : new Set(cores.map(ids => ids.join(':'))).size;
 }
 
 // A CPU list and the SMT siblings of its CPUs, from the topology of the host.
 
-export function withSiblings(list, cpuRoot = '/sys/devices/system/cpu')
+export function withSiblings(list, cpuFiles = cpuRoot())
 {
   const cpus = new Set(expand(list) ?? []);
-  for (const cpu of [...cpus]) for (const sibling of expand(read(join(cpuRoot, `cpu${cpu}`, 'topology/thread_siblings_list'))) ?? []) cpus.add(sibling);
+  for (const cpu of [...cpus]) for (const sibling of expand(read(join(cpuFiles, `cpu${cpu}`, 'topology/thread_siblings_list'))) ?? []) cpus.add(sibling);
   return [...cpus].sort((a, b) => a - b);
 }
 
@@ -493,18 +626,32 @@ export function isolation(cpuset, cpus, root = cgroupRoot())
 // can use each CPU of the slice.
 export function cleanupProblems(inspects, cpus, cgroupParent = null)
 {
-  return inspects.filter(inspect => inspect.Config?.Labels?.['eventlog.qa.run'] !== undefined).flatMap(inspect =>
+  return labeledSharing(inspects, cpus, cgroupParent).map(({ inspect, shared }) => `the container ${inspect.Name} of an earlier run can still use the CPUs ${shared.join(',')}`);
+}
+
+// The labeled containers that can use a CPU of a run, with those CPUs.
+function labeledSharing(inspects, cpus, cgroupParent)
+{
+  return inspects.filter(inspect => inspect.Config?.Labels?.['eventlog.qa.run'] !== undefined).map(inspect =>
   {
     const list = expand(inspect.HostConfig?.CpusetCpus || null);
-    const shared = list === null ? cgroupParent && inspect.HostConfig?.CgroupParent === cgroupParent ? cpus : [] : list.filter(cpu => cpus.includes(cpu));
-    return shared.length ? [`the container ${inspect.Name} of an earlier run can still use the CPUs ${shared.join(',')}`] : [];
-  });
+    return { inspect, shared: list === null ? cgroupParent && inspect.HostConfig?.CgroupParent === cgroupParent ? cpus : [] : list.filter(cpu => cpus.includes(cpu)) };
+  }).filter(({ shared }) => shared.length);
+}
+
+// The end check of a run on a CPU list (RFC 0072): another labeled container, not one of the
+// run, can use a CPU of the run. Runs at the same time must use other CPUs.
+export function neighborProblems(inspects, cpus, cgroupParent = null, ownIds = [])
+{
+  const own = id => ownIds.some(ownId => ownId && (id ?? '').startsWith(ownId));
+  return labeledSharing(inspects.filter(inspect => !own(inspect.Id)), cpus, cgroupParent)
+    .map(({ inspect, shared }) => `another container of the slice can use a CPU of the run: ${inspect.Name} can use the CPUs ${shared.join(',')}`);
 }
 
 // The isolation of the CPU list of the limits, with the SMT siblings of its CPUs.
-export function isolationOf(limits, root = cgroupRoot(), cpuRoot = '/sys/devices/system/cpu')
+export function isolationOf(limits, root = cgroupRoot(), cpuFiles = cpuRoot())
 {
-  return limits.cpuset ? isolation(limits.cpuset, withSiblings(limits.cpuset, cpuRoot), root) : isolation(null, []);
+  return limits.cpuset ? isolation(limits.cpuset, withSiblings(limits.cpuset, cpuFiles), root) : isolation(null, []);
 }
 
 // The lives of the database cgroup in one run (issue #16). A restart of the container makes a
@@ -536,10 +683,12 @@ export function segmentMemoryFacts(segments)
 }
 
 // Closes the environment block of a run, on success and on failure (SOP 0019, step 5): the end
-// record while the container exists, the isolation at the end, the problems and the memory
-// facts. A change of the isolation label is a problem. A failed run keeps its error as a
-// problem. An end record that fails, or that takes more than timeoutMs, is also a problem.
-export async function finishEnvironment(limits, block, { read = null, error = null, isolationEnd = () => isolationOf(limits), timeoutMs = 15000 } = {})
+// record while the container exists, the isolation at the end, the problems, the memory facts
+// and the span facts over each life of the container (RFC 0072). A change of the isolation
+// label is a problem. A failed run keeps its error as a problem. An end record that fails, or
+// that takes more than timeoutMs, is also a problem. neighbors gives the problems of other
+// containers that can use a CPU of the run at the end.
+export async function finishEnvironment(limits, block, { read = null, error = null, isolationEnd = () => isolationOf(limits), timeoutMs = 15000, neighbors = null } = {})
 {
   if (read && block.start && !block.end)
   {
@@ -568,10 +717,197 @@ export async function finishEnvironment(limits, block, { read = null, error = nu
     problems.push(...segmentProblems(limits, segments));
     block.memory = segmentMemoryFacts(segments);
     block.at_memory_limit = block.memory.at_memory_limit;
+    const usage = segments.map(segment => change(segment.start, segment.end, 'usage_usec'));
+    block.span = spanFacts(segments.map(segment => spanChanges(segment.start?.host?.span, segment.end?.host?.span)), usage.includes(null) ? null : usage.reduce((total, value) => total + value, 0));
   }
   if (block.end_error) problems.push(`the end record failed: ${block.end_error}`);
+  if (neighbors)
+  {
+    try
+    {
+      block.neighbors_end = await neighbors();
+      problems.push(...block.neighbors_end);
+    }
+    catch (failure)
+    {
+      problems.push(`the check of the other containers at the end failed: ${failure.message}`);
+    }
+  }
   if (block.isolation !== undefined && block.isolation_end.label !== block.isolation) problems.push(`the isolation changed from ${block.isolation} at the start to ${block.isolation_end.label} at the end`);
   if (error) problems.push(`the run failed: ${error.message}`);
   block.problems = problems;
   return block;
+}
+
+// The CPU list that a process can use, from the text of /proc/<pid>/status, or null.
+export function allowedCpus(status)
+{
+  const match = /^Cpus_allowed_list:\s*(\S+)$/mu.exec(status ?? '');
+  return match ? match[1] : null;
+}
+
+// The CPU list of the generator in effect, and its label (RFC 0065). The generator and the
+// consumers are this process. The problems name each CPU of the database, or its SMT sibling,
+// that the generator can use. Only an open-loop run (strict) refuses them: a closed-loop run
+// keeps them as a record.
+export function generatorFacts(databaseCpus, { strict = false, status = read('/proc/self/status'), root = cgroupRoot(), cpuFiles = cpuRoot() } = {})
+{
+  const cpus = allowedCpus(status);
+  const list = expand(cpus);
+  if (list === null) return { cpus: null, label: null, shared: null, problems: strict ? ['the CPU list of the generator is not known'] : [] };
+  const own = withSiblings(cpus, cpuFiles);
+  const shared = databaseCpus.filter(cpu => own.includes(cpu));
+  return { cpus, label: isolation(cpus, own, root).label, shared,
+    problems: strict && shared.length ? [`the generator can use the CPUs ${shared.join(',')} of the database or their siblings`] : [] };
+}
+
+// The write bytes and the write operations of the text of io.stat, over all devices, or null.
+export function ioWrites(text)
+{
+  if (typeof text !== 'string') return null;
+  const sum = key => [...text.matchAll(new RegExp(`\\b${key}=(\\d+)`, 'gu'))].reduce((total, match) => total + Number(match[1]), 0);
+  return { write_bytes: sum('wbytes'), write_ops: sum('wios') };
+}
+
+// The CPU time in the text of cpu.stat, in microseconds, or null.
+export function usageUsec(text)
+{
+  const match = /^usage_usec (\d+)$/mu.exec(text ?? '');
+  return match ? Number(match[1]) : null;
+}
+
+// The cgroup directory of this process under the root of the host, from /proc/self/cgroup, or
+// null when the process sees only its own cgroup ("/").
+export function ownCgroup(root = cgroupRoot(), text = read('/proc/self/cgroup'))
+{
+  const match = /^0::(\/\S*)$/mu.exec(text ?? '');
+  if (!match || match[1] === '/') return null;
+  const path = join(root, match[1]);
+  return existsSync(join(path, 'cgroup.procs')) ? path : null;
+}
+
+// The counters of the disturbance signals at one time (RFC 0065). pairs: { <list>: <cgroup
+// directory of the container on it> }, for example the database and the generator. The other
+// containers are the directories of bench.slice that are not one of the pairs. S3 reads io.stat
+// of system.slice, user.slice and of each other container; S4 reads cpu.stat of each other
+// container. slice: the slice of the run. With no slice, or a slice directory that cannot be
+// read, the other containers are not known (null): S3 and S4 are then not known, and no interval
+// is quiet.
+export function signalCounters(pairs, { slice = 'bench.slice', root = cgroupRoot(), cpuFiles = cpuRoot(), stat = () => read('/proc/stat') } = {})
+{
+  const ticks = cpuTimes(stat());
+  const own = Object.values(pairs).filter(Boolean);
+  let names = null;
+  try
+  {
+    names = slice ? readdirSync(join(root, slice)) : null;
+  }
+  catch
+  {
+    names = null;
+  }
+  const others = names?.map(name => join(root, slice, name)).filter(path => existsSync(join(path, 'cgroup.procs')) && !own.includes(path)) ?? null;
+  return {
+    at_ms: performance.now(),
+    pairs: Object.fromEntries(Object.entries(pairs).map(([cpus, directory]) => [cpus, {
+      busy_ticks: withSiblings(cpus, cpuFiles).map(cpu => ticks[`cpu${cpu}`]?.busy ?? null),
+      usage_usec: directory ? usageUsec(read(join(directory, 'cpu.stat'))) : null,
+    }])),
+    slices: Object.fromEntries(['system.slice', 'user.slice'].map(slice => [slice, ioWrites(read(join(root, slice, 'io.stat')))])),
+    others: others && Object.fromEntries(others.map(path => [relative(root, path), { usage_usec: usageUsec(read(join(path, 'cpu.stat'))), ...ioWrites(read(join(path, 'io.stat'))) }])),
+  };
+}
+
+// One interval of the disturbance signals between two reads of signalCounters, in the form of
+// disturbance in qa/capacity-open.js. S1 of a pair: its busy time less the CPU time of its
+// container, divided by that CPU time; null when a value is not known or the container used no
+// CPU time. S3: the write bytes and operations of the slices and the other containers. S4: the
+// CPU time of each other container, as a share of one CPU. A container that is new in the
+// interval counts from 0; one that ended does not count. When the other containers are not
+// known in one of the two reads, S3 and S4 are null (not known).
+export function signalInterval(before, after, ticksPerSecond = 100)
+{
+  const known = Boolean(before.others && after.others);
+  const ms = after.at_ms - before.at_ms;
+  const delta = (a, b) => typeof a === 'number' && typeof b === 'number' && b >= a ? b - a : null;
+  const s1 = Object.fromEntries(Object.entries(after.pairs).map(([cpus, last]) =>
+  {
+    const first = before.pairs[cpus];
+    const ticks = last.busy_ticks.map((value, index) => delta(first?.busy_ticks[index], value));
+    const usage = delta(first?.usage_usec, last.usage_usec);
+    if (ticks.includes(null) || !usage) return [cpus, null];
+    const busy = ticks.reduce((total, value) => total + value, 0) * 1e6 / ticksPerSecond;
+    return [cpus, (busy - usage) / usage];
+  }));
+  const writes = (first, last) => ({ write_bytes: delta(first?.write_bytes ?? 0, last?.write_bytes ?? 0) ?? 0, write_ops: delta(first?.write_ops ?? 0, last?.write_ops ?? 0) ?? 0 });
+  const parts = known ? [...Object.entries(after.slices).map(([name, last]) => writes(before.slices[name], last)),
+    ...Object.entries(after.others).map(([name, last]) => writes(before.others[name], last))] : [];
+  return {
+    ms,
+    s1,
+    s3: known ? { write_bytes: parts.reduce((total, part) => total + part.write_bytes, 0), write_ops: parts.reduce((total, part) => total + part.write_ops, 0) } : null,
+    s4: !known ? null : Object.fromEntries(Object.entries(after.others).map(([name, last]) =>
+    {
+      const usage = delta(before.others[name]?.usage_usec ?? 0, last.usage_usec);
+      return [name, usage === null || !(ms > 0) ? null : usage / (ms * 1000)];
+    })),
+  };
+}
+
+// The refusal of a cache volume in use (RFC 0065): two servers on one data directory. names: the
+// running containers that mount the volume.
+export function volumeProblems(names, volume)
+{
+  return names.length ? [`the cache volume ${volume} is in use by ${names.join(', ')}: give the run its own volume with BENCH_CACHE`] : [];
+}
+
+// The record of the generator of a closed-loop run (item 17, RFC 0061, R3): generatorFacts, not
+// strict, with the cgroup of this process and its CPU time at the start. finishGenerator adds the
+// CPU time at the end. A process in a container sees only its own cgroup ("/"), so the caller can
+// give the path of the cgroup under the root in QA_GENERATOR_CGROUP, for example
+// bench.slice/docker-<id>.scope.
+export function generatorRecord(databaseCpus, { root = cgroupRoot(), cgroupText = read('/proc/self/cgroup'), cgroupPath = process.env.QA_GENERATOR_CGROUP || null, ...options } = {})
+{
+  const given = cgroupPath ? join(root, cgroupPath) : null;
+  const cgroup = ownCgroup(root, cgroupText) ?? (given && existsSync(join(given, 'cpu.stat')) ? given : null);
+  return { ...generatorFacts(databaseCpus, { root, ...options }), cgroup: cgroup ? relative(root, cgroup) : null, usage_usec_start: cgroup ? usageUsec(read(join(cgroup, 'cpu.stat'))) : null };
+}
+
+// The neighbors of a run from the facts of its span (item 17, RFC 0061, R5): the CPU share of
+// the other work in the slice of the run, less the generator when it is in that slice, in CPUs,
+// and the package throttle events for each minute. null when a value is not known.
+export function neighborFacts(span, generatorUsec = 0)
+{
+  const minutes = span?.ms ? span.ms / 60_000 : null;
+  const neighbor = typeof span?.neighbor_usec === 'number' && typeof generatorUsec === 'number' && minutes ? (span.neighbor_usec - generatorUsec) / (span.ms * 1000) : null;
+  const throttle = typeof span?.package_throttle_count === 'number' && minutes ? span.package_throttle_count / minutes : null;
+  return { neighbor_cpu_share: neighbor, package_throttles_per_minute: throttle };
+}
+
+// The end of the generator record, and the neighbors of the block. The CPU time of the generator
+// counts as other work of the slice only when its cgroup is in the slice of the database. With no
+// known cgroup, the CPU time of the generator is not known, so the neighbor share is null.
+export function finishGenerator(block, limits, root = cgroupRoot())
+{
+  if (!block.generator) return block;
+  const end = block.generator.cgroup ? usageUsec(read(join(root, block.generator.cgroup, 'cpu.stat'))) : null;
+  block.generator.usage_usec_end = end;
+  const used = typeof end === 'number' && typeof block.generator.usage_usec_start === 'number' ? end - block.generator.usage_usec_start : null;
+  const inSlice = Boolean(limits.cgroupParent && block.generator.cgroup?.startsWith(`${limits.cgroupParent}/`));
+  block.neighbors = neighborFacts(block.span, block.generator.cgroup === null ? null : inSlice ? used : 0);
+  return block;
+}
+
+// The commit of a run and whether its tree had a change. The adapter gives QA_COMMIT and
+// QA_DIRTY to a runner container with no git (item 17): the worker checked the commit and
+// refuses a clone with a change to a tracked file. Without QA_COMMIT, git gives both. git(args)
+// returns the output of git with those arguments.
+export function runCommit(env, git, { short = false } = {})
+{
+  if (env.QA_COMMIT)
+  {
+    if (!['true', 'false'].includes(env.QA_DIRTY)) throw new Error(`QA_DIRTY is "${env.QA_DIRTY}", not true or false, with QA_COMMIT`);
+    return { commit: short ? env.QA_COMMIT.slice(0, 7) : env.QA_COMMIT, dirty: env.QA_DIRTY === 'true' };
+  }
+  return { commit: git(short ? ['rev-parse', '--short', 'HEAD'] : ['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '' };
 }

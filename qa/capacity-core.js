@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { compare } from './backlog.js';
 import { cpuList, cpuQuota, expand, memorySize, sliceName } from './environment.js';
 
 // The limits of the database container without CPUSET, CPU or MEMORY.
@@ -12,10 +13,12 @@ export function capacityOptions(args)
   const { values } = parseArgs({ args, options: {
     profile: { type: 'string', default: 'smoke' },
     seconds: { type: 'string' }, writers: { type: 'string' }, repetitions: { type: 'string' },
-    output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' },
+    output: { type: 'string' }, 'max-seconds': { type: 'string' }, only: { type: 'string' }, 'print-volume': { type: 'boolean' }, cache: { type: 'string' },
     variant: { type: 'string' }, 'plans-only': { type: 'boolean' }, 'random-page-cost': { type: 'string' }, jobs: { type: 'boolean' },
-    explain: { type: 'boolean' }, probe: { type: 'string' },
+    explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
+    rates: { type: 'string' }, 'hold-seconds': { type: 'string' }, 'warm-seconds': { type: 'string' }, control: { type: 'string' }, queue: { type: 'string' },
+    'lifecycle-rows': { type: 'string' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -31,7 +34,11 @@ export function capacityOptions(args)
     return value;
   };
   const writers = [...new Set((values.writers ?? (smoke ? '1,2' : quick ? '1,4' : '1,2,4')).split(',').map(Number))];
-  if (!writers.length || writers.some(value => !Number.isInteger(value) || value < 1 || value > 4)) throw new Error('writers must be integers between 1 and 4');
+  // More than 4 writers only when each writer has its own aggregate: each named workload is
+  // independent (RFC 0065). The fixed aggregates would add contention.
+  const independent = Boolean(values.only) && workloads(values.profile, values.only.split(',')).every(test => test.independent);
+  const maxWriters = independent ? 16 : 4;
+  if (!writers.length || writers.some(value => !Number.isInteger(value) || value < 1 || value > maxWriters)) throw new Error(`writers must be integers between 1 and ${maxWriters}${independent ? '' : ' (up to 16 only with independent workloads)'}`);
   const repetitions = number('repetitions', smoke || quick ? 1 : 3, 1, 3);
   if (!Number.isInteger(repetitions)) throw new Error('repetitions must be an integer');
   const only = values.only ? values.only.split(',') : null;
@@ -46,16 +53,130 @@ export function capacityOptions(args)
   // window and the delivery would not measure the pace (RFC 0035).
   if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
+  // BENCH_CACHE gives a run its own volume, so runs at the same time never share a database.
+  if (values.cache !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,39}$/u.test(values.cache)) throw new Error('cache must be 1 to 40 characters: a-z, 0-9, _, . and -, first a letter or a digit');
+  const seconds = number('seconds', smoke ? 1 : 5, 0.2, 15);
+  // A set time for one ANALYZE of the queue, in ms from the start of the window. Only with
+  // no-autovacuum, so that no other analyze occurs in the window (RFC 0036, OL3).
+  const offset = values['autoanalyze-offset-ms'];
+  if (offset !== undefined && values.probe !== 'no-autovacuum') throw new Error('autoanalyze-offset-ms needs --probe no-autovacuum');
+  if (offset !== undefined && (!/^\d+$/.test(offset) || Number(offset) < 1 || Number(offset) >= seconds * 1000)) throw new Error(`autoanalyze-offset-ms must be an integer from 1 to less than the window of ${seconds * 1000} ms`);
   // Null keeps the server setting.
   const randomPageCost = values['random-page-cost'] === undefined ? null : number('random-page-cost', null, 0.1, 100);
   // The database container (RFC 0061): CPUSET gives it those CPUs and no quota, unless CPU is
   // also set.
   const cpuset = cpuList(values.cpuset ?? null);
   const limits = { cpu: cpuQuota(values.cpu ?? null, cpuset, databaseLimits.cpu), memoryGiB: memorySize(values.memory ?? null, databaseLimits.memoryGiB), cpuset, cgroupParent: sliceName(values['cgroup-parent'] ?? null) };
-  return { profile: values.profile, seconds: number('seconds', smoke ? 1 : 5, 0.2, 15), writers, repetitions,
+  const open = openOptions(values, { independent, writers });
+  return { ...open, profile: values.profile, seconds, writers, repetitions,
     maxSeconds: number('max-seconds', smoke ? 180 : quick ? 3600 : 7200, 30, 7200), output: values.output, only, variants, printVolume: values['print-volume'] ?? false,
-    plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null, limits };
+    cache: values.cache ?? null, plansOnly: values['plans-only'] ?? false, randomPageCost, jobs: values.jobs ?? false, explain: values.explain ?? false, probe: values.probe ?? null,
+    autoanalyzeOffsetMs: offset === undefined ? null : Number(offset), limits };
 }
+
+// The time of the ANALYZE of the queue in the window, in ms from its start, or null for none.
+export function analyzeOffset(options)
+{
+  if (options.probe === 'analyze-at-1s') return 1000;
+  return options.autoanalyzeOffsetMs ?? null;
+}
+
+// The ms to wait more before the ANALYZE, 0 when the offset has passed. A timer can fire up to
+// 1 ms before its time on the clock of performance.now(). Thus the caller calls this function
+// again after each wait, and starts the ANALYZE when the value is 0.
+export function analyzeWait(elapsedMs, offsetMs)
+{
+  return elapsedMs >= offsetMs ? 0 : Math.ceil(offsetMs - elapsedMs);
+}
+
+// The workloads that get option A of RFC 0036 (OL3): the three cells that stage 4 measured.
+// The check of option A on other reseeded workloads found lifecycle-independent slower with
+// it, so its rule narrowed option A to these cells (RFC 0036, "OL3: narrowing of option A").
+const statisticsWorkloads = ['publish-single-group', 'publish-fanout', 'publish-patterns-10000'];
+
+// The rows for each group that give consumer_queues of a seed the statistics of a queue with
+// work (RFC 0036, OL3, option A): 1000, about the rows of one window, for a workload of
+// statisticsWorkloads with live consumers and no queue rows. Otherwise 0: the seed keeps its
+// own statistics.
+export function queueStatisticsRows(test)
+{
+  return statisticsWorkloads.includes(test.name) && !test.backlog && (test.members?.length || test.consumersPerGroup) ? 1000 : 0;
+}
+
+// The use-time check of option A (RFC 0036, OL3, item 9): the copy of a seed of
+// queueStatisticsRows must start with the pages and the statistics of a queue with work.
+// Before the fix, autovacuum removed them from the template about a minute after its build.
+// STATISTICS has the reltuples and the relpages of consumer_queues in the copy. The result is
+// the flag seed_statistics_lost, or null.
+export function seedStatisticsFlag(test, statistics)
+{
+  if (!queueStatisticsRows(test)) return null;
+  return Number(statistics?.reltuples) > 0 && Number(statistics?.relpages) > 0 ? null : 'seed_statistics_lost';
+}
+
+// The name of the cache volume of a structure: the hash, and the suffix of BENCH_CACHE if it is
+// set. Each name gives its own PostgreSQL data directory.
+export function cacheVolumeName(hash, cache = null)
+{
+  return `eventlog-bench-${hash}${cache ? `-${cache}` : ''}`;
+}
+
+// The options of the open loop (RFC 0065). RATES gives the rates of the holds, in events per
+// second, with one writer count and independent workloads only. HOLD and WARM give the held span
+// and the warm-up in seconds, CONTROL the S2 controls (a rate or closed), and QUEUE the size of
+// the queue (default: the arrivals of 1 s). --lifecycle-rows gives the largest number of
+// coordination rows that a hold reads for its full lifecycle report (default LIFECYCLE_ROWS); the
+// two log rates always come from a count in SQL. Without RATES, the other options are refused.
+export function openOptions(values, { independent, writers })
+{
+  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue', 'lifecycle-rows'];
+  if (values.rates === undefined)
+  {
+    const given = names.filter(name => values[name] !== undefined);
+    if (given.length) throw new Error(`${given.join(', ')} need rates (RATES)`);
+    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null };
+  }
+  if (!independent) throw new Error('rates need workloads with their own aggregates: ONLY=append-independent or lifecycle-independent');
+  if (writers.length !== 1) throw new Error('rates need one writer count');
+  const rates = values.rates.split(',').map(Number);
+  if (rates.some(rate => !Number.isFinite(rate) || rate <= 0 || rate > 100000)) throw new Error('rates must be numbers above 0 and at most 100000');
+  const seconds = (name, min, max) =>
+  {
+    if (values[name] === undefined) return null;
+    const value = Number(values[name]);
+    if (!Number.isFinite(value) || value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}`);
+    return value;
+  };
+  const control = values.control === undefined ? [] : values.control.split(',').map(item => item === 'closed' ? 'closed' : Number(item));
+  if (control.some(item => item !== 'closed' && !(Number.isFinite(item) && item > 0 && item <= 100000))) throw new Error('control must be closed or rates above 0');
+  const queue = values.queue === undefined ? null : Number(values.queue);
+  if (queue !== null && !(Number.isInteger(queue) && queue >= 0 && queue <= 1000000)) throw new Error('queue must be an integer between 0 and 1000000');
+  const lifecycleRows = values['lifecycle-rows'] === undefined ? LIFECYCLE_ROWS : Number(values['lifecycle-rows']);
+  if (!(Number.isInteger(lifecycleRows) && lifecycleRows >= 0 && lifecycleRows <= 10000000)) throw new Error('lifecycle-rows must be an integer between 0 and 10000000');
+  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue, lifecycleRows };
+}
+
+// The default limit of the coordination rows of the full lifecycle report of a hold: a hold of
+// 600 s at 300 events/s has about 600,000 rows, which the generator must not read during a run.
+export const LIFECYCLE_ROWS = 100000;
+
+// The steady-state criteria of an open-loop hold and the limits of the disturbance signals
+// (RFC 0065). disturbanceLimits.s1 has one limit for each CPU pair, { <pair>: limit }. The pilot
+// proposes them with pilotSignalLimits in qa/capacity-open.js. Null only records, as GATE_LIMIT
+// does. The pilot proposes the values, and a commit sets them before the measured run (SOP 0006).
+// The values are from the pilot at the new seeds (RFC 0065, "Pilot at the new seeds", runs
+// 45f0f86b, 8df7a21b and aaea787c). The coordinator set them under the statement of the developer
+// of 2026-12-23 (RFC 0065, "Steady-state criteria"), and the developer has not reviewed them. The
+// growth and the errors are their floors, the finalization limit and the statement timeout
+// divided by the held span of 600 s.
+export const steadyState = { duration_seconds: 600, backlog_growth: 5 / 600, commit_p99_ms: 1000, finalization_p99_ms: 5000, errors: 1 / 600 };
+export const disturbanceLimits = { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 31989760, write_ops: 920 }, s4: 0.05 };
+export const scheduleLagLimit = 3.19;
+// The reference of S2: the control type that the pilot keeps, and the median database CPU time
+// for each event of its quiet controls (controlLimits in qa/capacity-open.js). Null in the pilot:
+// a control then records its CPU time with no ratio. profile is the database of the pilot: 2
+// logical CPUs, no CPU quota and 1 GiB. A run of another profile has no reference (item 22).
+export const controlReference = { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } };
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
 // no quota) and the logical CPUs of its list. A counter that is not known gives the value that
@@ -94,7 +215,7 @@ export function workloads(profile, only = null, optIn = false)
     if (unknown.length) throw new Error(`unknown workloads in the ${profile} profile: ${unknown.join(', ')}`);
     return workloads(profile, null, true).filter(test => only.includes(test.name));
   }
-  const base = { publish: true, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, optIn: false, repetitions: 3 };
+  const base = { publish: true, independent: false, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, optIn: false, repetitions: 3 };
   const cases = [
     { name: 'append-distinct', publish: false },
     { name: 'append-shared', publish: false, sharedAggregate: true },
@@ -153,7 +274,12 @@ export function workloads(profile, only = null, optIn = false)
     // Two paced groups get every event, published above their pace: 50 and 10 events in each
     // second (RFC 0035). The report gives the largest number of assignments in any window, and
     // the fraction of the pace delivered. Opt-in, and only with the pacer job (JOBS=1).
-    { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], optIn: true },
+    { name: 'publish-paced', groups: 2, consumersPerGroup: 2, paces: [[50, 1], [10, 1]], timeline: true, optIn: true },
+    // Each writer has its own aggregate capacity-<writer>, 1 to 16 (RFC 0065). In the lifecycle
+    // workload, each aggregate has its own group with one consumer. Opt-in: the closed loop, or
+    // the open loop with RATES.
+    { name: 'append-independent', publish: false, independent: true, optIn: true, repetitions: 1 },
+    { name: 'lifecycle-independent', groups: 16, consumersPerGroup: 1, distinctGroups: true, lifecycle: true, independent: true, optIn: true, repetitions: 1 },
     // Each restart of a consumer leaves its offline consumer rows (ADR B05), so a group
     // collects them. The selection and the closed-connection check read the group's rows.
     { name: 'publish-churn-1000', groups: 1, consumersPerGroup: 2, churn: 1000 },
@@ -202,7 +328,8 @@ export function measuredTotals(events, end)
 
 // The change of the statistics of each table or index across a window (RFC 0036, OL3). A
 // number is a counter, so the change is after less before, except the size estimates, which
-// keep their two values. A table that autovacuum analyzed in the window is marked.
+// keep their two values. A table that autovacuum analyzed in the window is marked, with the
+// end of its last autoanalyze in ms from the start of the window.
 export function statsDelta(before, after, start, end)
 {
   const sizes = ['reltuples', 'relpages'];
@@ -216,7 +343,12 @@ export function statsDelta(before, after, start, end)
       else if (typeof value === 'number') delta[key] = value - (old[key] ?? 0);
     }
     const analyzed = row.last_autoanalyze ? new Date(row.last_autoanalyze).getTime() : null;
-    if ('last_autoanalyze' in row) delta.autoanalyzed_in_window = analyzed !== null && analyzed >= start && analyzed <= end;
+    if ('last_autoanalyze' in row)
+    {
+      const inWindow = analyzed !== null && analyzed >= start && analyzed <= end;
+      delta.autoanalyzed_in_window = inWindow;
+      delta.autoanalyzed_at_ms = inWindow ? analyzed - start : null;
+    }
     return [name, delta];
   }));
 }
@@ -314,13 +446,232 @@ export function paceDelivery(times, [events, seconds], from, to)
     expected_in_window: expected, delivered_fraction: expected > 0 ? assigned / expected : null };
 }
 
+// The largest number of times in any window [t, t + seconds), and the start of the first such
+// window: the time of its first entry, in milliseconds (issue #24).
+export function windowPeak(times, seconds)
+{
+  const sorted = [...times].sort((a, b) => a - b);
+  let count = 0, at = null;
+  for (let last = 0, first = 0; last < sorted.length; last++)
+  {
+    while (sorted[last] - sorted[first] >= seconds * 1000) first++;
+    if (last - first + 1 > count)
+    {
+      count = last - first + 1;
+      at = sorted[first];
+    }
+  }
+  return { count, at_ms: at };
+}
+
+// The coordination events of the delivery attempts of the named consumer groups (issue #24):
+// one row for each event and group. An assignment is an "event queued" with a consumer, or an
+// "event assigned". The time is recorded_at of the event: the database clock after the group
+// lock and before the commit, cut to the millisecond, so the timeline has one row for each
+// millisecond. It is not the commit time, the arrival of a notification or the start of the
+// work. In one group the event ID order is the commit order, so the rows come in that order. An
+// ID in a body is in its one text form (RFC 0056), so equal IDs have equal text. $1 is the
+// groups, $2 the earliest time.
+export const lifecycleEventsQuery = `SELECT
+  e.event_id::TEXT AS id,
+  e.event,
+  (pg_catalog.date_part('epoch', pg_catalog.date_trunc('milliseconds', e.recorded_at)) * 1000)::FLOAT8 AS at_ms,
+  e.event_body ->> 'event_id' AS queued_event_id,
+  g.consumer_group_name,
+  g.consumer_id
+FROM
+  log AS e
+  CROSS JOIN LATERAL (
+    SELECT
+      normalize_lowercased_text (a.name) AS consumer_group_name,
+      a.consumer_id
+    FROM
+      ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
+    WHERE
+      e.event IN ('event queued', 'event assigned')
+      AND a.consumer_id IS NOT NULL
+    UNION ALL
+    SELECT
+      normalize_lowercased_text (e.event_body ->> 'consumer_group_name'),
+      e.event_body ->> 'consumer_id'
+    WHERE
+      e.event NOT IN ('event queued', 'event assigned')) AS g
+WHERE
+  e.aggregate = 'system consumer coordination'
+  AND e.event IN ('event queued', 'event assigned', 'event confirmed', 'event finalized', 'event released', 'event recovered', 'event dead-lettered')
+  AND e.event_id >= event_id_lower_bound ($2::TIMESTAMPTZ)
+  AND g.consumer_group_name = ANY ($1::TEXT[])
+ORDER BY
+  e.event_id;`;
+
+// The two log rates of an open-loop hold (RFC 0065), as counts in SQL, with the same rows as
+// lifecycleEventsQuery and lifecycleReport: assignments are the queued and assigned rows with a
+// consumer, and finalizations each finalized row, paired or not. $2 and $3 give the held span
+// [from, to) in ms since the epoch; $4 the lower bound of the full read, so rows is the number of
+// rows that lifecycleEventsQuery returns.
+export const lifecycleCountsQuery = `SELECT
+  COUNT(*) FILTER (WHERE e.event IN ('event queued', 'event assigned')
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS assignments,
+  COUNT(*) FILTER (WHERE e.event = 'event finalized'
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS finalizations,
+  COUNT(*)::INTEGER AS rows
+FROM
+  log AS e
+  CROSS JOIN LATERAL (
+    SELECT
+      normalize_lowercased_text (a.name) AS consumer_group_name
+    FROM
+      ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
+    WHERE
+      e.event IN ('event queued', 'event assigned')
+      AND a.consumer_id IS NOT NULL
+    UNION ALL
+    SELECT
+      normalize_lowercased_text (e.event_body ->> 'consumer_group_name')
+    WHERE
+      e.event NOT IN ('event queued', 'event assigned')) AS g
+WHERE
+  e.aggregate = 'system consumer coordination'
+  AND e.event IN ('event queued', 'event assigned', 'event confirmed', 'event finalized', 'event released', 'event recovered', 'event dead-lettered')
+  AND e.event_id >= event_id_lower_bound ($4::TIMESTAMPTZ)
+  AND g.consumer_group_name = ANY ($1::TEXT[]);`;
+
+// The records of the duration rule of an open-loop hold (RFC 0065), at the start and at the end
+// of the held span: the checkpointer row, the vacuum counts of log and consumer_queues over all
+// their partitions (by the root of each partition, by name, so the search path does not count),
+// with the number of tables of each, and the size of the database.
+export const holdStatsQuery = `SELECT
+  (
+    SELECT
+      pg_catalog.to_jsonb(c)
+    FROM
+      pg_catalog.pg_stat_checkpointer AS c) AS checkpointer,
+  (
+    SELECT
+      pg_catalog.jsonb_object_agg(t.parent, t.counts)
+    FROM (
+      SELECT
+        c.relname AS parent,
+        pg_catalog.jsonb_build_object('tables', COUNT(*), 'autovacuum_count', SUM(s.autovacuum_count), 'autoanalyze_count', SUM(s.autoanalyze_count), 'vacuum_count', SUM(s.vacuum_count), 'analyze_count', SUM(s.analyze_count)) AS counts
+      FROM
+        pg_catalog.pg_stat_all_tables AS s
+        INNER JOIN pg_catalog.pg_class AS c ON c.oid = COALESCE(pg_catalog.pg_partition_root(s.relid), s.relid)
+      WHERE
+        c.relname IN ('log', 'consumer_queues')
+      GROUP BY
+        c.relname) AS t) AS tables,
+  pg_catalog.pg_database_size(pg_catalog.current_database())::FLOAT8 AS database_bytes;`;
+
+const attemptEnds = { 'event released': 'released', 'event recovered': 'recovered', 'event dead-lettered': 'dead_lettered' };
+
+// The delivery attempts of the rows of lifecycleEventsQuery (issue #24). An assignment starts
+// delivery attempt n of a queued event in its group. A confirmation or a finalization belongs to
+// the open attempt only when the consumer is the same and that stage is not set. A finalization,
+// a release, a recovery or a dead letter ends the attempt. Thus no time pairs across attempts.
+// A row with no open attempt is unpaired: for example a recovery of a row that a seed wrote
+// with no coordination event. A delivery attempt is not the attempt number of the model, which
+// counts recoveries only. An ID is a decimal number as text, so the sort compares the numbers:
+// as text, 10 is before 9 (RFC 0056).
+export function lifecycleAttempts(rows)
+{
+  const attempts = [], unpaired = [], open = new Map(), numbers = new Map();
+  for (const row of [...rows].sort((a, b) => compare(a.id, b.id)))
+  {
+    const key = `${row.consumer_group_name}\u0000${row.queued_event_id}`;
+    const attempt = open.get(key);
+    if (row.event === 'event queued' || row.event === 'event assigned')
+    {
+      if (attempt)
+      {
+        attempt.end = 'replaced';
+        attempt.ended_ms = row.at_ms;
+      }
+      numbers.set(key, (numbers.get(key) ?? 0) + 1);
+      const next = { consumer_group_name: row.consumer_group_name, queued_event_id: row.queued_event_id, delivery_attempt: numbers.get(key), consumer_id: row.consumer_id,
+        assigned_ms: row.at_ms, confirmed_ms: null, finalized_ms: null, end: null, ended_ms: null };
+      attempts.push(next);
+      open.set(key, next);
+      continue;
+    }
+    const stage = row.event === 'event confirmed' ? 'confirmed_ms' : row.event === 'event finalized' ? 'finalized_ms' : null;
+    if (!attempt || attempt.consumer_id !== row.consumer_id || (stage && attempt[stage] !== null))
+    {
+      unpaired.push(row);
+      continue;
+    }
+    if (stage) attempt[stage] = row.at_ms;
+    if (stage === 'confirmed_ms') continue;
+    attempt.end = attemptEnds[row.event] ?? 'finalized';
+    attempt.ended_ms = row.at_ms;
+    open.delete(key);
+  }
+  return { attempts, unpaired };
+}
+
+// The report of one consumer group over the period [from, to), in milliseconds (issue #24): the
+// count, the rate and the peak of each stage in one window of `seconds`, the counts of all three
+// stages at the peak of each, the intervals of each attempt, and the attempts that did not
+// complete. A stage event counts when its time is in the period, also when its attempt is not
+// complete, and also when it is unpaired. An interval needs both events in one attempt, and
+// belongs to the period of its later event. spanning_start counts the intervals whose first
+// event is before `from`, and spanning_end those whose first event is in the period and whose
+// later event is at or after `to`. not_confirmed and not_finalized count the attempts that
+// started in the period and have no such event in the read. Thus, for the assignments of the
+// period: count = samples - spanning_start + spanning_end + not_confirmed (or not_finalized).
+// Peaks are absolute times in milliseconds. With `timeline`, one row for each millisecond that
+// has an event, as an offset from `from`: the rolling count of each stage in [t, t + seconds).
+// Above 5000 rows, only their number is stored.
+export function lifecycleReport(attempts, unpaired, { group, from, to, seconds = 1, pace = null, timeline = false })
+{
+  const own = attempts.filter(attempt => attempt.consumer_group_name === group);
+  const inPeriod = time => time !== null && time >= from && time < to;
+  const stages = { assignment: 'assigned_ms', confirmation: 'confirmed_ms', finalization: 'finalized_ms' };
+  const unpairedOwn = unpaired.filter(row => row.consumer_group_name === group && inPeriod(row.at_ms));
+  const unpairedOf = event => unpairedOwn.filter(row => row.event === event).map(row => row.at_ms);
+  const times = Object.fromEntries(Object.entries(stages).map(([stage, field]) => [stage, own.map(attempt => attempt[field]).filter(inPeriod)]));
+  times.confirmation.push(...unpairedOf('event confirmed'));
+  times.finalization.push(...unpairedOf('event finalized'));
+  const count = (list, at) => list.filter(time => time >= at && time < at + seconds * 1000).length;
+  const report = { consumer_group_name: group, from_ms: from, to_ms: to, window_seconds: seconds, pace };
+  for (const [stage, list] of Object.entries(times))
+  {
+    report[stage] = { count: list.length, per_second: to > from ? list.length / ((to - from) / 1000) : null, peak: windowPeak(list, seconds) };
+  }
+  report.peaks = Object.fromEntries(Object.keys(stages).map(stage =>
+  {
+    const at = report[stage].peak.at_ms;
+    return [stage, at === null ? null : { at_ms: at, assigned: count(times.assignment, at), confirmed: count(times.confirmation, at), finalized: count(times.finalization, at) }];
+  }));
+  if (timeline)
+  {
+    const starts = [...new Set(Object.values(times).flat())].sort((a, b) => a - b);
+    if (starts.length > 5000) report.timeline_rows_omitted = starts.length;
+    else report.timeline = starts.map(at => [at - from, count(times.assignment, at), count(times.confirmation, at), count(times.finalization, at)]);
+  }
+  const interval = (first, later) =>
+  {
+    const pairs = own.filter(attempt => attempt[first] !== null && inPeriod(attempt[later]));
+    return { ...percentiles(pairs.map(attempt => attempt[later] - attempt[first])), spanning_start: pairs.filter(attempt => attempt[first] < from).length,
+      spanning_end: own.filter(attempt => inPeriod(attempt[first]) && attempt[later] !== null && attempt[later] >= to).length };
+  };
+  report.latency = { assignment_to_confirmation: interval('assigned_ms', 'confirmed_ms'), confirmation_to_finalization: interval('confirmed_ms', 'finalized_ms'), assignment_to_finalization: interval('assigned_ms', 'finalized_ms') };
+  const started = own.filter(attempt => inPeriod(attempt.assigned_ms));
+  report.incomplete = { not_confirmed: started.filter(attempt => attempt.confirmed_ms === null).length, not_finalized: started.filter(attempt => attempt.finalized_ms === null).length,
+    released: own.filter(attempt => attempt.end === 'released' && inPeriod(attempt.ended_ms)).length, recovered: own.filter(attempt => attempt.end === 'recovered' && inPeriod(attempt.ended_ms)).length,
+    dead_lettered: own.filter(attempt => attempt.end === 'dead_lettered' && inPeriod(attempt.ended_ms)).length,
+    unpaired: Object.fromEntries([...new Set(unpairedOwn.map(row => row.event))].sort().map(event => [event, unpairedOwn.filter(row => row.event === event).length])) };
+  return report;
+}
+
 // The conditions that two capacity reports must share to compare their cells (issue #14): the
 // limits in effect, the CPUs, the versions, the settings, the protocol of a window, the seed,
 // the collector, the isolation label and the CPU quota of the load generator. Not the profile,
 // the repetitions, the writers, ONLY, the deadline, the source, the loads or the counters: a
 // quick run and a rerun differ from the full reference on purpose.
-export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe', 'explain',
-  'random_page_cost', 'seed_version', 'collector', 'isolation', 'generator_cpu_quota'];
+export const conditionFields = ['cpu_quota', 'memory_bytes', 'swap_bytes', 'pids', 'logical_cpus', 'cores', 'cpu_model', 'postgres', 'plv8', 'settings', 'window_seconds', 'jobs', 'probe',
+  'autoanalyze_offset_ms', 'explain', 'random_page_cost', 'seed_version', 'collector', 'isolation', 'generator_cpu_quota'];
 
 // The conditions of a report, or null for a report of format 1, which does not record them. A
 // field that the report does not record is undefined. Null is a known value, such as no quota.
@@ -330,7 +681,8 @@ export function reportConditions(report)
   const { database_limits: limits = {}, environment = {}, config = {} } = report;
   return { cpu_quota: limits.cpu, memory_bytes: limits.memory_bytes, swap_bytes: limits.swap_bytes, pids: limits.pids,
     logical_cpus: environment.allocation?.logical_cpus, cores: environment.allocation?.cores, cpu_model: environment.cpu_model, postgres: environment.postgres, plv8: environment.plv8,
-    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe, explain: config.explain, random_page_cost: config.randomPageCost,
+    settings: environment.settings, window_seconds: config.seconds, jobs: config.jobs, probe: config.probe,
+    autoanalyze_offset_ms: config.autoanalyzeOffsetMs ?? null, explain: config.explain, random_page_cost: config.randomPageCost,
     seed_version: report.cache?.seed_version, collector: environment.start?.database?.collector, isolation: environment.isolation,
     generator_cpu_quota: environment.generator_allocation?.cpu_quota };
 }
@@ -379,6 +731,9 @@ export const flagRules = {
   generator_limited: cellMetrics, generator_allocation_limited: cellMetrics,
   // The plans of an explain pass cost time.
   explain_pass: cellMetrics,
+  // The copy of a seed of option A started with no statistics of a queue with work, so the
+  // window measured other plans (RFC 0036, OL3, item 9).
+  seed_statistics_lost: cellMetrics,
   // No pacer job assigned the paced work, so the window did not do the work of the workload.
   pacer_not_running: cellMetrics,
   // The CPU time has no value, and the use of the quota is not known.
@@ -387,6 +742,13 @@ export const flagRules = {
   cpu_quota_saturated: ['p95_ms', 'p99_ms'],
   insufficient_p95_samples: ['p95_ms'], insufficient_p99_samples: ['p99_ms'],
   pace_window_exceeded: [], pace_delivered_below_90_percent: [],
+  // Only in an open-loop hold (RFC 0065), which bench-compare does not compare: the log has
+  // another count than the commits that the generator saw, or the drain did not finish each
+  // arrival.
+  log_count_differs: [], drain_abandoned: [],
+  // Only in an open-loop hold: the runner used the published port of the database, a read of the
+  // log failed, or the CPUs of the run were not reserved, or changed (RFC 0065).
+  proxy_in_path: [], lifecycle_count_failed: [], lifecycle_report_failed: [], no_cpuset: [], generator_not_reserved: [], generator_list_changed: [],
 };
 
 // The metrics of a cell that are not valid, as text: each reason once, with its metrics.
@@ -420,11 +782,14 @@ export function notValidText(cell)
 // not clean.
 export function compareReports(reference, reports, margin = 0.25)
 {
-  const sides = [reference, ...Array.isArray(reports) ? reports : [reports]];
-  sides.forEach((source, index) =>
+  [reference, ...Array.isArray(reports) ? reports : [reports]].forEach((source, index) =>
   {
     if (!Array.isArray(source?.measurements)) throw new Error(`${index ? `report ${index}` : 'the reference'} is not a capacity report`);
   });
+  // An open-loop hold has no closed-loop cell to compare (RFC 0065).
+  const closed = source => ({ ...source, measurements: source.measurements.filter(row => row.kind !== 'open') });
+  reference = closed(reference);
+  const sides = [reference, ...(Array.isArray(reports) ? reports : [reports]).map(closed)];
   const key = (row, writers = row.writers) => `${row.workload.name}\t${row.variant}\t${writers}`;
   const referenceRows = Map.groupBy(reference.measurements, row => key(row));
   const lowest = row =>

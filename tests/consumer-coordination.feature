@@ -869,6 +869,33 @@ Feature: Consumer coordination
         | -1        | an error: invalid contract                                              |
         | 1.5       | an error: invalid contract                                              |
 
+  Rule: The committed events give the stages of each delivery attempt (issue #24)
+
+    @qa:lifecycle-attempts
+    Scenario: A recovery before the confirmation starts a second delivery attempt
+      Given consumer A in group "recovered" gets an event and its connection closes with no confirmation
+      When consumer B registers in group "recovered", and confirms and finalizes the event
+      Then the committed events give 2 assignments, 1 confirmation and 1 finalization
+      And attempt 1 of consumer A ends as recovered, with no confirmation
+      And attempt 2 of consumer B holds the confirmation and the finalization, and starts at its "event assigned"
+      And the recoveries of the queued event are 1
+
+    @qa:lifecycle-attempts
+    Scenario: A release before the confirmation starts a second delivery attempt
+      Given consumer A in group "released" gets an event, and consumer B registers in the group
+      When consumer A unregisters before its confirmation, and consumer B confirms and finalizes the event
+      Then the committed events give 2 assignments, 1 confirmation and 1 finalization
+      And attempt 1 of consumer A ends as released
+      And the recoveries of the queued event stay 0
+
+    @qa:lifecycle-attempts
+    Scenario: A confirmation with no finalization counts no finalization
+      Given a consumer in group "unfinished" gets an event
+      When the consumer confirms the event and does not finalize it
+      Then the committed events give 1 assignment, 1 confirmation and 0 finalizations
+      And no interval ends at a finalization, and the attempt is not finalized
+      And the report of each group holds only its own events
+
   Rule: Coordination events are ordered within each consumer group
 
     @qa:coordination

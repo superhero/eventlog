@@ -12,13 +12,17 @@ import { aggregatePartitions } from './aggregate-partitions.js';
 import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
-import { databaseContainer, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, sliceName } from './environment.js';
+import { plv8Threads } from './plv8-threads.js';
+import { instrumentStep } from './instrument-steps.js';
+import { memoryProblems } from './instrument-cost.js';
+import { heldCommitStep, idleCommitStep } from './idle-commit.js';
+import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
+import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName } from './environment.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory', '--neighbor'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -28,6 +32,9 @@ const ROUNDS = 40;
 // CGROUP_PARENT=...), or null (RFC 0061).
 const CPUSET = cpuList(option('--cpuset'));
 const CGROUP_PARENT = sliceName(option('--cgroup-parent'));
+// The CPU list of the synthetic neighbor of the instrument steps (make bench-micro NEIGHBOR=...),
+// or null (RFC 0072, the pilot).
+const NEIGHBOR = cpuList(option('--neighbor'));
 // The CPU quota of the database container (make bench-micro CPU=...): the project limit, or no
 // quota with a CPU list.
 const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
@@ -54,9 +61,9 @@ const SIZES = sizes(option('--sizes'));
 // The cells of the due-drain and due-read steps (make bench-micro CELLS=...), or null for their
 // default cells.
 const CELLS = dueCells(option('--cells'));
-// The time budget of the due-drain and due-read steps in minutes (make bench-micro BUDGET=...),
-// or null for no budget. When the budget is used up, the steps stop their cells and write their
-// report.
+// The time budget of the due-drain, due-read and instrument steps in minutes (make bench-micro
+// BUDGET=...), or null for no budget. When the budget is used up, the due steps stop their cells
+// and write their report, and an instrument step stops after the row in progress.
 const budgetMinutes = value =>
 {
   if (value === null) return null;
@@ -99,9 +106,14 @@ const STEPS = {
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
   'due-read-vacuum': 'due-read with autovacuum on for consumer_queues, to show if it removes the cost of the assigned index entries (RFC 0062, diagnostic). Only when STEP names it',
+  'plv8-threads': 'the threads and the memory of a plv8 connection: the tasks and the memory of each server process before and after one call, with no plv8, with plv8 alone, after one write, and with plv8.v8_flags, at 1, 10 and 100 connections (RFC 0068). Only when STEP names it. It needs MAX_CONNECTIONS=130 or more',
+  'instrument-idle': 'the cost of each read of the counters in an idle database: none, a control, and 20 reads of the host, sql or exec collector or of the span counters in a window of 20 s (RFC 0072). Only when STEP names it. It needs CPUSET',
+  'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 40 reads of each collector or of the span counters in a window of 8 s (RFC 0072, "Rules of stage 2"). Only when STEP names it. It needs CPUSET',
+  'idle-commit': 'the first commit after an idle span of 250 ms against the tenth commit of a steady sequence, in 200 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
+  'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -111,6 +123,7 @@ if (unknown.length || !requested.length)
   process.exit(1);
 }
 const selected = new Set(requested);
+if (NEIGHBOR && !selected.has('instrument-idle') && !selected.has('instrument-busy')) throw new Error('--neighbor: only the steps instrument-idle and instrument-busy have a neighbor');
 // The log sizes of the dead-letter-sort step, in millions of events (SIZES=...): integers from
 // 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
 const deadLetterSizes = value =>
@@ -282,8 +295,10 @@ return (microseconds() - start) / count;
 // synthetic: one assignment every `seconds / events`, so the window always holds `events`
 // times, as in a group that assigns at its pace, and every design returns the same allowance.
 // The CPU quota pauses of the container (cgroup v2 cpu.stat) are read before and after the
-// timed span, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11).
-const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer NUMERIC, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL, INOUT throttled_periods BIGINT DEFAULT NULL, INOUT throttled_us BIGINT DEFAULT NULL)
+// call, so a slow round can be tied to a pause (RFC 0035, B1, 2026-12-11). The client reads
+// them with the counter reader of the run, not pg_read_file in the call: the sql collector is
+// not below the limit in both cells of RFC 0072 ("Edge reads").
+const paceProcedure = `CREATE PROCEDURE qa_micro_pace (design TEXT, group_name TEXT, consumer NUMERIC, base TIMESTAMPTZ, spacing_us BIGINT, first_step INTEGER, operations INTEGER, INOUT microseconds DOUBLE PRECISION DEFAULT NULL, INOUT allowance BIGINT DEFAULT NULL)
 LANGUAGE plpgsql
 AS $micro$
 DECLARE
@@ -291,8 +306,6 @@ DECLARE
   started TIMESTAMPTZ;
   window_events INTEGER;
   window_seconds INTEGER;
-  stat_before TEXT := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
-  stat_after TEXT;
 BEGIN
   started := pg_catalog.clock_timestamp();
   FOR step IN first_step .. first_step + operations - 1 LOOP
@@ -345,9 +358,6 @@ BEGIN
     COMMIT;
   END LOOP;
   microseconds := EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - started) * 1000000 / operations;
-  stat_after := pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE);
-  throttled_periods := (pg_catalog.regexp_match(stat_after, 'nr_throttled (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'nr_throttled (\\d+)'))[1]::BIGINT;
-  throttled_us := (pg_catalog.regexp_match(stat_after, 'throttled_usec (\\d+)'))[1]::BIGINT - (pg_catalog.regexp_match(stat_before, 'throttled_usec (\\d+)'))[1]::BIGINT;
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_pace FROM PUBLIC;`;
@@ -643,10 +653,16 @@ function summaries(rounds)
 // blocks a copy, and the setting on the command line would win over ALTER SYSTEM. So, as in
 // qa/capacity.js, pg_cron is set to the base with ALTER SYSTEM while the base is built, and
 // then to the postgres database, where it has no jobs. Each move restarts the server.
-async function registrationStep()
+// The server has the checks of the other steps (SOP 0019, RFC 0072): the preflight and the
+// start gate before it starts, the label, the start record after the last restart, and the
+// end record, the OOM rule and the end checks before it stops. The step fills block, so a
+// failed step keeps its environment record. In a full run, the main server stops first.
+async function registrationStep(block)
 {
-  let server, admin;
+  let server, admin, readCounters = null;
   const clients = {};
+  const read = async () => ({ host: hostCounters(limits), database: await readCounters() });
+  const neighbors = () => otherContainers(limits, [server.getId()]);
   const uri = database =>
   {
     const address = new URL(server.getConnectionUri());
@@ -668,12 +684,16 @@ async function registrationStep()
   };
   try
   {
+    const checks = await preflight(limits);
+    Object.assign(block, { preflight: checks, isolation: checks.isolation.label });
+    if (checks.problems.length) throw new Error(`the checks before the start of the registration step failed: ${checks.problems.join('; ')}`);
     server = await databaseContainer('eventlog-qa-postgres:local', limits, { database: 'registration_base', username: 'micro_admin', password: 'qa-only' })
       .withLabels({ 'eventlog.qa.run': process.env.QA_RUN_ID ?? 'micro' })
       .withStartupTimeout(120000)
       .withCommand(['postgres', ...maxConnections ? ['-c', `max_connections=${maxConnections}`] : []])
       .withCopyDirectoriesToContainer([{ source: resolve('build/init'), target: '/qa/init' }, { source: resolve('migrations'), target: '/qa/migrations' }]).start();
-    await verifyDatabaseContainer(server.getId(), limits);
+    block.container = await verifyDatabaseContainer(server.getId(), limits);
+    block.settings = hostSettings(limits);
     await connectAdmin();
     await cronDatabase('registration_base');
     for (const [directory, target] of [['build/init', 'init'], ['migrations', 'migrations']])
@@ -699,6 +719,12 @@ async function registrationStep()
       await base.end();
     }
     await cronDatabase('postgres');
+    // The start record after the last restart: a restart makes a new cgroup, and its counters
+    // start again from 0. A server whose configuration differs from the limits stops here.
+    readCounters = counterReader({ id: server.getId(), cgroupParent: CGROUP_PARENT, client: admin, collector: runCollector(limits) });
+    block.start = await read();
+    const startProblems = environmentProblems(limits, block.start, block.start);
+    if (startProblems.length) throw new Error(`the environment of the registration step differs from the limits: ${startProblems.join('; ')}`);
     for (const [design] of registrationDesigns) await admin.query(`CREATE DATABASE registration_${design} TEMPLATE registration_base STRATEGY FILE_COPY;`);
     const seeds = {};
     for (const [design, size] of registrationDesigns)
@@ -774,7 +800,15 @@ async function registrationStep()
         growth_100000_over_10000_p25: at(growth, 0.25), growth_100000_over_10000_p75: at(growth, 0.75),
         plan_execution_100000_over_10000: plans.size_100000.execution_ms / plans.size_10000.execution_ms, plans };
     }
+    await finishEnvironment(limits, block, { read, neighbors });
     return { report, rounds };
+  }
+  catch (error)
+  {
+    // A failed step keeps its start record, an end record while the server exists, and the
+    // error as a problem.
+    if (!block.problems) await finishEnvironment(limits, block, { read: server && readCounters ? read : null, error, neighbors: server ? neighbors : null });
+    throw error;
   }
   finally
   {
@@ -790,31 +824,40 @@ async function registrationStep()
 // The commit of the run, and dirty when the run used code that is not committed.
 function sourceCommit()
 {
-  return { commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(), dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '' };
+  return runCommit(process.env, args => execFileSync('git', args, { encoding: 'utf8' }), { short: true });
 }
 
-// With only the registration step, the main server is not started: the step has its own.
+// With only the registration step, the main server is not started: the step has its own. The
+// environment of the report is the block of the step (RFC 0072). A failed step writes a failed
+// report with that block, as the main path does.
 if (requested.every(name => name === 'registration'))
 {
+  const block = {};
+  const started = new Date().toISOString();
   try
   {
     const loadStart = loadavg();
-    const started = new Date().toISOString();
-    const measured = await registrationStep();
+    const measured = await registrationStep(block);
     const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(),
-      ...sourceCommit(), steps: requested,
-      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
+      ...sourceCommit(), steps: requested, host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
+      database_limits: limits, host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS, environment: block,
       ...measured.report, raw: { registration_contract: measured.rounds.contract, registration_subscription: measured.rounds.subscription } };
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'raw'];
+    const context = ['kind', 'started_at', 'completed_at', 'commit', 'dirty', 'steps', 'host', 'database_limits', 'host_load_start', 'host_load_end', 'rounds', 'environment', 'raw'];
     console.log(JSON.stringify(Object.fromEntries(Object.entries(report).filter(([key]) => !context.includes(key))), null, 2));
     console.log(`Report: ${output}`);
-    process.exit(0);
+    // The report stays, so the reader sees the cause of a problem.
+    for (const problem of block.problems) console.error(`ENVIRONMENT PROBLEM: ${problem}`);
+    process.exit(block.problems.length ? 1 : 0);
   }
   catch (error)
   {
     console.error(`MICROBENCHMARK FAIL: ${error.stack || error.message}`);
+    if (!block.problems) await finishEnvironment(limits, block, { error });
+    mkdirSync(dirname(output), { recursive: true });
+    writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: started, ...sourceCommit(), steps: requested, database_limits: limits, error: error.message, environment: block }, null, 2) + '\n');
+    console.error(`Partial report: ${output}`);
     process.exit(1);
   }
 }
@@ -1798,12 +1841,13 @@ END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_setting_retry FROM PUBLIC;`;
 
-// The CPU time of the database container, in microseconds, from its cgroup.
-async function containerCpu(target)
+// The CPU time of the database container, in microseconds, from the counter reader of the run:
+// with CPUSET the host collector, which adds no work to the database (RFC 0072, "Edge reads").
+async function containerCpu(readCounters)
 {
-  const result = await target.exec(['cat', '/sys/fs/cgroup/cpu.stat']);
-  if (result.exitCode) throw new Error(`cpu.stat: ${result.output}`);
-  return Number(/usage_usec (\d+)/.exec(result.output)[1]);
+  const { usage_usec: usage, collector } = await readCounters();
+  if (typeof usage !== 'number') throw new Error(`cpu.stat: the ${collector} collector gives no usage_usec`);
+  return usage;
 }
 
 // The single append with calls of the two shared procedures in place of its inline checks
@@ -2741,7 +2785,7 @@ r AS
 // The read of each design in each cell of one size: the rows, the plan, and the time. A round
 // of a design is the median of its calls, and the calls of a round of the reference take about
 // 500 ms.
-async function deadLetterReads(client, size, rounds)
+async function deadLetterReads(client, size, rounds, readCounters)
 {
   const read = (handled, [aggregate, group], [column, descending, serial]) => `SELECT
   *
@@ -2816,12 +2860,6 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
       // pause of the container (cgroup v2 cpu.stat), read outside the timed calls (RFC 0053,
       // "Change after smoke 2" and "Change after smoke 3").
       const time = async (design, repetitions) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [read(handled, filter, deadLetterDesigns[design]), repetitions])).rows[0].times, 0.5);
-      const throttled = async () =>
-      {
-        const { rows: [{ stat }] } = await client.query("SELECT\n  pg_catalog.pg_read_file('/sys/fs/cgroup/cpu.stat', TRUE) AS stat;");
-        const match = /throttled_usec (\d+)/u.exec(stat ?? '');
-        return match ? Number(match[1]) : null;
-      };
       const warm = Object.fromEntries(names.map(name => [name, Infinity]));
       for (let round = 0; round < 3; round++)
       {
@@ -2847,12 +2885,12 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
       {
         for (const design of balanced(names, round))
         {
-          const before = await throttled();
+          const before = await readCounters();
           const started = performance.now();
           times[design].push(await time(design, repetitions[design]));
           roundMs[design].push(performance.now() - started);
-          const after = await throttled();
-          throttledUs[design].push(before === null || after === null ? null : after - before);
+          const after = await readCounters();
+          throttledUs[design].push(counterDelta(before, after, 'throttled_usec'));
         }
       }
       const designs = Object.fromEntries(names.map(name =>
@@ -2872,7 +2910,7 @@ LIMIT ${deadLetterLimit};`)).rows.map(row => row.event_id);
 
 // The state that a failed run keeps in its report (SOP 0019, step 5).
 const runStarted = new Date().toISOString();
-let container, client, checks, environmentBlock, environment, commit, checkpointed = null, written = false;
+let container, client, checks, environmentBlock, environment, commit, registrationBlock = null, checkpointed = null, written = false;
 try
 {
   // The checks before the database starts (SOP 0019). A failed check writes a report with its
@@ -2901,19 +2939,23 @@ try
   {});
   await client.connect();
   // The environment at the start (RFC 0061). A run whose configuration differs from the limits
-  // stops before a step runs. The counters come from the host, or from the database when the
-  // host files are not visible (issue #17).
-  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client });
-  environment = async () => ({ host: hostCounters(), database: await readCounters() });
+  // stops before a step runs. With CPUSET, the counters come from the host, and a run that
+  // cannot read the host files stops here (SOP 0019, RFC 0072, rule 12). With no CPUSET, they
+  // come from the host, or from the database when the host files are not visible (issue #17).
+  // The edge reads of the measured spans use this reader too (RFC 0072, "Edge reads").
+  const readCounters = counterReader({ id: container.getId(), cgroupParent: CGROUP_PARENT, client, collector: runCollector(limits) });
+  environment = async () => ({ host: hostCounters(limits), database: await readCounters() });
+  // A record in the run, not at its start or end, has no span counters (RFC 0072, rule 11).
+  const environmentRepeat = async () => ({ host: hostCounters(limits, { span: false }), database: await readCounters() });
   const environmentStart = await environment();
-  environmentBlock = { settings: hostSettings(), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
+  environmentBlock = { settings: hostSettings(limits), container: containerRecord, preflight: checks, isolation: checks.isolation.label, start: environmentStart };
   const startProblems = environmentProblems(limits, environmentStart, environmentStart);
   if (startProblems.length) throw new Error(`the environment differs from the limits: ${startProblems.join('; ')}`);
   // Design a of the closed-connection check reads the activity directly, as the owner did before
   // RFC 0049. Only this benchmark gives the owner the statistics role again, so that design a
   // sees the stand-in connections.
   if (selected.has('closed-check')) await client.query("GRANT pg_read_all_stats TO owner_log;");
-  if (selected.has('validation')) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-micro\",\"event\":\"created\",\"schema\":{\"type\":\"object\",\"required\":[\"order_id\"],\"properties\":{\"order_id\":{\"type\":\"integer\"},\"customer\":{\"type\":\"string\"},\"padding\":{\"type\":\"string\"}}}}'::JSONB);");
+  if (selected.has('validation') || selected.has('instrument-busy')) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{\"aggregate\":\"qa-micro\",\"event\":\"created\",\"schema\":{\"type\":\"object\",\"required\":[\"order_id\"],\"properties\":{\"order_id\":{\"type\":\"integer\"},\"customer\":{\"type\":\"string\"},\"padding\":{\"type\":\"string\"}}}}'::JSONB);");
   // Eight stand-in consumers on the server processes stay open. Each group has the first 1, 4
   // or 8. The two designs are copies of the check: b is the lineage function, and a reads the
   // activity directly. The assignment calls the design that
@@ -3104,11 +3146,13 @@ ${measure}$micro$;`);
         await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
         for (const size of paceSizes)
         {
-          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL, NULL, NULL);`;
-          const { microseconds, allowance, throttled_us: throttled } = (await client.query(call)).rows[0];
+          const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
+          const before = await readCounters();
+          const { microseconds, allowance } = (await client.query(call)).rows[0];
+          const throttled = counterDelta(before, await readCounters(), 'throttled_usec');
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
-          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled === null ? null : Number(throttled));
+          if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled);
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -3305,6 +3349,20 @@ ${measure}$micro$;`);
     await client.query("CALL connections_identify (NULL);");
     await client.query(idempotentAppendProcedure);
     await client.query("ALTER TABLE log SET (autovacuum_enabled = OFF);");
+    // Diagnostics of the hit ratio (RFC 0057, "Idempotent hit ratio on reserved CPUs"). They
+    // read the state between the timed rounds, so the timed rounds do not change: the counters
+    // of autovacuum on the partition of the aggregate, the plan of the probe query, and three hit
+    // rounds after the last round.
+    const partition = (await client.query("SELECT\n  c.oid::REGCLASS::TEXT AS name\nFROM\n  pg_catalog.pg_inherits AS i\n  JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid\nWHERE\n  i.inhparent = 'aggregates'::REGCLASS\n  AND pg_catalog.pg_get_expr(c.relpartbound, c.oid)\n  LIKE '%qa-idem-bench%';")).rows[0]?.name ?? null;
+    const tableStats = async () => (await client.query("SELECT\n  s.relname,\n  s.autovacuum_count,\n  s.autoanalyze_count,\n  s.n_dead_tup,\n  s.n_live_tup\nFROM\n  pg_catalog.pg_stat_user_tables AS s\nWHERE\n  s.relid IN ('log'::REGCLASS, $1::REGCLASS);", [partition ?? 'log'])).rows;
+    // The probe query is the body of the kernel function, with the aggregate and the event as
+    // literals, so a change of the function changes the plan here too. Each parameter must be in
+    // the body one time, or the step stops.
+    const probeSource = (await client.query("SELECT\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'aggregate_root_event_id(TEXT,TEXT,TEXT)'::REGPROCEDURE;")).rows[0].prosrc;
+    if (['$1', '$2', '$3'].some(parameter => probeSource.split(parameter).length !== 2)) throw new Error('aggregate_root_event_id changed: update the diagnostics of the idempotent step');
+    const probeQuery = probeSource.replace('$1', "'qa-idem-bench'").replace('$3', "'once'").replace('$2', '$1');
+    const probePlan = async root => (await client.query(`EXPLAIN ( ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY ON, FORMAT JSON) ${probeQuery};`, [root])).rows[0]['QUERY PLAN'];
+    const diagnostics = { partition, plans_before: { hit: await probePlan('p-hit-15'), miss_new: await probePlan('new-1') }, stats: [] };
     const costDesigns = { plain: 'single', hit: 'hit', miss_new: 'miss_new', miss_15: 'miss_15', control: 'single' };
     rounds.idempotent_cost = Object.fromEntries(Object.keys(costDesigns).map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
@@ -3315,9 +3373,20 @@ ${measure}$micro$;`);
         const { microseconds } = (await client.query("CALL qa_micro_idempotent_append ($1, 50, 2000, NULL);", [costDesigns[name]])).rows[0];
         if (round >= 5) rounds.idempotent_cost[name].push(microseconds);
       }
+      diagnostics.stats.push({ round: round - 5, tables: await tableStats() });
     }
+    diagnostics.plans_after = { hit: await probePlan('p-hit-15'), miss_new: await probePlan('new-1') };
+    const hitRound = async () => (await client.query("CALL qa_micro_idempotent_append ('hit', 50, 2000, NULL);")).rows[0].microseconds;
+    diagnostics.hit_last_round_again = await hitRound();
+    await client.query("SET plan_cache_mode = force_generic_plan;");
+    diagnostics.hit_generic_plan = await hitRound();
+    await client.query("RESET plan_cache_mode;");
+    for (const table of ['log', 'aggregates']) await client.query(`VACUUM ANALYZE ${table};`);
+    diagnostics.hit_after_vacuum = await hitRound();
+    diagnostics.plans_after_vacuum = { hit: await probePlan('p-hit-15') };
     await client.query("ALTER TABLE log RESET (autovacuum_enabled);");
     idempotent.idempotent_cost = summaries(rounds.idempotent_cost);
+    idempotent.idempotent_diagnostics = diagnostics;
   }
   // The connection watcher (RFC 0057, question 7), with the limits of RFC 0057, "Benchmark
   // plan", set before the run. The job is paused, so only the timed runs read the tables. The
@@ -3454,7 +3523,9 @@ ${measure}$micro$;`);
     const definition = async signature => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [signature])).rows[0].definition;
     const lineageTrigger = await definition('contract_validate_trigger()');
     const lineageLookup = await definition('aggregate_root_event_id(TEXT,TEXT,TEXT)');
-    const probeAnchor = "    IF aggregate_root_event_id (NEW.aggregate, NEW.root, NEW.event) IS NOT NULL THEN\n      RETURN NULL;\n    END IF;\n";
+    // The end of the probe block: the skip needs the contract row since the review of the stale
+    // cache, so the block ends with two END IF lines.
+    const probeAnchor = "        RETURN NULL;\n      END IF;\n    END IF;\n";
     if (lineageTrigger.split(probeAnchor).length !== 2) throw new Error('contract_validate_trigger changed: update the idempotent-lookup step');
     const lookupBody = (body) => `CREATE OR REPLACE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
   RETURNS NUMERIC
@@ -3607,10 +3678,10 @@ $lookup$;`;
           // The new schedule takes effect within a few seconds; then the window starts.
           await new Promise(done => setTimeout(done, 3000));
           const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-          const startCpu = await containerCpu(container);
+          const startCpu = await containerCpu(readCounters);
           const startClock = process.hrtime.bigint();
           await new Promise(done => setTimeout(done, windowSeconds * 1000));
-          const usage = await containerCpu(container) - startCpu;
+          const usage = await containerCpu(readCounters) - startCpu;
           const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
           // The runs that started in the window. The watcher deletes only rows older than 10 minutes.
           const { runs: runsStarted } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'connection watcher'\n  AND d.start_time >= $1;", [opened])).rows[0];
@@ -3997,10 +4068,10 @@ $seed$;`);
         // The new schedule takes effect within a few seconds; then the window starts.
         await new Promise(done => setTimeout(done, 3000));
         const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-        const startCpu = await containerCpu(container);
+        const startCpu = await containerCpu(readCounters);
         const startClock = process.hrtime.bigint();
         await new Promise(done => setTimeout(done, windowSeconds * 1000));
-        const usage = await containerCpu(container) - startCpu;
+        const usage = await containerCpu(readCounters) - startCpu;
         const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
         const { runs } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\nWHERE\n  d.jobid = $1\n  AND d.start_time >= $2;", [jobid, opened])).rows[0];
         console.log(`job-interval row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${runs} runs`);
@@ -4100,10 +4171,10 @@ $seed$;`);
           await enter(state);
           await untilSecond(58);
           const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
-          const startCpu = await containerCpu(container);
+          const startCpu = await containerCpu(readCounters);
           const startClock = process.hrtime.bigint();
           await untilSecond(53);
-          const usage = await containerCpu(container) - startCpu;
+          const usage = await containerCpu(readCounters) - startCpu;
           const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
           const { runs: started } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'connection watcher'\n  AND d.start_time >= $1;", [opened])).rows[0];
           console.log(`watcher-loop ${size} consumers, row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${started} runs`);
@@ -4589,7 +4660,7 @@ WHERE
       if (number.rows !== seeded || number.open !== seeded / 200 || number.handled !== seeded / 100 || number.wrong_handled !== 0) throw new Error(`dead-letter-sort: the seed of ${size} million has ${JSON.stringify(number)}`);
       if (Math.abs(number.large_group / seeded - 0.5) > 0.01 || Math.abs(number.large_aggregate / seeded - 0.4) > 0.01 || Math.abs(number.small_group / seeded - 0.5 / 9) > 0.01) throw new Error(`dead-letter-sort: the shares of the seed of ${size} million are wrong: ${JSON.stringify(number)}`);
       report.counts[size] = number;
-      const cells = await deadLetterReads(client, size, 28);
+      const cells = await deadLetterReads(client, size, 28, readCounters);
       for (const [cell, { raw, ...result }] of Object.entries(cells))
       {
         rounds[`dead_letter_sort_${cell}`] = raw;
@@ -4612,7 +4683,7 @@ WHERE
   // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
   // when STEP names them.
   const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read') || selected.has('due-read-vacuum')
-    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read') || selected.has('due-read-vacuum'), readVacuum: selected.has('due-read-vacuum'), cells: CELLS, planSummary, budget: BUDGET, environment,
+    ? await dueDrain({ client, container, partA: selected.has('due-drain'), partB: selected.has('due-drain-pacer'), partRead: selected.has('due-read') || selected.has('due-read-vacuum'), readVacuum: selected.has('due-read-vacuum'), cells: CELLS, planSummary, budget: BUDGET, environment: environmentRepeat,
       // The report so far, after each repeat, so a run that stops early still leaves its data.
       checkpoint: partial =>
       {
@@ -4620,22 +4691,55 @@ WHERE
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'partial', started_at: started, ...commit, steps: requested,
           host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length }, database_limits: limits, host_load_start: loadStart,
-          environment: { settings: hostSettings(), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
+          environment: { settings: hostSettings(limits), container: containerRecord, start: environmentStart }, ...partial }, null, 2) + '\n');
       } }) : {};
-  // Registration (RFC 0038, audit B3), last, in a server of its own.
+  // The threads and the memory of a plv8 connection (RFC 0068). It runs last in this server, so
+  // the processes of the other steps are gone.
+  const plv8ThreadsReport = selected.has('plv8-threads') ? await plv8Threads({ uri: container.getConnectionUri(), admin: client, memoryGiB: limits.memoryGiB }) : {};
+  // The cost of each instrument (RFC 0072), in the main server, before its end.
+  const instrumentReport = {};
+  for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
+  // The first commit after an idle span (item 17), in the main server, before its end.
+  const idleCommitReport = selected.has('idle-commit') ? { idle_commit: await idleCommitStep({ client, container, limits }) } : {};
+  if (selected.has('idle-commit-4')) idleCommitReport.idle_commit_4 = await heldCommitStep({ client, container, limits });
+  // The end of the main server, before the registration step.
+  const shownMaxConnections = (await client.query("SHOW max_connections;")).rows[0].max_connections;
+  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment, neighbors: () => otherContainers(limits, [container.getId()]) });
+  // A growth of the memory from row to row above the limit is a problem: the session of the busy
+  // call increases again (RFC 0072, "Cause of the OOM kill").
+  problems.push(...memoryProblems(instrumentReport));
+  // Registration (RFC 0038, audit B3), last, in a server of its own on the same CPUs. The main
+  // server stops first, so the step has the same conditions alone and in a full run (RFC 0072).
+  // Then the failure path does not read or stop the main server again. The block of the step is
+  // environment.registration, and its problems are also in environment.problems. An error of
+  // the step is a problem of the run, and the report keeps the results of the other steps.
   let registration = {};
   if (selected.has('registration'))
   {
-    const measured = await registrationStep();
-    registration = measured.report;
-    rounds.registration_contract = measured.rounds.contract;
-    rounds.registration_subscription = measured.rounds.subscription;
+    await client.end();
+    client = null;
+    await container.stop();
+    container = null;
+    registrationBlock = environmentBlock.registration = {};
+    try
+    {
+      const measured = await registrationStep(registrationBlock);
+      registration = measured.report;
+      rounds.registration_contract = measured.rounds.contract;
+      rounds.registration_subscription = measured.rounds.subscription;
+    }
+    catch (error)
+    {
+      console.error(`REGISTRATION FAIL: ${error.stack || error.message}`);
+      registration = { registration_error: error.message };
+      registrationBlock.problems ??= [`the run failed: ${error.message}`];
+    }
+    problems.push(...registrationBlock.problems.map(problem => `registration: ${problem}`));
   }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
-  const { problems } = await finishEnvironment(limits, environmentBlock, { read: environment });
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), ...commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
-    database_limits: limits, max_connections: (await client.query("SHOW max_connections;")).rows[0].max_connections,
+    database_limits: limits, max_connections: shownMaxConnections,
     host_load_start: loadStart, host_load_end: loadavg(), rounds: ROUNDS,
     environment: environmentBlock,
     ...selected.has('validation') && { validation: summary(rounds.validation), lookup: summary(rounds.lookup),
@@ -4644,7 +4748,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...plv8ThreadsReport, ...instrumentReport, ...idleCommitReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;
@@ -4687,7 +4791,10 @@ catch (error)
   if (!written)
   {
     const block = environmentBlock ?? { preflight: checks, isolation: checks?.isolation.label };
-    if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error });
+    if (!block.problems) await finishEnvironment(limits, block, { read: container ? environment : null, error, neighbors: container ? () => otherContainers(limits, [container.getId()]) : null });
+    // A failed registration step: its problems with the prefix, and the error of the run.
+    for (const problem of (registrationBlock?.problems ?? []).map(text => `registration: ${text}`)) if (!block.problems.includes(problem)) block.problems.push(problem);
+    if (!block.problems.includes(`the run failed: ${error.message}`)) block.problems.push(`the run failed: ${error.message}`);
     mkdirSync(dirname(output), { recursive: true });
     // The data of the last checkpoint stays in the report.
     writeFileSync(output, JSON.stringify({ kind: 'microbenchmark', status: 'failed', started_at: runStarted, ...commit, steps: requested, database_limits: limits, error: error.message, ...checkpointed, environment: block }, null, 2) + '\n');

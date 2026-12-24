@@ -25,17 +25,38 @@ on sds-01, `4,12` are the two threads of one core.
 
 ## Evidence
 
-| Class     | Evidence                                                                                                                                                                                                                 |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Mandatory | With `CPUSET`, at the start and the end: the CPU list in effect, `cpu.max`, `memory.max`, `memory.swap.max`, `usage_usec`, `nr_throttled`, and the `max` and `oom_kill` counts of `memory.events` (`mandatoryCounters`). |
-| Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load. A value that is not known stays `null`.                                    |
+| Class     | Evidence                                                                                                                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mandatory | With `CPUSET`, at the start and the end: the CPU list in effect, `cpu.max`, `memory.max`, `memory.swap.max`, `usage_usec`, `nr_throttled`, and the `max` and `oom_kill` counts of `memory.events` (`mandatoryCounters`).                                |
+| Optional  | Pressure, refaults, reclaim, `io.stat`, the memory sizes, the ancestor limits, the CPU frequency and temperature, the host settings and load, the span counters of the run CPUs, and the image of the database. A value that is not known stays `null`. |
 
 - The harness reads the cgroup files of the database on the host, outside the container (the
-  `host` collector). The files of each ancestor come with them. When the host files are not
-  visible, it reads them in the database (`sql`) or in the container (`exec`). Each record
-  names its collector and the duration of the read.
+  `host` collector). The files of each ancestor come with them. Each record names its
+  collector and the duration of the read.
+- **Collector:** each run with `CPUSET` must use the `host` collector (RFC 0072, "Decision on
+  the collector"). The busy cell did not confirm this (RFC 0072). This applies to each record
+  and to each read at the edge of a measured span, such as the CPU time of a window or the quota
+  pause of a round. A read with `sql` or `exec` adds work to the database: an `exec` read used
+  about 18 ms of database CPU in an idle database. A run that cannot read the host files fails
+  at its start, and a record from another collector is a problem (`runCollector` and
+  `environmentProblems` in `qa/environment.js`). With no `CPUSET`, when the host files are not
+  visible, the harness reads them in the database (`sql`) or in the container (`exec`).
 - In a container, the root of the host cgroup tree can be mounted at another path. Give that
-  path in `QA_CGROUP_ROOT`.
+  path in `QA_CGROUP_ROOT`. Give the path of the CPU files of the host
+  (`/sys/devices/system/cpu`) in `QA_CPU_ROOT`.
+- **Span counters** (RFC 0072): with `CPUSET`, the host record at the start, at the end and at
+  each restart has `span`. A read of `feedback_ctrs` can interrupt a run CPU, so the other
+  records in the run have no `span` (rule 11), and their windows have no frequency. The
+  exception: the meter of `instrument-idle` and `instrument-busy` reads `span` at each window
+  edge, because it is the measure of the cell. `span` has the counters of each run CPU and its
+  siblings: `feedback_ctrs` (`ref`, `del`), `base_frequency`, `reference_perf`, `nominal_perf`,
+  the thermal throttle counts and times, the busy ticks of `/proc/stat`, and `usage_usec` of the
+  slice. `environment.span` gives the facts from the start to the end, as the sum over each life
+  of the container: the mean frequency of the busy time, the throttle counts, the other work on
+  the run cores (their busy time less the CPU time of the database) and the CPU time of the
+  neighbors (the slice less the database).
+- **Image:** the container record (`environment.container`) names the image and its ID.
+  `QA_POSTGRES_IMAGE` replaces the image `eventlog-qa-postgres:local`.
 - Without a mandatory counter, the run fails. A missing optional counter does not change the
   other results.
 
@@ -79,13 +100,17 @@ on sds-01, `4,12` are the two threads of one core.
    - a mandatory counter is not known (with `CPUSET`);
    - the database had a new OOM kill;
    - the isolation label at the end (`environment.isolation_end`) is not the label at the
-     start.
+     start;
+   - at the end, another container with the label `eventlog.qa.run` can use a CPU of the run
+     or a sibling. `environment.neighbors_end` lists them.
 
    The report stays, with `environment.problems`. A capacity report with a problem has the
    status `failed`, so `make bench-compare` refuses it. A run that fails also keeps its
    report: the start record when it exists, an end record while the container exists, and
-   the error as a problem. The registration step of `make bench-micro` does not follow
-   this SOP yet: its own container has no checks and no environment record.
+   the error as a problem. The registration step of `make bench-micro` has its own container
+   with the same checks and records (RFC 0072). Alone, its block is `environment`. In a full
+   run, the main container stops before the step, the block is `environment.registration`,
+   and its problems are also in `environment.problems`, with the prefix `registration:`.
 
    A restart of the container makes a new cgroup, and its counters start again from 0. With
    `JOBS=1`, `make bench` restarts the database around each measurement. It records the
@@ -107,6 +132,70 @@ on sds-01, `4,12` are the two threads of one core.
 
 8. **Record the run** as SOP 0006, step 7 says: the command, the isolation label, the
    `environment` block, and the runtime and the observed use of each resource (RFC 0064).
+
+## Runs at the same time
+
+On 2026-12-22 the developer wrote in the session: "but you can run some of these in paralllel
+no? I mean what's the point with running them in isolation if we can't rely on simultanious
+tests taking place at the same time?"
+
+Thus up to four benchmark runs can run on sds-01 at the same time, with these rules:
+
+1. **Give each run one reserved pair** of `bench.slice`: `4,12`, `5,13`, `6,14` or `7,15`.
+   Each pair is the two threads of one core. For example:
+
+   ```sh
+   node .agents/qa/swarm.js micro validation <name> --cpuset 5,13 --cgroup-parent bench.slice
+   ```
+
+2. **Do not share a CPU.** The adapter refuses the run when a container with the label
+   `eventlog.qa.run`, or the runner of another QA run, can use a CPU of the run or its SMT
+   sibling, or has no CPU list or a CPU list that is not valid. A run with no `CPUSET` needs
+   the host alone. Directly after the start of its service, the adapter reads the QA services
+   of the host again. When two runs started at the same time and break this rule, each run
+   removes its own service and fails.
+3. **Give each `bench` (capacity) run its own database.** Never share one. The volume
+   `eventlog-bench-<hash>` holds the PostgreSQL data directory of the seeds. `BENCH_CACHE`
+   gives a run its own volume, `eventlog-bench-<hash>-<name>`. The database container has the
+   name `<volume>-server`, so Docker refuses a second server on the same volume, also without
+   the adapter. The adapter gives each `bench` run with `--cpuset` the name `cpu-<pair>`, for
+   example `cpu-6_14`. A run at a commit with no `--cache` option uses the volume with no
+   suffix. The adapter refuses a `bench` run when a running container mounts its volume, or
+   when another live `bench` run has the same `BENCH_CACHE`. The first run on a pair builds
+   its seeds. Do not run `make bench-clean` while a `bench` run is live, or while a session at
+   another commit has more `bench` runs to do: it deletes the idle volumes of other structures.
+4. **Know the shared parts.** Runs on different pairs still share the L3 cache, the memory
+   bandwidth, the frequency of the package, the disk (`nvme0n1`) and the Docker daemon. A
+   neighbor can make a run slower without a CPU in common.
+5. **Label the result.** A result measured while another run was on the host has the label
+   "with neighbors" (`isolation.label` of the receipt). The adapter sets the label at the end
+   from the QA containers of three host snapshots (the check, the start and the end) and from
+   the start events of the containers of other runs during the benchmark. The receipt names
+   each neighbor (`isolation.neighbors_seen`), and records the I/O and memory pressure and the
+   `nvme0n1` line of `/proc/diskstats` at the start and the end. A run with no neighbor has
+   the label "alone".
+
+   Limit: a neighbor that starts and ends between two snapshots, and starts no container
+   with the label `eventlog.qa.run` during the benchmark (for example a runner in
+   `npm ci`), is not seen. So "alone" means "no neighbor seen".
+6. **Compare in an interleaved order.** For a comparison of A and B, prefer the order A, B, A,
+   B, so that each side has a part of the neighbor load. Do not compare a result "with
+   neighbors" with a result "alone" for a decision.
+7. **Keep the headroom.** The adapter refuses the run when `MemAvailable` is below 8 GiB plus
+   the memory limit of the database (`MEMORY`, default 1 GiB) plus 2 GiB for the runner, or
+   when `/var/lib/docker` has less than 50 GiB free.
+8. **Gate the start.** With neighbors, the load of the host is mostly their load, so the load
+   gate does not apply. The receipt records the load with `gate.skipped`. Instead, and in
+   each run with `CPUSET`, the adapter reads `/proc/stat` two times, 1 s apart. It refuses the
+   run when the busy share of a CPU of the run or its SMT sibling is above 5 % (the limit of
+   step 4, `GATE_LIMIT`).
+9. **Give the generator its own pair.** A `bench` or `latency` run gives its benchmark
+   process (the generator) its own pair with `--runner-cpuset`, for example
+   `--cpuset 4,12 --runner-cpuset 5,13`. Rules 2 and 8 apply to the two lists. The report
+   records the generator in `environment.generator`: its CPU list in effect, its label, and
+   each CPU of the database or a sibling that it can use (RFC 0061, "Session of 2026-12-22:
+   rules of item 17", R3). Without `--runner-cpuset`, the generator runs in the runner service,
+   outside `bench.slice`, and the run is not valid for a reference (RFC 0061, R3).
 
 ## The reservation service
 

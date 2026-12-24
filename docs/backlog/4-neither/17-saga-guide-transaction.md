@@ -6,8 +6,7 @@ it. A review of 2026-12-19 found no fault, because one queue sends each statemen
 
 - **Source:** [RFC 0045](../../canon/rfc/0045-structure-of-the-documentation.md), "Saga
   transaction"
-- **Next step:** The developer decides between option 1 (recommended) and option 2 of RFC
-  0045, "Saga transaction".
+- **Next step:** Change the guide to option 1 of RFC 0045, "Saga transaction".
 - **Done when:** RFC 0045 records the decision, and the guide or SOP 0010 agrees with it.
 - **Estimate:**
   - Process time: about 3 minutes.

@@ -87,7 +87,39 @@ To check the parameters, connect to the event database and run each statement:
 - `SHOW cron.use_background_workers;`
   - The result is `on`.
 - `SHOW cron.max_running_jobs;`
-  - The result is `4`.
+  - The result is `5`.
+
+## Threads and memory of a connection
+
+Use these values to size the instance and `max_connections`. V8, the JavaScript engine of
+plv8, starts threads in each server process that runs plv8 code.
+
+- **Threads:** a server process that ran plv8 code has 1 + min(max(CPUs - 1, 1), 16) threads.
+  - This is 4 threads on 4 CPUs, 16 threads on 16 CPUs, and 17 threads at most.
+  - A server process that ran no plv8 code has 1 thread.
+  - The CPUs are the online CPUs of the host, on RDS the vCPUs of the instance class. A CPU
+    quota or a CPU list of a container does not change the count.
+  - plv8 3.2.4 has no parameter that changes the count. The parameter `plv8.v8_flags` with
+    `--single-threaded` does not change it.
+  - The threads stay until the connection ends.
+  - The count is not measured on RDS.
+
+> [!WARNING]
+> If a thread cannot start, the server process stops (abort) with `Check failed: Start()`
+> and signal 6. Then PostgreSQL ends all connections and restarts the server processes.
+
+- **Limit of threads and processes:** a platform can limit the threads and processes of the
+  server, for example the PID limit of a container. Permit at least (`max_connections` +
+  `max_worker_processes`) times that count, and the other server processes.
+- **Memory:** a connection that wrote one event of one contract uses at least about 5 MiB more
+  than a new connection. This value includes the kernel memory of the threads.
+  - The private memory of the server process grows by about 4.1 MiB on 4 CPUs and 4.2 MiB on
+    16 CPUs. plv8 alone adds about 1.9 MiB and 2.0 MiB.
+  - The memory grows with each contract that the connection validates, and with use. A
+    connection in long use is not measured.
+  - The JavaScript memory of a connection stops at `plv8.memory_limit` (256 MB by default).
+  - These values are from 2026-12-22, with PostgreSQL 18.6 and plv8 3.2.4. They are not
+    measured on RDS.
 
 ## Extensions
 

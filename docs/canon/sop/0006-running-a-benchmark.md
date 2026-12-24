@@ -41,10 +41,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
 1. **Prepare.** `make images` if the images are missing or the Dockerfile changed.
    Benchmarks run in disposable databases; never reset the development database for them.
    Each seed is built once for each structure (`sql/`, `lineage/`, `migrations/`, `src/plv8/`,
-   the Dockerfile, `build.js`, `package-lock.json`, listed in `qa/capacity.js`) and kept as
-   a template database in a Docker volume. Each measurement runs on a new copy of the
-   template. When the comparison is done, `make bench-clean` deletes the volumes of the
-   other structures. `ALL=1` also deletes the current one.
+   the Dockerfile, `build.js`, `package-lock.json`, listed in `qa/capacity.js`) and each
+   `BENCH_CACHE`, and kept as a template database in a Docker volume. Each measurement runs
+   on a new copy of the template. When the comparison is done, `make bench-clean` deletes
+   the volumes of the other structures. `ALL=1` also deletes the current one.
 2. **Smoke it.** `make bench` proves the workloads run without errors.
 3. **Measure.** `make bench PROFILE=capacity OUTPUT=.agents/benchmarks/capacity/<name>.json`.
    For a change to the queue, also run `PROFILE=history`. It seeds the same synthetic queue
@@ -62,7 +62,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    when the database uses 95 % of it. Step 6 gives the metrics that each flag makes not
    valid. Its writers use the timeouts below. `CPUSET`,
    `CGROUP_PARENT`, `CPU` and `MEMORY` set the database container of `make bench` and
-   `make bench-latency`, as in `make bench-micro`. `make bench-micro` (`@qa:microbench`) has
+   `make bench-latency`, as in `make bench-micro`. Each run with `CPUSET` must use the `host`
+   collector for each record and each read at the edge of a measured span (SOP 0019,
+   RFC 0072). `make bench-micro` (`@qa:microbench`) has
    the control rule in step 6. The latency comparison uses, for
    each workload and concurrency level:
    - an uncached baseline measured the same way as the implementation under test;
@@ -143,12 +145,12 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - The reports must have the same conditions (`conditionFields` in `qa/capacity-core.js`,
      issue #14): the quota, the memory, the swap, the PIDs, the logical CPUs and the cores,
      the CPU model, the PostgreSQL and plv8 versions, the settings, the window, `JOBS`,
-     `PROBE`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the collector, the
-     isolation label and the CPU quota of the load generator. The profile, the repetitions,
-     the writers and `ONLY` can differ. A condition that differs or is not known makes the
-     comparison inconclusive, with no verdict, and it exits 1. A report of format 1 records
-     no conditions, so no reference is usable until a new full run of main in format 2
-     exists.
+     `PROBE`, `AUTOANALYZE_OFFSET_MS`, `EXPLAIN`, `RANDOM_PAGE_COST`, the seed version, the
+     collector, the isolation label and the CPU quota of the load generator. The profile, the
+     repetitions, the writers and `ONLY` can differ. A condition that differs or is not known
+     makes the comparison inconclusive, with no verdict, and it exits 1. A report of format 1
+     records no conditions, so it is not a reference. The reference is the newest full run of
+     main in format 2 (since 2026-12-23, `main-2026-12-23.json`, RFC 0061, class A).
    - `MODE=profile VARY=<field>[,<field>]` compares two profiles, for example
      `VARY=memory_bytes`. Only the named conditions can differ. It prints each cell with
      its error count, and gives no regression verdict. It flags only errors and a failed
@@ -165,22 +167,25 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      gives the spread of three repetitions. Read it as the other runs in this step. Never
      raise the margin to pass a run.
    - Keep each full run of main as `.agents/benchmarks/capacity/main-<date>.json`; the
-     newest is the reference until the next full run.
+     newest is the reference until the next full run. The RFC of a full run gives its class
+     (RFC 0061, R5): class A, alone, or class B, with neighbors. `make bench-compare` cannot
+     read the class. Against class B, the rate is a lower bound, the CPU for each event, the
+     p95 and the p99 are upper bounds, and a clean comparison is no proof.
 
    - `make bench-micro` runs the designs in one session, alternating in short rounds after
      warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in
-     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take more than 14
-     hours, the sum of the estimates. Estimates for each step alone: `validation` about 1
-     minute, `closed-check` about 1, `group-indexes` about 10, `live-waiting` about 3,
-     `pace-window` about 10, `batch` about 20, `recovery-notify`, `recovery` and `idempotent`
-     together about 58 (2026-12-15, at 0.5 CPU), `registration` about 10, `roots` about 45,
-     `aggregates` about 15, `watcher` unknown, `idempotent-lookup` about 30, `watcher-idle`
-     about 20, `schedule-skip` about 4, `watcher-lock` about 2, `watcher-xact` about 2, `watcher-loop`
-     about 105, `watcher-setting` about 9, `setting-read` about 22, `setting-cache` about
-     15, `job-interval` about 14, `setting-retry` about 6, `attempt-checkpoint` about 31,
-     `dead-letter-sort` about 180 (about 120 with `SIZES=10`). `SIZES=<n>[,<n>]` sets the
-     numbers of consumers of `watcher-loop` (default `100,1000`). Each is an integer from 1 to
-     1000, and they run in ascending order.
+     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 8.2
+     hours on reserved CPUs (`CPUSET=4,12`, no quota), each step alone (RFC 0070, measured
+     2026-12-22, the time of the adapter run). Runtime of each step alone, in minutes:
+     `validation` 0.6, `closed-check` 1.4, `group-indexes` 11.5, `live-waiting` 3.1,
+     `pace-window` 6, `batch` 21, `recovery-notify` 0.8, `recovery` 21, `idempotent` 3.7,
+     `registration` 2.6, `roots` 31, `aggregates` 6.7, `watcher` 3.6, `idempotent-lookup` 29,
+     `watcher-idle` 20, `schedule-skip` 4.6, `watcher-lock` 2.6, `watcher-xact` 0.8,
+     `watcher-loop` 101, `watcher-setting` 2.4, `setting-read` 5.4, `setting-cache` 4.1,
+     `job-interval` 14, `setting-retry` 1.6, `attempt-checkpoint` 9.2, `dead-letter-sort` 57
+     with `SIZES=1` and 129 with `SIZES=10`.
+     `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
+     Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
      in millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets
      the CPU quota of the database (default 0.5). A quota pauses the database in each
@@ -191,7 +196,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      (default 1). The report gives the memory facts of the run as changes, and a new OOM kill
      fails it; limit events alone do not (issue #16). With a quota other than 0.5,
      `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
-     alone for a decision, with no other load. It is enough only when its seed holds what
+     for a decision with no other run on a CPU of the run (SOP 0019, "Runs at the same
+     time"). It is enough only when its seed holds what
      the step reads. For example, a step that searches the queue history needs that history
      in the seed (RFC 0029). It cannot show contention between writers (RFC 0031).
    - `due-drain` and `due-drain-pacer` run only when `STEP` names them. On reserved CPUs
@@ -214,6 +220,20 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - `due-read-vacuum` is `due-read` with autovacuum on for `consumer_queues` (RFC 0062,
      diagnostic). It runs only when `STEP` names it. Do not run it in one `STEP` with
      `due-read`.
+   - `instrument-idle` and `instrument-busy` run only when `STEP` names them, with `CPUSET`
+     and the host files of the container. They measure the cost of each read of the counters
+     (RFC 0072): rows of the states `none`, `control`, `host`, `sql`, `exec` and `span` in a
+     balanced order, with the watcher and each job paused. `BUDGET=<minutes>` stops the step
+     after the row in progress. `NEIGHBOR=<list>` adds the synthetic neighbor of the pilot on
+     other CPUs. The rules, the limit and the outcomes are in RFC 0072.
+   - `plv8-threads` runs only when `STEP` names it, with `MAX_CONNECTIONS=130` or more. It
+     counts the tasks and reads the memory of each server process before and after one call,
+     at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs
+     no CPU list. Its rules are in RFC 0068.
+   - `idle-commit` and `idle-commit-4` run only when `STEP` names them, with `CPUSET`. They
+     are the one-time probes of item 17 (RFC 0061): the first commit after an idle span of
+     250 ms, and 4 writers after a held lock of 250 ms, each against the tenth commit of a
+     steady sequence. Each takes about 1 minute on reserved CPUs. Their rules are in RFC 0061.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_identify`. A prepare after it stops the
      server process (RFC 0059).
@@ -241,7 +261,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      share of its row (RFC 0058). In `watcher-idle`, the interval part has no control: a
      share is valid when its p25 is above zero. Its scan part uses the ratio range above
      (RFC 0057, run d). The older steps (`validation`, `closed-check`) have none: give one a
-     control before you use it to decide.
+     control before you use it to decide. An absolute share of `watcher-idle`, `job-interval`
+     or `watcher-loop` from before `feef42e` does not compare with a later one: before it, the
+     meter read the CPU time with `exec`, after it with the `host` collector (RFC 0072, "Change
+     of the edge reads").
    - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
      change the tables that a later step reads.
    - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with
@@ -254,11 +277,34 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      to about a minute for each window. For each paced group it reports the largest number
      of assignments in any window of the pace, and the fraction of the pace delivered, and
      flags a window above the pace (RFC 0035).
+   - A workload with a pace or a lifecycle also has `lifecycle`: one report for each consumer
+     group, from the coordination events in the log (RFC 0069, issue #24). It gives the
+     count, the rate and the peak of the assignments, the confirmations (the ACK of the
+     issue) and the finalizations, in windows `[t, t + seconds)` of the pace, or of 1 s with
+     no pace. The period is the measurement window, the same for the three stages. The time
+     of a stage is `recorded_at` of its event: the database clock after the group lock, cut to
+     the millisecond. It is not the commit time, the arrival of a notification or the start
+     of the work. Each assignment starts a delivery attempt. A release, a recovery or a dead
+     letter ends it, so no interval pairs two attempts. A delivery attempt is not the attempt
+     number of the model, which counts only recoveries. Only an `event finalized` counts as a
+     finalization. An unpaired confirmation or finalization counts in its stage, and apart in
+     `incomplete.unpaired`. An interval belongs to the period of its later event.
+     `spanning_start` counts the intervals whose first event is before the period, and
+     `spanning_end` those whose first event is in the period and whose later event is at or
+     after its end. `not_confirmed` and `not_finalized` count the attempts that started in
+     the period and have no such event in the read. Thus the assignments of the period are
+     the samples, less `spanning_start`, plus `spanning_end` and the attempts with no later
+     event. The read starts at a server time taken after the warm-up, just before the
+     window. The peaks are absolute times in milliseconds. `publish-paced` also stores a
+     timeline of the three rolling counts, with each row at its offset from the start of the
+     period. Above 5,000 rows, the report stores only their number.
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in
      20, and its rates do not count. `PROBE=<name>` forces one mode, to prove a cause:
-     `no-autovacuum`, `analyze-at-1s`, `force-generic-plan` or `force-custom-plan`. A
+     `no-autovacuum`, `analyze-at-1s`, `force-generic-plan` or `force-custom-plan`.
+     `AUTOANALYZE_OFFSET_MS=<n>`, only with `PROBE=no-autovacuum`, analyzes the queue one
+     time, n ms after the start of each window (1 to less than the window). A
      cell that switches between two costs needs these, not more repetitions (RFC 0036,
      OL3). `WRITERS` and `REPETITIONS` replace the counts of the profile.
    - Record an error margin with each comparison. Plans, buffers and rows removed repeat

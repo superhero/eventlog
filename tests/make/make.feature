@@ -48,15 +48,24 @@ Feature: The plan of each make target
       | bench             | REPETITIONS=3                           | --repetitions 3                              |
       | bench             | EXPLAIN=1                               | --explain                                    |
       | bench             | PROBE=no-autovacuum                     | --probe no-autovacuum                        |
+      | bench             | AUTOANALYZE_OFFSET_MS=500               | --autoanalyze-offset-ms 500                  |
       | bench             | CPUSET=4,12                             | --cpuset 4,12                                |
       | bench             | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench             | CPU=2                                   | --cpu 2                                      |
       | bench             | MEMORY=4                                | --memory 4                                   |
+      | bench             | BENCH_CACHE=cpu-6_14                    | --cache cpu-6_14                             |
+      | bench             | RATES=50,100                            | --rates 50,100                               |
+      | bench             | HOLD=600                                | --hold-seconds 600                           |
+      | bench             | WARM=60                                 | --warm-seconds 60                            |
+      | bench             | CONTROL=25,closed                       | --control 25,closed                          |
+      | bench             | QUEUE=100                               | --queue 100                                  |
+      | bench             | LIFECYCLE_ROWS=600000                   | --lifecycle-rows 600000                      |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MODE=profile | --mode profile                           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json VARY=cores | --vary cores                               |
+      | images-qa         | QA_POSTGRES_IMAGE=eventlog-qa-postgres:abc | docker build --target qa -t eventlog-qa-postgres:abc . |
       | bench-micro       | OUTPUT=out.json                         | npm run qa:microbench -- out.json            |
       | bench-micro       | MAX_CONNECTIONS=200                     | --max-connections 200                        |
       | bench-micro       | STEP=validation                         | --step validation                            |
@@ -64,6 +73,7 @@ Feature: The plan of each make target
       | bench-micro       | CPU=2                                   | --cpu 2                                      |
       | bench-micro       | CELLS=1000x1,10000x10                   | --cells 1000x1,10000x10                      |
       | bench-micro       | BUDGET=60                               | --budget 60                                  |
+      | bench-micro       | NEIGHBOR=6,14                           | --neighbor 6,14                              |
       | bench-micro       | CPUSET=4-6                              | --cpuset 4-6                                 |
       | bench-micro       | CGROUP_PARENT=bench.slice               | --cgroup-parent bench.slice                  |
       | bench-micro       | MEMORY=4                                | --memory 4                                   |
@@ -78,6 +88,7 @@ Feature: The plan of each make target
       | chaos             | SEED=7                                  | CHAOS_SEED=7 npm run test:chaos              |
       | bench-clean       | ALL=1                                   | [ "1" = 1 ]                                  |
       | bench-clean       | BENCH_VOLUMES=qa-make-bench-            | docker volume ls -q --filter name=qa-make-bench- |
+      | bench-clean       | EXACT=1                                 | [ "1" = 1 ] && [ "$volume" != "eventlog-bench-" ] |
       | all               | ENV=staging                             | EVENTLOG_ENV=staging npm run build           |
       | all               | EVENTLOG_ENV=staging                    | EVENTLOG_ENV=staging npm run build           |
       | config            | ENV=staging                             | npm run --silent config -- apply --env staging |
@@ -106,10 +117,17 @@ Feature: The plan of each make target
       | bench         |                                | --explain          |
       | bench         | EXPLAIN=0                      | --explain          |
       | bench         |                                | --probe            |
+      | bench         |                                | --autoanalyze-offset-ms |
       | bench         |                                | --cpuset           |
       | bench         |                                | --cgroup-parent    |
       | bench         |                                | --cpu              |
       | bench         |                                | --memory           |
+      | bench         |                                | --cache            |
+      | bench         |                                | --rates            |
+      | bench         |                                | --hold-seconds     |
+      | bench         |                                | --warm-seconds     |
+      | bench         |                                | --control          |
+      | bench         |                                | --queue            |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --margin           |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --all              |
       | bench-compare | REFERENCE=a.json REPORT=b.json | --mode             |
@@ -144,6 +162,7 @@ Feature: The plan of each make target
       | portal-up   |           | EVENTLOG_ENV=local EVENTLOG_PORTAL_HOST=127.0.0.1 EVENTLOG_PORTAL_INSECURE_COOKIE=true npm run portal:start |
       | bench-clean |           | docker volume ls -q --filter name=eventlog-bench-         |
       | bench-clean |           | [ "" = 1 ]                                                |
+      | bench-clean |           | if [ -z "$keep" ]; then                                   |
     Then each command has the value of its variable
 
   Scenario: An exported ENV of the shell does not select the environment of the settings

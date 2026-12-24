@@ -235,8 +235,8 @@ groups, and notification silence when no recipient exists.
 ## Opt-in capacity measurements
 
 `make bench` runs a small smoke profile in a fresh Testcontainers database. The database
-cluster is kept in a Docker volume for each structure: the structure and each seed are
-built once as template databases, and each measurement runs on a new copy. `make
+cluster is kept in a Docker volume for each structure and each `BENCH_CACHE`: the structure
+and each seed are built once as template databases, and each measurement runs on a new copy. `make
 bench-clean` deletes the volumes of other structures, and `ALL=1` also the current one.
 Use a Docker-capable execution environment with resource limits; where it runs depends
 on the workstation (see the ignored local execution notes). It never connects to an existing database.
@@ -281,12 +281,23 @@ report each workload/concurrency median and range using nearest-rank quantiles,
 without claiming host maximum or SLA capacity. CPU counter intervals bracket the
 measurement and bounded drain, and include their interval length. Generator use near its CPU budget
 is flagged as potentially limiting.
+`environment.generator` gives the CPU list of the generator in effect, its label, the CPUs
+of the database or their siblings that it can use, its cgroup, and its CPU time at the start
+and the end. In a container the process sees only its own cgroup, so the caller gives its
+path under the cgroup root in `QA_GENERATOR_CGROUP`; with no known cgroup, the CPU time and
+the neighbor share are null. `environment.neighbors` gives the CPU share of the other work in
+the slice of the run, less the generator when it is in that slice, and the package throttle
+events for each minute (RFC 0061, R5). `make bench-latency` records the same two blocks.
 
-The driver is closed-loop, with one outstanding call per writer. It does not measure
-open-loop arrival buffering. Each registered consumer confirms every notification on its own
-connection, because a consumer gets new work only after it confirms (RFC 0023). In the
-lifecycle workloads it also finalizes the event, and the writer waits for that. Queue growth
-is reported explicitly. Compare reports only with their workload, source, limits and
+The driver is closed-loop, with one outstanding call per writer. With `RATES`, it is an open
+loop instead (RFC 0065): arrivals at a fixed rate, a bounded queue, and one hold for each step
+of the sweep, each with its four rates, its criteria and its disturbance (`kind: 'open'`). The
+rules are pure functions in `qa/capacity-open.js`. Each registered consumer confirms every
+notification on its own connection, because a consumer gets new work only after it confirms
+(RFC 0023). In the lifecycle workloads it also finalizes the event. In the closed loop, the
+writer waits for that; in the open loop, a connection is free at the commit, and a committed
+event that is not finalized after the drain counts as failed. Queue growth is reported
+explicitly. Compare reports only with their workload, source, limits and
 shared-host conditions. Results default to Git-ignored `.agents/benchmarks/capacity/`.
 See `tests/event-capacity.feature` for the capacity contract; feature files remain
 specifications rather than executable Gherkin tests.

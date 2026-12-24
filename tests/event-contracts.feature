@@ -675,6 +675,13 @@ Feature: Contracts
       When the table owner inserts the stored event again, with its connection, as a replay does
       Then the insert fails with SQLSTATE 23505, and is not skipped
 
+    @pgtap:idempotent-probe-plan
+    Scenario: The probe of an idempotent append reads the log only by its key
+      Given one root of another aggregate has 60,000 events
+      When the session uses the generic plan of the probe
+      Then the plan has no join, and reads the log only by an index condition
+      And the probe gives the event of a root that has it, and NULL for a root that does not
+
     @qa:write-api
     Scenario: Two concurrent appends of one idempotent event store one event
       Given the writer registers "order", "requested" as idempotent

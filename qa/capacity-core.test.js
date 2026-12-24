@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { capacityOptions, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows, seedStatisticsFlag } from './capacity-core.js';
+import { verdict } from './capacity-open.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
 {
@@ -27,6 +28,9 @@ test('reject unbounded workloads and unknown CLI options before creating a datab
   assert.deepEqual(capacityOptions(['--variant', 'check,no-aggregates']).variants, ['check', 'no-aggregates']);
   assert.equal(capacityOptions([]).printVolume, false);
   assert.equal(capacityOptions(['--print-volume']).printVolume, true);
+  assert.equal(capacityOptions([]).cache, null);
+  assert.equal(capacityOptions(['--cache', 'cpu-6_14']).cache, 'cpu-6_14');
+  for (const cache of ['', 'CPU', '-a', '.a', 'a/b', 'a b', 'x'.repeat(41)]) assert.throws(() => capacityOptions([`--cache=${cache}`]), /cache must be/u);
   assert.deepEqual(workloads('history', ['ongoing-read-history-1000000']).map(test => test.name), ['ongoing-read-history-1000000']);
 });
 
@@ -92,13 +96,104 @@ test('read the explain flag and the probe, off by default (RFC 0036, OL3)', () =
   assert.throws(() => capacityOptions(['--explain=1']));
 });
 
+test('read the set time of the analyze of the queue: an integer inside the window, only with no-autovacuum (RFC 0036, OL3)', () =>
+{
+  const probe = ['--probe', 'no-autovacuum'];
+  const offset = (value, args = ['--profile', 'quick']) => capacityOptions([...args, ...probe, '--autoanalyze-offset-ms', value]).autoanalyzeOffsetMs;
+  assert.equal(capacityOptions([]).autoanalyzeOffsetMs, null);
+  assert.equal(capacityOptions(probe).autoanalyzeOffsetMs, null);
+  assert.equal(offset('500'), 500);
+  // Each side of each limit. The quick window is 5000 ms, and --seconds 1 gives 1000 ms.
+  assert.equal(offset('1'), 1);
+  assert.equal(offset('4999'), 4999);
+  assert.equal(offset('999', ['--seconds', '1']), 999);
+  for (const [value, args] of [['0'], ['5000'], ['1000', ['--seconds', '1']], ['1.5'], ['x'], ['']])
+  {
+    assert.throws(() => offset(value, args), /autoanalyze-offset-ms must be an integer from 1 to less than the window/, `value ${JSON.stringify(value)}`);
+  }
+  // The option needs no-autovacuum: with no probe or another probe, autovacuum can analyze too.
+  assert.throws(() => capacityOptions(['--autoanalyze-offset-ms', '500']), /needs --probe no-autovacuum/);
+  assert.throws(() => capacityOptions(['--probe', 'analyze-at-1s', '--autoanalyze-offset-ms', '500']), /needs --probe no-autovacuum/);
+});
+
+test('the time of the analyze of the queue in the window: 1000 ms for analyze-at-1s, the option, or none', () =>
+{
+  assert.equal(analyzeOffset(capacityOptions(['--probe', 'analyze-at-1s'])), 1000);
+  assert.equal(analyzeOffset(capacityOptions(['--profile', 'quick', '--probe', 'no-autovacuum', '--autoanalyze-offset-ms', '500'])), 500);
+  assert.equal(analyzeOffset(capacityOptions(['--probe', 'no-autovacuum'])), null);
+  assert.equal(analyzeOffset(capacityOptions([])), null);
+});
+
+test('wait again when the timer of the analyze fires before its offset (ol3-smoke-offset: 499.85 ms)', () =>
+{
+  assert.equal(analyzeWait(499.85, 500), 1);
+  assert.equal(analyzeWait(500, 500), 0);
+  assert.equal(analyzeWait(500.3, 500), 0);
+  assert.equal(analyzeWait(0, 500), 500);
+  assert.equal(analyzeWait(250.5, 500), 250);
+});
+
+test('only the three cells of stage 4 get the statistics of a queue with work (RFC 0036, OL3, narrowing of option A)', () =>
+{
+  const stage4 = ['publish-fanout', 'publish-patterns-10000', 'publish-single-group'];
+  const profiles = ['smoke', 'quick', 'capacity', 'history'];
+  // Each profile with its opt-in workloads: lifecycle-independent and publish-paced also had
+  // option A before the narrowing.
+  const all = new Map(profiles.flatMap(profile => workloads(profile, null, true).map(test => [test.name, test])));
+  // The full list in each profile: each change of it changes the seeds, and thus the
+  // references, of more cells.
+  for (const profile of profiles)
+  {
+    const names = workloads(profile, null, true).map(test => test.name);
+    const seeded = names.filter(name => queueStatisticsRows(all.get(name))).sort();
+    assert.deepEqual(seeded, stage4.filter(name => names.includes(name)), profile);
+  }
+  assert.deepEqual([...all.values()].filter(test => queueStatisticsRows(test)).map(test => test.name).sort(), stage4);
+  for (const name of stage4) assert.equal(queueStatisticsRows(all.get(name)), 1000, name);
+  // The other 13 workloads that option A reseeded before the narrowing, and the controls: H
+  // has no group, P has queue rows, and a group with no consumer has no work that a window
+  // assigns.
+  for (const name of ['lifecycle-independent', 'publish-paced', 'lifecycle-churn-100000', 'publish-churn-1000', 'publish-churn-100000', 'publish-distinct-groups', 'publish-large-body', 'publish-patterns-100', 'publish-patterns-1000', 'recover-crash-socket', 'recover-crash-terminate', 'recover-quiet-group-socket', 'recover-quiet-group-terminate', 'publish-no-subscriptions', 'publish-history-1000', 'publish-unassigned']) assert.equal(queueStatisticsRows(all.get(name)), 0, name);
+  // A workload of the list with queue rows, or with no live consumer, keeps its own statistics.
+  assert.equal(queueStatisticsRows({ ...all.get('publish-single-group'), backlog: 10 }), 0);
+  assert.equal(queueStatisticsRows({ ...all.get('publish-fanout'), consumersPerGroup: 0 }), 0);
+});
+
+test('a copy of a seed of option A with no statistics of a queue with work is not valid (RFC 0036, OL3, item 9)', () =>
+{
+  const all = new Map(workloads('capacity', null, true).map(test => [test.name, test]));
+  // The values of the seed of publish-single-group after its build, and the two states that
+  // autovacuum left in the templates of be607c8: reltuples 0 after an analyze, and 0 pages
+  // after a vacuum ("pages: 16 removed, 0 remain"). A table that was never analyzed has -1.
+  const seeded = { reltuples: 1000, relpages: 16 };
+  for (const name of ['publish-single-group', 'publish-fanout', 'publish-patterns-10000'])
+  {
+    assert.equal(seedStatisticsFlag(all.get(name), seeded), null, name);
+    for (const lost of [{ reltuples: 0, relpages: 16 }, { reltuples: 0, relpages: 0 }, { reltuples: 1000, relpages: 0 }, { reltuples: -1, relpages: 0 }, {}, null])
+      assert.equal(seedStatisticsFlag(all.get(name), lost), 'seed_statistics_lost', `${name} ${JSON.stringify(lost)}`);
+  }
+  // A seed with no option A keeps its own statistics, also an empty queue.
+  for (const name of ['lifecycle-independent', 'lifecycle-churn-100000', 'publish-large-body', 'recover-crash-terminate', 'publish-no-subscriptions', 'publish-history-1000'])
+    assert.equal(seedStatisticsFlag(all.get(name), { reltuples: 0, relpages: 0 }), null, name);
+  // The smallest values that pass: one row and one page.
+  assert.equal(seedStatisticsFlag(all.get('publish-fanout'), { reltuples: 1, relpages: 1 }), null);
+});
+
 test('the change of the statistics across a window, and the commits in each second', () =>
 {
   const before = { consumer_queues: { seq_scan: 3, idx_scan: 10, reltuples: 0, relpages: 0, last_autoanalyze: null } };
   const after = { consumer_queues: { seq_scan: 5, idx_scan: 40, reltuples: 120, relpages: 2, last_autoanalyze: new Date(1500) } };
-  assert.deepEqual(statsDelta(before, after, 1000, 2000), { consumer_queues: { seq_scan: 2, idx_scan: 30, reltuples: [0, 120], relpages: [0, 2], autoanalyzed_in_window: true } });
+  assert.deepEqual(statsDelta(before, after, 1000, 2000), { consumer_queues: { seq_scan: 2, idx_scan: 30, reltuples: [0, 120], relpages: [0, 2], autoanalyzed_in_window: true, autoanalyzed_at_ms: 500 } });
   assert.equal(statsDelta(after, after, 2000, 3000).consumer_queues.autoanalyzed_in_window, false);
   assert.deepEqual(statsDelta({}, { consumer_queues_due: { idx_scan: 4 } }, 0, 1), { consumer_queues_due: { idx_scan: 4 } });
+  // The end of the last autoanalyze, from the start of the window, only when it is in the window.
+  const at = (time) => statsDelta({}, { consumer_queues: { last_autoanalyze: time === null ? null : new Date(time) } }, 1000, 2000).consumer_queues;
+  assert.deepEqual(at(999), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
+  assert.deepEqual(at(1000), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 0 });
+  assert.deepEqual(at(1250), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 250 });
+  assert.deepEqual(at(2000), { autoanalyzed_in_window: true, autoanalyzed_at_ms: 1000 });
+  assert.deepEqual(at(2001), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
+  assert.deepEqual(at(null), { autoanalyzed_in_window: false, autoanalyzed_at_ms: null });
   assert.deepEqual(commitsBySecond([{ finished: 100 }, { finished: 900 }, { finished: 1100 }, { finished: 3100 }, { finished: -1 }], 0, 3), [2, 1, 0]);
 });
 
@@ -137,6 +232,189 @@ test('the largest number of assignments in any window, and the fraction of the p
   assert.equal(paceDelivery([0, 1, 2], [2, 1], 0, 1000).above_pace, true);
   assert.equal(paceDelivery([0, 1, 2], [2, 1], 0, 0).delivered_fraction, null);
   assert.equal(paceDelivery([100], [10, 1], 0, 2000).delivered_fraction, 0.05);
+});
+
+// Issue #26: one excess assignment in any window [t, t + 1 s) fails the pace, also across a
+// boundary of a fixed second.
+test('a pace of 100 in each second: 101 assignments within 999 ms are above the pace, and 1000 ms apart are not', () =>
+{
+  const hundred = Array.from({ length: 100 }, () => 0);
+  assert.deepEqual([paceDelivery([...hundred, 999], [100, 1], 0, 1000)].map(({ window_maximum, above_pace }) => [window_maximum, above_pace]), [[101, true]]);
+  assert.deepEqual([paceDelivery([...hundred, 1000], [100, 1], 0, 2000)].map(({ window_maximum, above_pace }) => [window_maximum, above_pace]), [[100, false]]);
+});
+
+// The temporal form of the same rule: in the order of the times, the assignment i + 100 comes at
+// least 1 s after the assignment i. It agrees with above_pace for each case.
+test('a pace of 100 in each second: each pair 100 positions apart in time order is at least 1 s apart', () =>
+{
+  const gapsHold = times =>
+  {
+    const sorted = [...times].sort((a, b) => a - b);
+    return sorted.every((time, index) => index < 100 || time - sorted[index - 100] >= 1000);
+  };
+  const cases = [
+    [...Array.from({ length: 100 }, () => 0), 999],
+    [...Array.from({ length: 100 }, () => 0), 1000],
+    Array.from({ length: 300 }, (_, index) => index * 10),
+    Array.from({ length: 300 }, (_, index) => index * 10 + (index % 100 === 0 ? 0 : 5)),
+    [...Array.from({ length: 60 }, () => 990), ...Array.from({ length: 41 }, () => 1010)],
+  ];
+  for (const times of cases) assert.equal(gapsHold(times), !paceDelivery(times, [100, 1], 0, 5000).above_pace, `the gaps and the window agree for ${times.length} times`);
+  assert.equal(gapsHold(cases[0]), false);
+  assert.equal(gapsHold(cases[1]), true);
+  assert.equal(gapsHold(cases[4]), false);
+});
+
+// Issue #24: rows of lifecycleEventsQuery for one queued event in one group. The IDs sort in the
+// order of the list, as the event IDs do: as numbers, not as text.
+const lifecycleRows = (list, group = 'g') => list.map(([event, at, consumer = 'c1', queued = 'q1'], index) => ({ id: String(index + 1), event, at_ms: at, queued_event_id: queued, consumer_group_name: group, consumer_id: consumer }));
+const lifecycleOf = (list, options = {}) =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows(list));
+  return lifecycleReport(attempts, unpaired, { group: 'g', from: 0, to: 10000, ...options });
+};
+
+test('the peak of a stage in a window [t, t + 1 s): 60 at 990 ms and 41 at 1010 ms give 101', () =>
+{
+  assert.deepEqual(windowPeak([...Array.from({ length: 60 }, () => 990), ...Array.from({ length: 41 }, () => 1010)], 1), { count: 101, at_ms: 990 });
+  assert.deepEqual(windowPeak([0, 1000], 1), { count: 1, at_ms: 0 });
+  assert.deepEqual(windowPeak([], 1), { count: 0, at_ms: null });
+});
+
+test('two events 999, 1000 and 1001 ms apart give a peak of 2, 1 and 1 in each stage', () =>
+{
+  for (const [gap, peak] of [[999, 2], [1000, 1], [1001, 1]])
+  {
+    const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event queued', gap, 'c1', 'q2'], ['event confirmed', 0 + 10, 'c1', 'q1'], ['event confirmed', gap + 10, 'c1', 'q2'], ['event finalized', 0 + 20, 'c1', 'q1'], ['event finalized', gap + 20, 'c1', 'q2']]);
+    for (const stage of ['assignment', 'confirmation', 'finalization']) assert.equal(report[stage].peak.count, peak, `${stage} at a gap of ${gap} ms`);
+  }
+});
+
+test('the three intervals of one attempt: 20, 55 and 75 ms', () =>
+{
+  const report = lifecycleOf([['event queued', 0], ['event confirmed', 20], ['event finalized', 75]]);
+  assert.equal(report.latency.assignment_to_confirmation.p50_ms, 20);
+  assert.equal(report.latency.confirmation_to_finalization.p50_ms, 55);
+  assert.equal(report.latency.assignment_to_finalization.p50_ms, 75);
+});
+
+test('a later finalization raises only the finalization peak and the latency of its attempt', () =>
+{
+  const two = finalized => lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event confirmed', 10, 'c1', 'q1'], ['event queued', 1200, 'c1', 'q2'], ['event confirmed', 1210, 'c1', 'q2'], ['event finalized', finalized, 'c1', 'q1'], ['event finalized', 1300, 'c1', 'q2']]);
+  const before = two(100);
+  assert.deepEqual([before.assignment.peak.count, before.confirmation.peak.count, before.finalization.peak.count], [1, 1, 1]);
+  assert.equal(before.latency.confirmation_to_finalization.p50_ms, 90);
+  const after = two(1250);
+  assert.deepEqual([after.assignment.peak.count, after.confirmation.peak.count, after.finalization.peak.count], [1, 1, 2]);
+  assert.deepEqual([after.latency.confirmation_to_finalization.p50_ms, after.latency.confirmation_to_finalization.p99_ms], [90, 1240]);
+});
+
+test('assignments spread over 5 s and five finalizations in 5 ms: each stage has its own peak', () =>
+{
+  const list = [];
+  for (let index = 0; index < 5; index++) list.push(['event queued', index * 1000, 'c1', `q${index}`], ['event confirmed', index * 1000 + 1, 'c1', `q${index}`]);
+  for (let index = 0; index < 5; index++) list.push(['event finalized', 5000 + index, 'c1', `q${index}`]);
+  const report = lifecycleOf(list, { timeline: true });
+  assert.equal(report.assignment.peak.count, 1);
+  assert.equal(report.finalization.peak.count, 5);
+  assert.deepEqual(report.peaks.finalization, { at_ms: 5000, assigned: 0, confirmed: 0, finalized: 5 });
+  assert.deepEqual(report.timeline.find(row => row[0] === 5000), [5000, 0, 0, 5]);
+});
+
+test('a release, a recovery and a dead letter end an attempt, and each later stage pairs with the next assignment only', () =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows([
+    ['event queued', 0, 'c1'], ['event released', 5, 'c1'],
+    ['event assigned', 10, 'c2'], ['event recovered', 15, 'c2'],
+    ['event assigned', 20, 'c3'], ['event confirmed', 25, 'c3'], ['event dead-lettered', 30, 'c3'],
+  ]));
+  assert.deepEqual(attempts.map(attempt => [attempt.delivery_attempt, attempt.consumer_id, attempt.confirmed_ms, attempt.end]), [[1, 'c1', null, 'released'], [2, 'c2', null, 'recovered'], [3, 'c3', 25, 'dead_lettered']]);
+  assert.equal(unpaired.length, 0);
+});
+
+test('a confirmation goes to the attempt of the same consumer only, and a stage with no open attempt is unpaired', () =>
+{
+  const { attempts, unpaired } = lifecycleAttempts(lifecycleRows([
+    ['event recovered', 1, 'c0', 'seeded'],
+    ['event queued', 2, 'c1'], ['event confirmed', 3, 'c9'], ['event released', 4, 'c1'],
+    ['event assigned', 5, 'c2'], ['event confirmed', 6, 'c2'], ['event confirmed', 7, 'c2'], ['event finalized', 8, 'c2'], ['event finalized', 9, 'c2'],
+  ]));
+  assert.deepEqual(attempts.map(attempt => [attempt.consumer_id, attempt.confirmed_ms, attempt.finalized_ms]), [['c1', null, null], ['c2', 6, 8]]);
+  assert.deepEqual(unpaired.map(row => [row.event, row.at_ms]), [['event recovered', 1], ['event confirmed', 3], ['event confirmed', 7], ['event finalized', 9]]);
+});
+
+test('two groups with one queued event, and two events in one millisecond in the order of their IDs', () =>
+{
+  const rows = [...lifecycleRows([['event queued', 0, 'c1']], 'a'), ...lifecycleRows([['event queued', 0, 'c2']], 'b')].map((row, index) => ({ ...row, id: String(index + 1) }));
+  rows.push({ id: '10', event: 'event confirmed', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  rows.push({ id: '9', event: 'event released', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  const { attempts, unpaired } = lifecycleAttempts(rows);
+  assert.deepEqual(attempts.map(attempt => [attempt.consumer_group_name, attempt.end, attempt.confirmed_ms]), [['a', null, null], ['b', 'released', null]]);
+  assert.deepEqual(unpaired.map(row => row.id), ['10']);
+  assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'a', from: 0, to: 10 }).incomplete.unpaired, {});
+  assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'b', from: 0, to: 10 }).incomplete.unpaired, { 'event confirmed': 1 });
+});
+
+test('the period [from, to): an event at from counts, an event at to does not, and an earlier start spans the start', () =>
+{
+  const report = lifecycleOf([['event queued', -50, 'c1', 'q1'], ['event confirmed', 0, 'c1', 'q1'], ['event queued', 100, 'c1', 'q2'], ['event confirmed', 1000, 'c1', 'q2']], { from: 0, to: 1000 });
+  assert.equal(report.assignment.count, 1);
+  assert.equal(report.confirmation.count, 1);
+  assert.equal(report.latency.assignment_to_confirmation.samples, 1);
+  assert.equal(report.latency.assignment_to_confirmation.spanning_start, 1);
+  // The attempt at 100 ms is confirmed at 1000 ms, at the end of the period, so its interval
+  // spans the end. The incomplete counts read the whole read: it is confirmed, and never
+  // finalized.
+  assert.equal(report.latency.assignment_to_confirmation.spanning_end, 1);
+  assert.deepEqual(report.incomplete, { not_confirmed: 0, not_finalized: 1, released: 0, recovered: 0, dead_lettered: 0, unpaired: {} });
+});
+
+test('the assignments of the period are the samples less spanning_start, with spanning_end and the attempts with no later event', () =>
+{
+  const report = lifecycleOf([
+    ['event queued', -100, 'c1', 'q1'], ['event confirmed', 50, 'c1', 'q1'], ['event finalized', 60, 'c1', 'q1'],
+    ['event queued', 100, 'c1', 'q2'], ['event confirmed', 150, 'c1', 'q2'], ['event finalized', 1200, 'c1', 'q2'],
+    ['event queued', 200, 'c1', 'q3'], ['event confirmed', 1100, 'c1', 'q3'],
+    ['event queued', 300, 'c1', 'q4'],
+    ['event queued', 400, 'c1', 'q5'], ['event confirmed', 450, 'c1', 'q5'], ['event finalized', 500, 'c1', 'q5'],
+  ], { from: 0, to: 1000 });
+  const { assignment_to_confirmation: confirmed, assignment_to_finalization: finalized } = report.latency;
+  assert.equal(report.assignment.count, 4);
+  assert.equal(report.assignment.count, confirmed.samples - confirmed.spanning_start + confirmed.spanning_end + report.incomplete.not_confirmed);
+  assert.equal(report.assignment.count, finalized.samples - finalized.spanning_start + finalized.spanning_end + report.incomplete.not_finalized);
+  assert.deepEqual([confirmed.samples, confirmed.spanning_start, confirmed.spanning_end, report.incomplete.not_confirmed], [3, 1, 1, 1]);
+});
+
+test('an unpaired confirmation or finalization of the period counts in its stage, and apart by its event', () =>
+{
+  const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event confirmed', 10, 'c9', 'q1'], ['event finalized', 20, 'c9', 'q2'], ['event confirmed', 20000, 'c9', 'q3']], { timeline: true });
+  assert.equal(report.confirmation.count, 1);
+  assert.equal(report.finalization.count, 1);
+  assert.deepEqual(report.incomplete.unpaired, { 'event confirmed': 1, 'event finalized': 1 });
+  assert.deepEqual(report.timeline.find(row => row[0] === 10), [10, 0, 1, 1]);
+});
+
+test('the rate of a stage, the pace in the report, the end of a replaced attempt, and a timeline above 5000 rows', () =>
+{
+  const report = lifecycleOf([['event queued', 0, 'c1', 'q1'], ['event queued', 500, 'c1', 'q2']], { from: 0, to: 2000, pace: [10, 1] });
+  assert.equal(report.assignment.per_second, 1);
+  assert.deepEqual(report.pace, [10, 1]);
+  const { attempts } = lifecycleAttempts(lifecycleRows([['event queued', 0, 'c1'], ['event assigned', 5, 'c2']]));
+  assert.deepEqual(attempts.map(attempt => [attempt.end, attempt.ended_ms]), [['replaced', 5], [null, null]]);
+  const many = Array.from({ length: 5001 }, (_, index) => ['event queued', index, 'c1', `q${index}`]);
+  const large = lifecycleOf(many, { timeline: true });
+  assert.equal(large.timeline, undefined);
+  assert.equal(large.timeline_rows_omitted, 5001);
+  assert.equal(lifecycleOf(many.slice(0, 5000), { timeline: true }).timeline.length, 5000);
+});
+
+test('a confirmation with no event finalized counts no finalization and no interval that ends at one', () =>
+{
+  const report = lifecycleOf([['event queued', 0], ['event confirmed', 10]]);
+  assert.equal(report.finalization.count, 0);
+  assert.equal(report.latency.confirmation_to_finalization.samples, 0);
+  assert.equal(report.latency.assignment_to_finalization.samples, 0);
+  assert.equal(report.incomplete.not_finalized, 1);
 });
 
 test('separate in-window commits from drained responses and label sparse percentiles', () =>
@@ -200,6 +478,12 @@ test('two reports compare only with the same conditions, or with the variation n
   assert.deepEqual(reportCompatibility(reference, [larger], ['memory_bytes']), { compatible: true, reasons: [], varied: ['memory_bytes: 1073741824 in the reference, 4294967296 in report 1'] });
   assert.equal(reportCompatibility(reference, [larger], ['cores']).compatible, false);
   assert.throws(() => reportCompatibility(reference, [larger], ['memory']), /VARY names fields that are not conditions: memory/u);
+  // The set time of the analyze is a condition. A report that does not record it had none.
+  const analyzed = report({ config: { ...reference.config, probe: 'no-autovacuum', autoanalyzeOffsetMs: 500 } });
+  const other = report({ config: { ...analyzed.config, autoanalyzeOffsetMs: 600 } });
+  assert.deepEqual(reportCompatibility(analyzed, [other]).reasons, ['autoanalyze_offset_ms: 500 in the reference, 600 in report 1']);
+  assert.deepEqual(reportCompatibility(reference, [report({ config: { ...reference.config, autoanalyzeOffsetMs: null } })]), { compatible: true, reasons: [], varied: [] });
+  assert.deepEqual(reportCompatibility(analyzed, [other], ['autoanalyze_offset_ms']), { compatible: true, reasons: [], varied: ['autoanalyze_offset_ms: 500 in the reference, 600 in report 1'] });
 });
 
 test('compare reports with a reference cell by cell, and flag the cells above the margin', () =>
@@ -311,6 +595,7 @@ const flagCases = [
   ['generator_limited', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
   ['generator_allocation_limited', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
   ['explain_pass', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
+  ['seed_statistics_lost', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
   ['pacer_not_running', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
   ['database_resource_counters_unavailable', ['cpu_usec_per_event', 'p95_ms', 'p99_ms'], ['rate -30%']],
   ['cpu_quota_saturated', ['p95_ms', 'p99_ms'], ['rate -30%', 'cpu/event +50%']],
@@ -318,6 +603,9 @@ const flagCases = [
   ['insufficient_p99_samples', ['p99_ms'], ['rate -30%', 'cpu/event +50%']],
   ['pace_window_exceeded', [], ['rate -30%', 'cpu/event +50%']],
   ['pace_delivered_below_90_percent', [], ['rate -30%', 'cpu/event +50%']],
+  ['log_count_differs', [], ['rate -30%', 'cpu/event +50%']],
+  ['drain_abandoned', [], ['rate -30%', 'cpu/event +50%']],
+  ...['proxy_in_path', 'lifecycle_count_failed', 'lifecycle_report_failed', 'no_cpuset', 'generator_not_reserved', 'generator_list_changed'].map(flag => [flag, [], ['rate -30%', 'cpu/event +50%']]),
   // A flag with no rule: no decision exists, so no metric is valid.
   ['a_new_flag', ['rate', 'cpu_usec_per_event', 'p95_ms', 'p99_ms'], []],
 ];
@@ -385,4 +673,82 @@ test('a rerun does not make a metric valid, and a cell with one side or with pla
   const plans = compareReports({ measurements: [validityLoad(['generator_limited'])] }, { measurements: [{ workload: { name: 'publish-fanout' }, variant: 'check', writers: 0, repetition: 1, flags: [] }] });
   assert.equal(plans.cells[0].plans_only, true);
   assert.deepEqual([plans.cells[0].not_valid, plans.not_valid], [[], []]);
+});
+
+test('the cache volume has no suffix by default, and the suffix of BENCH_CACHE with it', () =>
+{
+  assert.equal(cacheVolumeName('0123456789ab'), 'eventlog-bench-0123456789ab');
+  assert.equal(cacheVolumeName('0123456789ab', null), 'eventlog-bench-0123456789ab');
+  assert.equal(cacheVolumeName('0123456789ab', 'cpu-6_14'), 'eventlog-bench-0123456789ab-cpu-6_14');
+  assert.notEqual(cacheVolumeName('0123456789ab', 'cpu-6_14'), cacheVolumeName('0123456789ab', 'cpu-7_15'));
+});
+
+test('the independent workloads permit up to 16 writers; the fixed aggregates permit 4 (RFC 0065)', () =>
+{
+  const only = name => ['--profile', 'capacity', '--only', name];
+  assert.deepEqual(capacityOptions([...only('lifecycle-independent'), '--writers', '1,8,16']).writers, [1, 8, 16]);
+  assert.deepEqual(capacityOptions([...only('append-independent,lifecycle-independent'), '--writers', '16']).writers, [16]);
+  assert.throws(() => capacityOptions([...only('lifecycle-independent'), '--writers', '17']), /between 1 and 16/u);
+  assert.throws(() => capacityOptions([...only('append-distinct'), '--writers', '8']), /between 1 and 4 \(up to 16 only with independent workloads\)/u);
+  assert.throws(() => capacityOptions([...only('append-independent,append-distinct'), '--writers', '8']), /between 1 and 4/u);
+  assert.throws(() => capacityOptions(['--profile', 'capacity', '--writers', '8']), /between 1 and 4/u);
+  // Opt-in: the default runs do not change.
+  assert.ok(!workloads('capacity').some(test => test.independent));
+  const lifecycle = workloads('capacity', ['lifecycle-independent'])[0];
+  assert.deepEqual([lifecycle.groups, lifecycle.consumersPerGroup, lifecycle.distinctGroups, lifecycle.lifecycle, lifecycle.publish], [16, 1, true, true, true]);
+  assert.equal(workloads('capacity', ['append-independent'])[0].publish, false);
+});
+
+test('the options of the open loop and their refusals (RFC 0065)', () =>
+{
+  const base = ['--profile', 'capacity', '--only', 'lifecycle-independent', '--writers', '8'];
+  assert.deepEqual(capacityOptions([...base, '--rates', '50,100,100', '--hold-seconds', '600', '--warm-seconds', '60', '--control', '25,closed', '--queue', '0']),
+    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0, lifecycleRows: 100000 });
+  assert.deepEqual(capacityOptions(base).rates, null);
+  assert.deepEqual(capacityOptions([]).control, []);
+  for (const [args, message] of [
+    [[...base.slice(0, 4), '--writers', '4,8', '--rates', '50'], /one writer count/u],
+    [['--profile', 'capacity', '--only', 'append-distinct', '--rates', '50'], /own aggregates/u],
+    [['--rates', '50'], /own aggregates/u],
+    [[...base, '--rates', '0'], /rates must be/u],
+    [[...base, '--rates', '50,x'], /rates must be/u],
+    [[...base, '--rates', '50', '--hold-seconds', '0'], /hold-seconds must be/u],
+    [[...base, '--rates', '50', '--warm-seconds', '601'], /warm-seconds must be/u],
+    [[...base, '--rates', '50', '--control', 'open'], /control must be/u],
+    [[...base, '--rates', '50', '--queue', '1.5'], /queue must be/u],
+    [[...base, '--hold-seconds', '600'], /need rates/u],
+    [[...base, '--lifecycle-rows', '10'], /lifecycle-rows need rates/u],
+    [[...base, '--rates', '50', '--lifecycle-rows', '1.5'], /lifecycle-rows must be/u],
+    [[...base, '--queue', '10', '--control', 'closed'], /control, queue need rates/u],
+  ]) assert.throws(() => capacityOptions(args), message, JSON.stringify(args));
+  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null });
+});
+
+test('the criteria and the signal limits have the values of the pilot at the new seeds (RFC 0065)', () =>
+{
+  assert.deepEqual(steadyState, { duration_seconds: 600, backlog_growth: 5 / 600, commit_p99_ms: 1000, finalization_p99_ms: 5000, errors: 1 / 600 });
+  assert.deepEqual(disturbanceLimits, { s1: { '4,12': 0.17, '5,13': 0.98 }, s2: 0.07, s3: { write_bytes: 31989760, write_ops: 920 }, s4: 0.05 });
+  assert.equal(scheduleLagLimit, 3.19);
+  assert.deepEqual(controlReference, { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } });
+});
+
+test('the values pass the quiet pilot holds 2, 3 and 4 at 0.5K and fail the holds at 1.2K (RFC 0065)', () =>
+{
+  const held = { duration_seconds: 600, backlog_growth: -0.0000014, commit_p99_ms: 14.2, finalization_p99_ms: 26.2, errors: 0 };
+  // Hold 2 is nearest to a limit: its finalization p99 is 1,889 ms. Hold 4 is as hold 3.
+  assert.equal(verdict({ duration_seconds: 600, backlog_growth: -0.0004, commit_p99_ms: 28.9, finalization_p99_ms: 1889, errors: 0 }, steadyState).passed, true);
+  assert.equal(verdict({ duration_seconds: 600, backlog_growth: -0.0000009, commit_p99_ms: 13.6, finalization_p99_ms: 26.2, errors: 0 }, steadyState).passed, true);
+  const overload = { duration_seconds: 120, backlog_growth: 0.41, commit_p99_ms: 3897.1, finalization_p99_ms: 70720.5, errors: 0.66 };
+  assert.equal(verdict(held, steadyState).passed, true);
+  assert.deepEqual(verdict(overload, steadyState).failed, ['duration_seconds', 'backlog_growth', 'commit_p99_ms', 'finalization_p99_ms', 'errors']);
+  assert.deepEqual(verdict({ ...held, errors: 2 / 600 }, steadyState).failed, ['errors']);
+});
+
+test('make bench-compare ignores the open-loop holds', () =>
+{
+  const row = (kind, rate) => ({ kind, workload: { name: 'append-independent' }, variant: 'check', writers: 1, repetition: 1, flags: [], committed_events_per_second: rate, database_cpu_usec_per_event: 100, latency: { p95_ms: 1, p99_ms: 1 } });
+  const closed = compareReports({ measurements: [row(undefined, 100)] }, { measurements: [row(undefined, 100)] });
+  const mixed = compareReports({ measurements: [row(undefined, 100), row('open', 5)] }, { measurements: [row(undefined, 100), row('open', 900)] });
+  assert.deepEqual(mixed, closed);
+  assert.throws(() => compareReports({}, { measurements: [] }), /the reference is not a capacity report/u);
 });

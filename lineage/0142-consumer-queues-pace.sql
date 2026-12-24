@@ -22,13 +22,14 @@ DECLARE
   published NUMERIC;
   item TEXT;
   failures INTEGER;
+  started_at TIMESTAMPTZ;
   failed_at TIMESTAMPTZ;
   retry_at TIMESTAMPTZ;
   -- A schedule or group that failed waits before it is tried again: 0.2 s after the first
   -- failure, doubled after each next one, at most 10 s (consumer_queues_pace_pause). Each is
-  -- logged once in a run, so a persistent failure logs about once a minute. Each failed try also sends a DEBUG message
-  -- with its number, its time and the earliest time of the next try, so a test counts the
-  -- tries (issue #21). At the defaults no log and no client gets it. Kept only in the run, so
+  -- logged once in a run, so a persistent failure logs about once a minute. Each failed try sends a DEBUG message with
+  -- its number, its start, its failure and the earliest time of the next try, so a test counts
+  -- the tries and checks each start (issues #21, #23). At the defaults no one gets it. Only in the run, so
   -- no event-sourced state changes: the next run starts again.
   waiting JSONB := '{}';
   reported TEXT[] := '{}';
@@ -64,7 +65,8 @@ BEGIN
       CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();
       BEGIN
         published := NULL;
-        CALL schedules_run (running, pg_catalog.clock_timestamp(), published);
+        started_at := pg_catalog.clock_timestamp();
+        CALL schedules_run (running, started_at, published);
         waiting := waiting - item;
       EXCEPTION
         WHEN OTHERS THEN
@@ -72,7 +74,7 @@ BEGIN
           failed_at := pg_catalog.clock_timestamp();
           retry_at := failed_at + consumer_queues_pace_pause (failures);
           waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', retry_at));
-          RAISE DEBUG 'the pacer run of schedule % failed at %, try %: the next try is not before %', running, pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
+          RAISE DEBUG 'the pacer run of schedule % started at % and failed at %, try %: the next try is not before %', running, pg_catalog.to_char(pg_catalog.timezone('UTC', started_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
           IF item <> ALL (reported) THEN
             reported := reported || item;
             RAISE WARNING 'the pacer run of schedule % failed: % (SQLSTATE %)', running, SQLERRM, SQLSTATE
@@ -86,7 +88,8 @@ BEGIN
       item := 'group ' || stepped;
       CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();
       BEGIN
-        CALL consumer_queues_step (stepped, pg_catalog.clock_timestamp());
+        started_at := pg_catalog.clock_timestamp();
+        CALL consumer_queues_step (stepped, started_at);
         waiting := waiting - item;
       EXCEPTION
         WHEN OTHERS THEN
@@ -94,7 +97,7 @@ BEGIN
           failed_at := pg_catalog.clock_timestamp();
           retry_at := failed_at + consumer_queues_pace_pause (failures);
           waiting := waiting || pg_catalog.jsonb_build_object(item, pg_catalog.jsonb_build_object('failures', failures, 'until', retry_at));
-          RAISE DEBUG 'the pacer step of group % failed at %, try %: the next try is not before %', stepped, pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
+          RAISE DEBUG 'the pacer step of group % started at % and failed at %, try %: the next try is not before %', stepped, pg_catalog.to_char(pg_catalog.timezone('UTC', started_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), pg_catalog.to_char(pg_catalog.timezone('UTC', failed_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), failures, pg_catalog.to_char(pg_catalog.timezone('UTC', retry_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"');
           IF item <> ALL (reported) THEN
             reported := reported || item;
             RAISE WARNING 'the pacer step of group % failed: % (SQLSTATE %)', stepped, SQLERRM, SQLSTATE
