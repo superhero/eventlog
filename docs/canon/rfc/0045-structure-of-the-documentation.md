@@ -1,7 +1,7 @@
 # RFC 0045: Structure of the documentation
 
 2026-11-29 · Developer and Claude Code · Outcome: merged into `docs/` on 2026-12-02, ADR A01,
-SOP 0015; open: a guide for schedules, the SDK in the handbook, the transaction of the saga guide
+SOP 0015; open: a guide for schedules, the SDK in the handbook
 
 The new documentation was written in `docs-tmp/`, and then merged into `docs/`. The readers are the
 developers who use or change the system.
@@ -118,7 +118,8 @@ developers who use or change the system.
 - **Create a saga, full text (2026-12-04, Claude Code):** the developer asked for the
   guide to use the TypeScript SDK. Thus this guide has SDK code, but the handbook does not.
   - A step confirms alone, then publishes its event and finalizes the queued event in one
-    transaction. Thus a dead letter has no event of the step.
+    transaction. Thus a dead letter has no event of the step. "Saga transaction" below
+    replaced this design on 2026-12-24.
   - The helper `startStep` runs the notifications one after another on the consumer's
     connection. Two async handlers on one node-postgres client can otherwise share a
     transaction.
@@ -172,8 +173,28 @@ developers who use or change the system.
     client when one queue sends each statement of the consumer.
   - **Decision (Claude Code, 2026-12-24): option 1.** The developer delegated the questions
     that need no input of the developer, did not review this decision, and can change it.
-    Option 1 uses a feature that exists, and keeps the rule of SOP 0010. The work is in the
-    backlog (`saga-guide-transaction`).
+    Option 1 uses a feature that exists, and keeps the rule of SOP 0010.
+  - **Done (2026-12-24, Claude Code):** each contract of the saga is idempotent. A step
+    publishes on a pool, then finalizes on the consumer's connection, and each call commits
+    alone. The guide has a table with the result of a stop at each point of a step. The
+    guide agrees with SOP 0010, the SDK README and "Prevent a second side effect".
+    - **What changed for the reader:** a dead letter can now have the event of its step, when
+      the service stops between the publication and the finalization. The saga goes on, and
+      the order is also in the dead-letter list. Thus the guide runs the step again, and
+      warns against a failure event by hand.
+    - **What the design needs:** the external service gives the first answer again for the same
+      key. The idempotent contract stops a second `charged`, but not a `refused` after a
+      `charged`, because these are two events.
+    - **Recovery mode:** the example keeps the default `ACK_RECOVERY`. The guide says that
+      `DLQ_RECOVERY` is also safe, because each step takes a key.
+    - **Test:** the code blocks of the guide passed the strict type check, and ran as
+      processes on a disposable database, one time for each recovery mode. SIGKILL stopped the
+      step `payment` at 5 points: before the confirmation, before the charge, before the
+      publication, before the finalization and after it. Each point ran on the path to
+      `shipping` and on the path with the refund: 20 runs. In each run, each event of the
+      saga was in the log one time, and each side effect occurred one time. The test used
+      stubs for the external services and is not in the repository. The path with `refused` did
+      not run.
 - **Open:**
   - Write the handbook, the guides and the overview.
   - Decide if pacing and schedules (RFC 0035) need a guide.
