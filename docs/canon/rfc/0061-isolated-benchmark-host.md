@@ -1376,6 +1376,66 @@ generator on `6,14`:
 - **V3:** only after a defect of the harness in V1 or V2. It does not replace a result that a
   limit rejected.
 
+### Verification runs V1 and V2 (2026-12-25)
+
+Both runs used the adapter, with the database on `7,15`, the generator on `6,14` and the
+reservation active. V3 was not necessary. Times are UTC of 2026-12-24.
+
+- **V1: status `complete`, class `reference`, exit 0.** Commit `bf4b373` (tag `run/latency-v1`),
+  `latency --class reference`, 23:02 to 23:15, 12.7 minutes. Receipt `3df1bf8f`, label `alone`.
+  Report `latency/m21-v1-reference-2026-12-25.json`.
+  - 168 windows, no long event, 14 of 14 comparisons conclusive.
+  - The evidence: 0 CPU of neighbors, 0.9 package throttle events for each minute, and 222,048
+    bytes and 5.8 writes of other cgroups for each 10 s. A few seconds
+    before the start, the load average of the host was 9.07 with no QA container. `dockerd` and
+    `containerd` used the most CPU then. The cause of the load was not examined.
+- **V2: status `disk-limited`, class `upper bound`, exit 1, as T1 and T5 require.** Commit `f5bb12f`
+  (tag `run/latency-v2`), 23:32 to 23:45, 13.4 minutes. Receipt `7caa52f2`, label `with neighbors`.
+  Report `latency/m21-v2-neighbor-2026-12-25.json`.
+  - The neighbor was a `bench` run (receipt `196fd708`, report
+    `capacity/m21-v2-neighbor-2026-12-25.json`, 23:31 to 23:50). It built no template of `ref17`:
+    the seed version of the commit is the version in the volume, `8443691e`.
+  - Each write succeeded. 20 windows had 84 long events of 101 to 525 ms. 77 events in 17 windows
+    are `disk-limited`: 69 by slow writes and 8 by slow flushes of the device.
+  - 7 events have no attribution: 4 had fewer than 3 samples, because the window was at its limit of
+    100, and in 3 at most half of the samples waited for the flush.
+  - 7 of 14 comparisons are conclusive.
+  - The evidence: 0.90 CPU of neighbors, 30.8 package throttle events for each minute, and 718 MB
+    and 8,954 writes of other cgroups for each 10 s.
+
+| Value of a window (median / largest) | V1             | V2             |
+| ------------------------------------ | -------------- | -------------- |
+| Mean WAL flush, `pg_stat_io`         | 0.26 / 0.52 ms | 0.33 / 5.99 ms |
+| Mean flush of the device             | 0.24 / 0.27 ms | 0.27 / 3.65 ms |
+| Mean write of the device             | 0.13 / 0.16 ms | 0.17 / 6.86 ms |
+| p99 of the calls                     | 2.5 / 8.5 ms   | 3.7 / 30.8 ms  |
+| Reads of the device by the generator | 7 / 11 ms      | 10 / 32 ms     |
+
+- **The cause, for V2.** The slow WAL flushes came with the writes of a neighbor in the queue of the
+  device. Most of the time the flush command itself was fast. This does not show the cause of the
+  long events of the earlier runs alone (L1, S2): they have no counters of the device, and V1 had
+  no long event.
+- **The absolute values need the class.** A window of V2 had 1 to 93 % less throughput than the
+  same window of V1, 12 % at the median. The p99 has a value in 153 of the 168 windows of V2: the
+  others had fewer than 1000 calls.
+- **The paired ratios of the conclusive comparisons agree.** The 7 median ratios of V2 differ from
+  V1 by at most 3.7 %. The inconclusive ones differ by up to 35 % (`shared-4-held`, 1.668 against
+  1.239), and the validity rules rejected each of them.
+- **Cost of the instruments.** One clock read took 13.3 ns in V1 and 13.5 ns in V2. A read of the
+  device took 23 µs (V1, median), so 0.2 % of the window in the generator.
+
+| Resource | Configured limit                                       | Observed use (V1 / V2)                        |
+| -------- | ------------------------------------------------------ | --------------------------------------------- |
+| CPU      | Database `7,15`, no quota. Generator `6,14`, no quota. | Database 664 / 603 s, generator 48 / 47 s.    |
+| RAM      | Database 1 GiB, no swap. Generator 2 GiB.              | Database peak 237 MB in both, no limit event. |
+| Storage  | none                                                   | Reports of about 9 MB each.                   |
+| Time     | Adapter timeout 25 minutes                             | 12.7 / 13.4 minutes.                          |
+| I/O      | none                                                   | Database wrote 7.5 / 6.5 GB.                  |
+
+**Not verified:** a failed write with the attribution on a real run, and the refusal of
+`--class reference` by the adapter with a real neighbor. Unit tests cover both. The harness refused
+a reference on the workstation, with other QA containers.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
