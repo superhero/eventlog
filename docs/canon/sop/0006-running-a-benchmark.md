@@ -52,7 +52,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    design must hold for longer use. Keep a smaller size when its result is also important.
    To compare designs quickly, add `ONLY=<workload>,<workload>`. Run the same selection for
    each design, and the full profile before the result is final.
-4. **Compare fairly.** `make bench-latency [OUTPUT=<file>] [BASELINE=<file>]`
+4. **Compare fairly.** `make bench-latency [OUTPUT=<file>] [BASELINE=<file>] [CLASS=reference]`
    (`@qa:latency`) runs the paired-window comparison of `tests/event-latency.feature` and
    the engine comparison of `tests/schema-validation-latency.feature`. It takes about 12
    minutes. Its report goes to `.agents/benchmarks/latency/` by default. `BASELINE` is an
@@ -88,6 +88,21 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    | p95 client delay before submitting the next call             | 1 ms                   |
    | CPU of the busiest load-generator worker                     | below 90 % of one core |
    | Actual lock hold versus its target, and between paired holds | 10 ms                  |
+
+   A comparison is also inconclusive when a slow disk explains a long event in one of
+   its windows (RFC 0061, T4). Then read the class of the report (`trust`, SOP 0019, "The class of
+   a latency result"):
+
+   - `reference`: the latency and the throughput of each conclusive comparison are valid.
+   - `upper bound`: the latency is an upper bound, and the throughput is a lower bound. Only the
+     paired ratios of a conclusive comparison are usable, because the two sides ran in turn on
+     the same host.
+   - `none`: the run did not complete. It proves nothing.
+
+   A comparison of two latency runs (`BASELINE`) is a proof only when the two have the class
+   `reference`. Otherwise the run prints "not a proof". `CLASS=reference` asks for a reference: the
+   run refuses its start when the host is not alone, and fails when its evidence gives another
+   class.
 
    Too few samples only marks that percentile insufficient. Exceeding a client limit makes
    the comparison inconclusive, because the client may have limited throughput. Change a

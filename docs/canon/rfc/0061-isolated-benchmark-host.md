@@ -305,10 +305,10 @@ the date that it names:
   "Capacity reference R"). Correction (2026-12-23): that reference measured the reseeded cells with
   lost statistics, and it is replaced ("Capacity reference R replaced"). The reference is now
   `capacity/main-2026-12-23b.json`, class A ("Pilot P and capacity reference R, at the seeds of
-  item 9"). Open for the developer: the
-  cause of the slow WAL flushes of the latency smoke, and if the latency smoke needs a disk of its
-  own ("Test of the checkpoint before each window"). M21 and the item `latency-disk-decision` hold
-  this question. The latency smoke can fail again while a WAL flush stalls. Also open: 10
+  item 9"). Decided on
+  2026-12-24 (M21): the harness computes the class of a latency result and measures the disk
+  ("Session of 2026-12-24: decision of M21, the disk of a latency result"). The latency smoke can
+  still fail while a WAL flush stalls. Its report then says so. Open: 10
   read-history cells are `generator_limited` in each measurement of the reference, and 3 of them are
   in the profile `quick`, so a quick compare gives no verdict for them ("Capacity reference R", item
   `capacity-generator-limited-reads`).
@@ -1249,6 +1249,193 @@ measured other seeds.
 
 - **AI work.** Not counted for this cycle.
 
+## Session of 2026-12-24: decision of M21, the disk of a latency result
+
+On 2026-12-24 the developer wrote in the session: "point 3 I leave to ask you to review and
+formulize according to expected outcome ... it's ofc important that we can trust the results of
+the benchmarks, but you need to set up the harness to esnure that the best we can in this regard
+pls". Point 3 is M21. Thus the technical decision is delegated. Claude Code made it. The developer
+did not review the details.
+
+**Decision: (a) and (c), computed by the harness.** A latency report gives its own class. A
+reference needs a host with no other run seen. Each other result is an upper bound. Option (b), a
+disk of its own, needs a change on sds-01, so it is out.
+
+These rules are committed before the first run that they judge. No rule or limit changes after a
+run. No earlier timeout or validity limit changes.
+
+### Rules of the trust in a latency result
+
+- **T1, class.** The report has `trust`: the class, the reasons and the evidence.
+  `runClass` in `qa/latency-class.js` computes it. No option sets it. A value that is not known
+  gives the weaker class.
+
+  | Class         | When                                      | What the result can claim                                                                                                                                                 |
+  | ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `reference`   | Each condition of the table below is true | Each conclusive comparison: its latency, its throughput and its paired ratios                                                                                             |
+  | `upper bound` | The run completed. Each other case.       | The latency is an upper bound and the throughput a lower bound. The paired ratios of a conclusive comparison stay usable (T5). A comparison with another run is no proof. |
+  | `none`        | The run did not complete.                 | Nothing. The measurements before the stop are records.                                                                                                                    |
+
+  | Condition of `reference`                                                                         | Source of the limit                          |
+  | ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+  | No long event is `disk-limited` (from V2 on, T5)                                                 | T5                                           |
+  | `environment.problems` is empty, and the commit has no local change                              | R2, R4                                       |
+  | The database is `reserved` at the start and the end                                              | R2                                           |
+  | The generator is `reserved` and can use no CPU of the database                                   | R3                                           |
+  | No other container with the label `eventlog.qa.run` at the start, at the end, or started between | R5, `alone`                                  |
+  | The label of the receipt, when the adapter gives it, is `alone`                                  | R5                                           |
+  | The neighbor CPU share is at most 5 % of one CPU                                                 | R5, S4 of RFC 0065                           |
+  | At most 5 package throttle events for each minute                                                | R5                                           |
+  | The other cgroups write at most 31,989,760 bytes and 920 operations for each 10 s of the run     | S3 of RFC 0065, as a mean over the run       |
+  | Each window has its WAL flush times and its disk counters                                        | T2: a disk that is not measured is not known |
+
+- **T2, the disk is measured.** Each window records:
+  - The WAL flushes of PostgreSQL and their time (`pg_stat_io`). `track_wal_io_timing` is on in
+    the benchmark container only. Each writer reports its counters before the window and after the
+    drain (`pg_stat_force_next_flush`), so the change is of the window.
+  - The device of the database, from `io.stat` of its cgroup, and the counters of that device in
+    `/proc/diskstats`: the writes, the flushes and their times. The generator reads them each
+    10 ms, and at the end of each late call. The read adds no work to the database.
+  - The writes and the CPU time of the other cgroups (`signalCounters`, RFC 0065).
+- **T3, the cost of the timing.** Before the templates, `pg_test_timing` gives the time of one
+  clock read in the container. `track_wal_io_timing` goes on only when that time is at most
+  100 ns. A commit makes about 4 reads (one write, one flush), so the cost is at most 0.4 µs,
+  0.05 % of the steady commit of 0.80 ms ("Probe of the first commit after an idle span"). Above
+  the limit, the timing stays off, the flush times are not known, and the class is `upper bound`.
+- **T4, attribution.** A long event (R1) is `disk-limited` when each of these is true:
+  - It has no error, or a time limit ended it: SQLSTATE 57014 or 55P03, or it is unfinished.
+  - At least 3 samples are in its open time. In more than half of them, the backend that it waits
+    for (or its own backend) waits for the WAL flush: `IO:WalSync` or `LWLock:WALWrite`.
+  - The device was slow in its open time, in its flushes or in its writes. Slow means a mean time
+    above 10 ms, and a total time of at least half of the open time. The largest commit in the two
+    probes of 2026-12-23 was 7.84 ms, and a commit has one write and one flush.
+  - When only the writes were slow, the database wrote less than half of the bytes of the device in
+    the window. Otherwise the writes of the database can be the cause.
+
+  The open time starts at the release of the fixture lock for a call that started before it. A
+  value that is not known gives no attribution. The samples alone are not sufficient: more WAL
+  from a change of the code also gives `IO:WalSync`, with many fast flushes. The attribution says
+  that the disk was slow. It does not say who made it slow.
+
+  Correction before the first run on sds-01: the first text of T4 (`b5bffc7`) read only the
+  flushes. A run on the workstation, a check of the mechanics and not a measurement, had 6 windows
+  with long events of 105 to 187 ms. In 21 of the 21 events, more than half of the samples waited
+  for the WAL flush. The flushes of the device took 0 to 5 ms, but its writes took 18 to 105 ms
+  each: other work wrote 54 to 134 MB in that time. A WAL flush also waits in this queue of writes.
+- **T5, status.** `status` of the report has one of these values:
+
+  | Status         | When                                                                    | Exit |
+  | -------------- | ----------------------------------------------------------------------- | ---- |
+  | `complete`     | Each window completed, with no `disk-limited` long event and no problem | 0    |
+  | `disk-limited` | Each window completed, and a long event is `disk-limited`               | 1    |
+  | `disk-limited` | A write failed, and each failed call of its window is `disk-limited`    | 1    |
+  | `not valid`    | Each window completed, and `environment.problems` is not empty          | 1    |
+  | `failed`       | Each other stop                                                         | 1    |
+
+  - A completed run with a `disk-limited` window exits 1, and its class is at most `upper bound`.
+    Its conclusive comparisons keep their paired ratios. This is the rule from V2 on. V1 started
+    with the earlier rule (`bf4b373`): exit 0, and the class `reference` was possible. V1 had no
+    `disk-limited` window, so the two rules give the same result for it.
+  - A write failure always exits 1 and has the class `none`. The attribution names its cause. It
+    never makes a pass.
+  - A comparison with a `disk-limited` window is inconclusive, in each class. No run replaces it.
+    This is a new reason, so the validity gets tighter.
+  - The paired ratios stay usable with neighbors, because the two sides of a pair run one after
+    the other on the same host, in alternating order. The spread limit of 20 % rejects a load that
+    changes between the pairs. Evidence: S2 (alone) and the test of the checkpoint (1.09 CPU of
+    neighbors) have the same 56 whole-write windows. With neighbors, the throughput of a window
+    was 0 to 17 % lower, 9 % at the median. The 5 median ratios with no held lock differ by at
+    most 1.3 %. The 2 ratios with a held lock differ by 5.9 % and 2.2 %.
+- **T6, comparison.** `BASELINE` is the only comparison of two latency runs. The report has
+  `historical_ajv.proof`: true only when the two runs have the class `reference`. Otherwise it is
+  false with the reasons, and the run prints "not a proof". A report with no class has no proof.
+- **T7, a request for a reference.** `make bench-latency CLASS=reference` (`--class reference`)
+  does not set the class. It refuses the start, with the reasons, when a condition of T1 that is
+  known then is false: the reservation, the generator, another QA container, or a local change.
+  It does not wait, and it takes no lock. A run that starts and does not get the class at the end
+  exits 1 with the reasons. The adapter refuses before the transfer when it sees a neighbor.
+
+### Why the cause search ends
+
+The search asked why a flush of sds-01 is slow. The answer changes no action that is available:
+a disk of its own is out, and no limit changes. T2 and T4 now measure each slow flush, so a report
+says when the disk limited it. If the cause is a neighbor, T1 gives the weaker class. If the disk is
+slow with no neighbor, T5 fails the run and does not give it the class `reference`. Thus a result
+does not need the cause.
+
+### Runs of the verification
+
+At most 3 latency runs through the adapter on sds-01, with the database on `7,15` and the
+generator on `6,14`:
+
+- **V1:** `--class reference`, with no other run. It passes the verification when the class agrees
+  with the evidence, also when the class is not `reference`.
+- **V2:** no `--class`, with a `bench` run on `4,12` and `5,13` as the neighbor. It uses the volume
+  of the cache `ref17`, the profile `capacity` and only the `append-`, `publish-` and
+  `lifecycle-history-` workloads. It starts first. The expected class is `upper bound`.
+- **V3:** only after a defect of the harness in V1 or V2. It does not replace a result that a
+  limit rejected.
+
+### Verification runs V1 and V2 (2026-12-25)
+
+Both runs used the adapter, with the database on `7,15`, the generator on `6,14` and the
+reservation active. V3 was not necessary. Times are UTC of 2026-12-24.
+
+- **V1: status `complete`, class `reference`, exit 0.** Commit `bf4b373` (tag `run/latency-v1`),
+  `latency --class reference`, 23:02 to 23:15, 12.7 minutes. Receipt `3df1bf8f`, label `alone`.
+  Report `latency/m21-v1-reference-2026-12-25.json`.
+  - 168 windows, no long event, 14 of 14 comparisons conclusive.
+  - The evidence: 0 CPU of neighbors, 0.9 package throttle events for each minute, and 222,048
+    bytes and 5.8 writes of other cgroups for each 10 s. A few seconds
+    before the start, the load average of the host was 9.07 with no QA container. `dockerd` and
+    `containerd` used the most CPU then. The cause of the load was not examined.
+- **V2: status `disk-limited`, class `upper bound`, exit 1, as T1 and T5 require.** Commit `f5bb12f`
+  (tag `run/latency-v2`), 23:32 to 23:45, 13.4 minutes. Receipt `7caa52f2`, label `with neighbors`.
+  Report `latency/m21-v2-neighbor-2026-12-25.json`.
+  - The neighbor was a `bench` run (receipt `196fd708`, report
+    `capacity/m21-v2-neighbor-2026-12-25.json`, 23:31 to 23:50). It built no template of `ref17`:
+    the seed version of the commit is the version in the volume, `8443691e`.
+  - Each write succeeded. 20 windows had 84 long events of 101 to 525 ms. 77 events in 17 windows
+    are `disk-limited`: 69 by slow writes and 8 by slow flushes of the device.
+  - 7 events have no attribution: 4 had fewer than 3 samples, because the window was at its limit of
+    100, and in 3 at most half of the samples waited for the flush.
+  - 7 of 14 comparisons are conclusive.
+  - The evidence: 0.90 CPU of neighbors, 30.8 package throttle events for each minute, and 718 MB
+    and 8,954 writes of other cgroups for each 10 s.
+
+| Value of a window (median / largest) | V1             | V2             |
+| ------------------------------------ | -------------- | -------------- |
+| Mean WAL flush, `pg_stat_io`         | 0.26 / 0.52 ms | 0.33 / 5.99 ms |
+| Mean flush of the device             | 0.24 / 0.27 ms | 0.27 / 3.65 ms |
+| Mean write of the device             | 0.13 / 0.16 ms | 0.17 / 6.86 ms |
+| p99 of the calls                     | 2.5 / 8.5 ms   | 3.7 / 30.8 ms  |
+| Reads of the device by the generator | 7 / 11 ms      | 10 / 32 ms     |
+
+- **The cause, for V2.** The slow WAL flushes came with the writes of a neighbor in the queue of the
+  device. Most of the time the flush command itself was fast. This does not show the cause of the
+  long events of the earlier runs alone (L1, S2): they have no counters of the device, and V1 had
+  no long event.
+- **The absolute values need the class.** A window of V2 had 1 to 93 % less throughput than the
+  same window of V1, 12 % at the median. The p99 has a value in 153 of the 168 windows of V2: the
+  others had fewer than 1000 calls.
+- **The paired ratios of the conclusive comparisons agree.** The 7 median ratios of V2 differ from
+  V1 by at most 3.7 %. The inconclusive ones differ by up to 35 % (`shared-4-held`, 1.668 against
+  1.239), and the validity rules rejected each of them.
+- **Cost of the instruments.** One clock read took 13.3 ns in V1 and 13.5 ns in V2. A read of the
+  device took 23 µs (V1, median), so 0.2 % of the window in the generator.
+
+| Resource | Configured limit                                       | Observed use (V1 / V2)                        |
+| -------- | ------------------------------------------------------ | --------------------------------------------- |
+| CPU      | Database `7,15`, no quota. Generator `6,14`, no quota. | Database 664 / 603 s, generator 48 / 47 s.    |
+| RAM      | Database 1 GiB, no swap. Generator 2 GiB.              | Database peak 237 MB in both, no limit event. |
+| Storage  | none                                                   | Reports of about 9 MB each.                   |
+| Time     | Adapter timeout 25 minutes                             | 12.7 / 13.4 minutes.                          |
+| I/O      | none                                                   | Database wrote 7.5 / 6.5 GB.                  |
+
+**Not verified:** a failed write with the attribution on a real run, and the refusal of
+`--class reference` by the adapter with a real neighbor. Unit tests cover both. The harness refused
+a reference on the workstation, with other QA containers.
+
 ## Host commands
 
 Each line is from the Ubuntu real-time guide and the systemd manual, changed for sds-01.
@@ -1354,7 +1541,7 @@ A question with no answer in 30 minutes takes its recommendation (rule of 2026-1
 | M18 | A local proof on the workstation: `make check-make-deep` and two short `make bench-micro` runs?                                                                                                                                                                                                                                              | Yes (2026-12-12). They prove the mechanics only, and they are not results.                                                                                                                                                                                                                                                                                                             |
 | M19 | What is change 10 of `due-drain`?                                                                                                                                                                                                                                                                                                            | After `retire`, the harness deletes the rows of the group from `consumer_queues`, `aggregates` and `log`, with the triggers off (2026-12-12).                                                                                                                                                                                                                                          |
 | M20 | A new rule for the memory mark, and a larger memory size for the cells with 100,000 rows and more?                                                                                                                                                                                                                                           | Partly (2026-12-16, issue #16). The mark says only "at the memory limit". The report gives the facts (limit events, refaults, reclaim, I/O, stall) apart from an interpretation. A new OOM kill fails a run. The memory calibration (RFC 0071, 2026-12-22): the capacity reference keeps 1 GiB. A cell of 10,000,000 rows was not measured.                                            |
-| M21 | The latency smoke on sds-01 shares the disk with other work, and its commits waited for the WAL flush (H1). What does a latency result need? Options: (a) a latency reference only with no other run on sds-01, (b) a disk of its own for the database (a change on sds-01), (c) label each latency result with neighbors as an upper bound. | Open (2026-12-23, item `latency-disk-decision`). Recommendation: (c) for the daily runs, and (a) for a reference. The cause of the slow WAL flushes is open ("Test of the checkpoint before each window").                                                                                                                                                                             |
+| M21 | The latency smoke on sds-01 shares the disk with other work, and its commits waited for the WAL flush (H1). What does a latency result need? Options: (a) a latency reference only with no other run on sds-01, (b) a disk of its own for the database (a change on sds-01), (c) label each latency result with neighbors as an upper bound. | (a) for a reference and (c) for each other run, computed by the harness (2026-12-24). The developer delegated the decision and did not review the details. (b) needs a host change, so it is out. The cause search ends ("Session of 2026-12-24: decision of M21, the disk of a latency result").                                                                                      |
 
 ## GitHub issues in review (2026-12-15)
 
