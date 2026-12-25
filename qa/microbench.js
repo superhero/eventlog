@@ -103,6 +103,7 @@ const STEPS = {
   'roots': 'the variants of the roots projection: the write cost of each append, the reads at 1 and 10 million events, and the wait that a new partition causes (RFC 0055)',
   'aggregates': 'variant E of the roots projection as built: the trigger cost of each append, alone and in a batch, and the reads at 1 and 10 million events (RFC 0055)',
   'attempt-checkpoint': 'the attempt checkpoint of option E2: a queue item with an appended checkpoint event and with a projected one, against no checkpoint and against one confirmation, and the cost of the projection trigger for items with no checkpoint (RFC 0057, question 5)',
+  'backpressure-limits': 'the lifecycle of a queued event through the entry points, with the routines before the backpressure limits, with the lineage in a group with no limits, and with all limits in a group with 100 ongoing events (RFC 0069)',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
@@ -1065,6 +1066,48 @@ BEGIN
 END;
 $micro$;`;
 const attemptCheckpointTriggerCreate = "CREATE TRIGGER qa_micro_on_attempt\n  AFTER INSERT ON log\n  FOR EACH ROW\n  WHEN (NEW.aggregate = 'qa-micro-attempt' AND NEW.event = 'attempt started')\n  EXECUTE FUNCTION qa_micro_on_attempt ();";
+
+// The backpressure limits (RFC 0069). Each operation is one queue item through the public entry
+// points: a publication, the confirmation and the finalization, each in its own transaction, as
+// a client sends them. So a row that a limited group updates in each call keeps no long
+// chain of versions. The session is the consumer.
+const backpressureProcedure = `CREATE PROCEDURE qa_micro_backpressure (design TEXT, group_name TEXT, operations INTEGER, INOUT item_us DOUBLE PRECISION DEFAULT NULL, INOUT publish_us DOUBLE PRECISION DEFAULT NULL, INOUT confirm_us DOUBLE PRECISION DEFAULT NULL, INOUT finalize_us DOUBLE PRECISION DEFAULT NULL)
+LANGUAGE plpgsql
+AS $micro$
+DECLARE
+  consumer NUMERIC := connections_current ();
+  moment TIMESTAMPTZ;
+  published NUMERIC;
+  appended NUMERIC;
+  publishing INTERVAL := INTERVAL '0';
+  confirming INTERVAL := INTERVAL '0';
+  finalizing INTERVAL := INTERVAL '0';
+BEGIN
+  FOR operation IN 1 .. operations LOOP
+    moment := pg_catalog.clock_timestamp();
+    CALL log_insert_and_queue_with_retry (group_name, '1', 'created', '1.0', '{}'::JSONB, published);
+    publishing := publishing + (pg_catalog.clock_timestamp() - moment);
+    COMMIT;
+    moment := pg_catalog.clock_timestamp();
+    CALL consumers_confirm_with_retry (group_name, published, appended);
+    confirming := confirming + (pg_catalog.clock_timestamp() - moment);
+    COMMIT;
+    moment := pg_catalog.clock_timestamp();
+    IF design = 'before' THEN
+      CALL qa_log_insert_with_retry_before ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (consumer), 'event_id', event_id_text (published)), appended);
+    ELSE
+      CALL consumers_finalize_with_retry (group_name, published, appended);
+    END IF;
+    finalizing := finalizing + (pg_catalog.clock_timestamp() - moment);
+    COMMIT;
+  END LOOP;
+  publish_us := EXTRACT(EPOCH FROM publishing) * 1000000 / operations;
+  confirm_us := EXTRACT(EPOCH FROM confirming) * 1000000 / operations;
+  finalize_us := EXTRACT(EPOCH FROM finalizing) * 1000000 / operations;
+  item_us := publish_us + confirm_us + finalize_us;
+END;
+$micro$;
+REVOKE ALL ON PROCEDURE qa_micro_backpressure FROM PUBLIC;`;
 
 // Idempotent events (RFC 0057, question 4). The appends of a round roll back at its end, so
 // each round sees the same tables. The first appends of a round are not timed.
@@ -4733,6 +4776,63 @@ WHERE
     }
     problems.push(...registrationBlock.problems.map(problem => `registration: ${problem}`));
   }
+  // The backpressure limits (RFC 0069, "Benchmark"). The group has a finalized history of 100,000
+  // events, and 100 ongoing events of this session, which the counts of a limited group read. Each
+  // design installs its routines, and writes and removes the row of the limits, before its round.
+  const backpressure = {};
+  if (selected.has('backpressure-limits'))
+  {
+    const operations = 400;
+    const group = 'qa-micro-limits';
+    const names = ['before', 'control', 'lineage', 'limited'];
+    const parts = ['item', 'publish', 'confirm', 'finalize'];
+    // A full run replaced the closed-connection check with a choice of designs.
+    await client.query(lineage);
+    const built = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('consumer_queues_assign_waiting(TEXT[],NUMERIC,TIMESTAMPTZ)'::REGPROCEDURE) || ';' || pg_catalog.pg_get_functiondef('consumers_confirm(TEXT,NUMERIC,NUMERIC,NUMERIC)'::REGPROCEDURE) || ';' AS definition;")).rows[0].definition;
+    const before = readFileSync(new URL('./backpressure-limits-before.sql', import.meta.url), 'utf8');
+    await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [group]);
+    await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [group]);
+    await client.query("CALL consumers_register_with_retry ($1, NULL);", [group]);
+    await client.query("BEGIN;");
+    await client.query("SET LOCAL session_replication_role = REPLICA;");
+    await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    n::TEXT,\n    'created',\n    '1.0',\n    '{}'::JSONB\n  FROM\n    generate_series(1, 100100) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event)\n  SELECT\n    $1,\n    seeded.event_id,\n    $1,\n    connections_current (),\n    pg_catalog.now() - INTERVAL '2 days',\n  pg_catalog.now() - INTERVAL '2 days',\n  CASE WHEN seeded.root::INTEGER <= 100000 THEN\n    pg_catalog.now() - INTERVAL '1 day'\n  END\nFROM\n  seeded;", [group]);
+    await client.query("COMMIT;");
+    // Autovacuum would change the statistics during the run (RFC 0035, method change 12).
+    for (const table of ['consumer_queues', 'consumer_group_limits'])
+    {
+      await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = FALSE);`);
+      await client.query(`VACUUM ANALYZE ${table};`);
+    }
+    // Commits wait for no WAL flush, so the flush time of the disk does not hide the routines.
+    await client.query("SET synchronous_commit = OFF;");
+    await client.query(before);
+    await client.query(backpressureProcedure);
+    for (const part of parts) rounds[`backpressure_${part}`] = Object.fromEntries(names.map(name => [name, []]));
+    for (let round = 0; round < 5 + ROUNDS; round++)
+    {
+      for (const name of balanced(names, round))
+      {
+        const old = name === 'before' || name === 'control';
+        await client.query(old ? before : built);
+        await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000);", [group]);
+        if (name !== 'limited') await client.query("DELETE FROM consumer_group_limits;");
+        await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
+        const times = (await client.query("CALL qa_micro_backpressure ($1, $2, $3, NULL, NULL, NULL, NULL);", [old ? 'before' : 'built', group, operations])).rows[0];
+        await client.query("DELETE FROM consumer_group_limits;");
+        if (round >= 5) for (const part of parts) rounds[`backpressure_${part}`][name].push(times[`${part}_us`]);
+      }
+    }
+    await client.query(built);
+    const facts = (await client.query("SELECT\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL)::INTEGER AS finalized,\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NULL)::INTEGER AS unfinished\nFROM\n  consumer_queues AS q\nWHERE\n  q.consumer_group_name = $1;", [group])).rows[0];
+    const expected = 100000 + (5 + ROUNDS) * names.length * operations;
+    if (facts.finalized !== expected || facts.unfinished !== 100) throw new Error(`backpressure-limits: the items did not finish: ${JSON.stringify(facts)}, expected ${expected} and 100`);
+    for (const part of parts) backpressure[`backpressure_${part}`] = summaries(rounds[`backpressure_${part}`]);
+    backpressure.backpressure_facts = { operations, ...facts };
+    for (const table of ['consumer_queues', 'consumer_group_limits']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    await client.query("DROP PROCEDURE qa_micro_backpressure;");
+    await client.query("DROP PROCEDURE qa_log_insert_with_retry_before;");
+    await client.query("RESET synchronous_commit;");
+  }
   const closedKeys = Object.keys(rounds).filter(key => key.startsWith('closed_'));
   const report = { kind: 'microbenchmark', started_at: started, completed_at: new Date().toISOString(), ...commit, steps: requested,
     host: { name: hostname(), cpu_model: cpus()[0]?.model ?? null, cpus: cpus().length },
@@ -4745,7 +4845,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...dueDrainReport, ...plv8ThreadsReport, ...instrumentReport, ...idleCommitReport, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...instrumentReport, ...idleCommitReport, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;
