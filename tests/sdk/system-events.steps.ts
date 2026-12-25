@@ -29,6 +29,16 @@ When('the {login} unpaces group {string}', async (world: SdkWorld, login: Login,
   await world.append(async () => sdk.unpaceConsumerGroup(await world.as(login), world.name(group)));
 });
 
+When('the {login} limits group {string} to {int} ongoing and {int} unfinished events for each consumer', async (world: SdkWorld, login: Login, group: string, ongoing: number, unfinished: number) =>
+{
+  await world.append(async () => sdk.limitConsumerGroup(await world.as(login), { consumerGroupName: world.name(group), consumerOngoing: ongoing, consumerUnfinished: unfinished }));
+});
+
+When('the {login} removes the limits of group {string}', async (world: SdkWorld, login: Login, group: string) =>
+{
+  await world.append(async () => sdk.unlimitConsumerGroup(await world.as(login), world.name(group)));
+});
+
 When('the {login} registers schedule {string} of event {string} to aggregate {string} with root {string}', async (world: SdkWorld, login: Login, schedule: string, event: string, aggregate: string, root: string) =>
 {
   await world.append(async () => sdk.registerSchedule(await world.as(login), {

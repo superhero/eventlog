@@ -64,6 +64,11 @@ BEGIN
           RAISE EXCEPTION 'only pacers can append %', event
             USING ERRCODE = 'insufficient_privilege', HINT = 'Pacing a group needs pacer_consumer_group.';
         END IF;
+        -- A limit reduces the work of a whole group too, and has a role of its own (RFC 0069).
+        IF aggregate = 'system consumer coordination' AND event IN ('consumer group limited', 'consumer group unlimited') AND NOT pg_catalog.pg_has_role(SESSION_USER, 'limiter_consumer_group', 'MEMBER') THEN
+          RAISE EXCEPTION 'only limiters can append %', event
+            USING ERRCODE = 'insufficient_privilege', HINT = 'Limiting a group needs limiter_consumer_group.';
+        END IF;
         -- A schedule publishes its event later, as the system, so it needs both the right to
         -- publish and its own role (ADR C04, RFC 0035).
         IF aggregate = 'system consumer coordination' AND event IN ('schedule registered', 'schedule removed') THEN
@@ -76,13 +81,16 @@ BEGIN
           RAISE EXCEPTION 'only the unregister entry point can append %', event
             USING ERRCODE = 'insufficient_privilege', HINT = 'Unregister with consumers_unregister_with_retry, which also reassigns unconfirmed work.';
         END IF;
-        IF aggregate = 'system consumer coordination' AND event IN ('consumer registered', 'event confirmed') THEN
-          RAISE EXCEPTION 'only the % entry point can append %', CASE WHEN event = 'consumer registered' THEN
+        IF aggregate = 'system consumer coordination' AND event IN ('consumer registered', 'event confirmed', 'event finalized') THEN
+          RAISE EXCEPTION 'only the % entry point can append %', CASE event
+            WHEN 'consumer registered' THEN
               'register'
-            ELSE
+            WHEN 'event confirmed' THEN
               'confirm'
+            ELSE
+              'finalize'
             END, event
-            USING ERRCODE = 'insufficient_privilege', HINT = 'Use consumers_register_with_retry or consumers_confirm_with_retry, which also assign waiting work.';
+            USING ERRCODE = 'insufficient_privilege', HINT = 'Use consumers_register_with_retry, consumers_confirm_with_retry or consumers_finalize_with_retry, which also assign waiting work.';
         END IF;
         IF aggregate = 'system consumer coordination' AND event IN ('event queued', 'event assigned') THEN
           RAISE EXCEPTION 'only a publication can append %', event
@@ -121,8 +129,9 @@ BEGIN
           -- The system queues the work of the group "index builder", and the builder gives the
           -- definition of each item to pg_cron, which runs it as the owner. A subscription of that
           -- group would let a client run any SQL as the owner (ADR C04, RFC 0031). The system
-          -- needs no subscription for it, so the name is refused for everyone.
-          IF event = 'consumer group subscription registered' AND expected_root = 'index builder' THEN
+          -- needs no subscription for it, so the name is refused for everyone. A limit could stop
+          -- the builds, because the builder finalizes with no assignment pass (RFC 0069).
+          IF event IN ('consumer group subscription registered', 'consumer group limited') AND expected_root = 'index builder' THEN
             RAISE EXCEPTION 'consumer group % is reserved for the system', expected_root
               USING ERRCODE = 'insufficient_privilege', HINT = 'The index builder is the only consumer of this group. Use a different name.';
           END IF;
@@ -142,9 +151,10 @@ BEGIN
           event_id := aggregate_root_event_id (aggregate, root, event);
         END IF;
         -- The pacer steps only paced groups, so an unpaced group gets its waiting work here, as
-        -- after a registration (developer). The projection only removes the pace, so a replay
-        -- assigns nothing (ADR B02).
-        IF aggregate = 'system consumer coordination' AND event = 'consumer group unpaced' THEN
+        -- after a registration (developer). A change of the limits can free slots, so it does the
+        -- same (RFC 0069). The projections only change the pace or the limits, so a replay assigns
+        -- nothing (ADR B02).
+        IF aggregate = 'system consumer coordination' AND event IN ('consumer group unpaced', 'consumer group limited', 'consumer group unlimited') THEN
           PERFORM
             consumer_queues_assign_waiting (ARRAY[normalize_lowercased_text (event_body ->> 'consumer_group_name')]);
         END IF;

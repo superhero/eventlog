@@ -85,14 +85,13 @@ export async function validateDeadLetterSnapshot(client, connectionUri)
     await Promise.all([writer.connect(), late.connect(), closing.connect()]);
     const closingPid = (await closing.query('SELECT pg_backend_pid() AS pid;')).rows[0].pid;
     await closing.query("CALL consumers_register_with_retry ('qa-dl-rr', NULL);");
-    const consumerId = (await client.query("SELECT\n  consumer_id\nFROM\n  consumers\nWHERE\n  consumer_group_name = 'qa-dl-rr';")).rows[0].consumer_id;
     const eventId = (await publish(writer)).rows[0].event_id;
     await closing.query("CALL consumers_confirm_with_retry ('qa-dl-rr', $1::NUMERIC, NULL);", [eventId]);
 
     // The late publisher takes its snapshot. Then the consumer finalizes and its connection closes.
     await late.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     await late.query('SELECT 1');
-    await closing.query("CALL log_insert_with_retry ('system consumer coordination', 'qa-dl-rr', 'event finalized', '1.0', jsonb_build_object('event_id', $1::TEXT, 'consumer_group_name', 'qa-dl-rr'::TEXT, 'consumer_id', $2::TEXT), NULL);", [eventId, consumerId]);
+    await closing.query("CALL consumers_finalize_with_retry ('qa-dl-rr', $1::NUMERIC, NULL);", [eventId]);
     await closing.end();
     const deadline = Date.now() + 5000;
     while ((await client.query("SELECT\n  1\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  pid = $1;", [closingPid])).rowCount && Date.now() < deadline) await delay(25);

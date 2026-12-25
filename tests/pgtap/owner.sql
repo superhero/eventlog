@@ -92,7 +92,7 @@ SELECT
   );
 RESET ROLE;
 SELECT
-  is_empty ($$SELECT role FROM pg_catalog.unnest(ARRAY['writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting']) AS role WHERE pg_catalog.pg_has_role('owner_log', role, 'MEMBER')$$, 'the owner is not a member of a permission role');
+  is_empty ($$SELECT role FROM pg_catalog.unnest(ARRAY['writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting']) AS role WHERE pg_catalog.pg_has_role('owner_log', role, 'MEMBER')$$, 'the owner is not a member of a permission role');
 -- A structure event runs its definition with the rights of the owner, so a deriver cannot
 -- get more rights through an event (ADR B04, ADR C04).
 SELECT

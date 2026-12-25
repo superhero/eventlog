@@ -93,26 +93,22 @@ SELECT
   results_eq ($$SELECT pg_temp.qa_waiting_owner (n) FROM qa_waiting WHERE n > 1 ORDER BY n$$, $$VALUES ('1000000000225'::NUMERIC), (NULL), (NULL)$$, 'a confirmation assigns the next waiting work, and a new publication waits behind older work');
 DO $$
 DECLARE
-  progress JSONB := jsonb_build_object
+  finalized NUMERIC :=
   (
-    'event_id', event_id_text
-    (
-      (
-        SELECT
-        event_id
-        FROM qa_waiting
-        WHERE
-        n = 1
-      )
-    ), 'consumer_group_name', 'qa-waiting', 'consumer_id', '1000000000225'
+    SELECT
+      event_id
+    FROM
+      qa_waiting
+    WHERE
+      n = 1
   );
   appended NUMERIC;
 BEGIN
-  CALL log_insert ('system consumer coordination', 'qa-waiting', 'event finalized', '1.0', progress, appended, '1000000000225');
+  CALL consumers_finalize ('qa-waiting', '1000000000225', finalized, appended);
 END;
 $$;
 SELECT
-  results_eq ($$SELECT pg_temp.qa_waiting_owner (3)$$, ARRAY[NULL]::NUMERIC[], 'a finalization assigns nothing');
+  results_eq ($$SELECT pg_temp.qa_waiting_owner (3)$$, ARRAY[NULL]::NUMERIC[], 'a finalization assigns nothing in a group with no limits');
 CALL consumers_register ('qa-waiting', '1000000000226');
 SELECT
   results_eq ($$SELECT pg_temp.qa_waiting_owner (n) FROM qa_waiting WHERE n > 2 ORDER BY n$$, $$VALUES ('1000000000226'::NUMERIC), (NULL)$$, 'a second consumer gets the next waiting work');

@@ -129,8 +129,8 @@ Put the helper in a file of your service, for example `saga-step.ts`:
 import pg from 'pg';
 import
 {
-  completeNotification, connectionsIdentify, consumersConfirmWithRetry, consumersRegisterWithRetry,
-  finalizeEvent, listen, UnassignedWorkError,
+  completeNotification, connectionsIdentify, consumersConfirmWithRetry, consumersFinalizeWithRetry,
+  consumersRegisterWithRetry, listen, UnassignedWorkError,
 } from '@eventlog/sdk';
 import type { CompleteNotification, LogEvent } from '@eventlog/sdk';
 
@@ -154,7 +154,7 @@ export async function startStep(consumerGroupName: string, reader: pg.Pool, step
   consumer.on('end', () => stop(new Error('the connection of the consumer ended')));
 
   await consumer.connect();
-  const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
+  const { channel } = await connectionsIdentify(consumer);
 
   // Runs a task after the earlier tasks.
   let queue = Promise.resolve();
@@ -195,7 +195,7 @@ export async function startStep(consumerGroupName: string, reader: pg.Pool, step
         throw error;
       }
       await step(work);
-      await finalizeEvent(consumer, { consumerGroupName, eventId: work.eventId, consumerId });
+      await consumersFinalizeWithRetry(consumer, consumerGroupName, work.eventId);
     });
   }, stop, onUnregistered);
   await consumersRegisterWithRetry(consumer, consumerGroupName);

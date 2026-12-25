@@ -135,6 +135,7 @@ SELECT
 CREATE ROLE qa_channel_reader LOGIN;
 GRANT deriver_log TO qa_channel_reader;
 GRANT indexer_log TO qa_channel_reader;
+GRANT limiter_consumer_group TO qa_channel_reader;
 GRANT pacer_consumer_group TO qa_channel_reader;
 GRANT publisher_log TO qa_channel_reader;
 GRANT reader_aggregate TO qa_channel_reader;
@@ -203,6 +204,7 @@ INSERT INTO qa_reads (ROUTINE, arguments)
 ('statistics_read_log_growth', ''),
 ('statistics_read_paces', ''),
 ('structure_read_contracts', ''),
+('structure_read_limits', ''),
 ('structure_read_paces', ''),
 ('structure_read_subscriptions', ''),
 ('system_settings_read', '');

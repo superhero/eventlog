@@ -287,6 +287,41 @@ INSERT INTO log (aggregate, root, event, version, event_body)
     }
   }'::JSONB);
 INSERT INTO log (aggregate, root, event, version, event_body)
+  VALUES ('system contract', 'system consumer coordination.consumer group limited.1.0', 'contract registered', '1.0', '{
+    "aggregate": "system consumer coordination",
+    "event": "consumer group limited",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["consumer_group_name"],
+      "minProperties": 2,
+      "properties": {
+        "consumer_group_name": {"type": "string", "minLength": 1},
+        "consumer_unconfirmed": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "consumer_ongoing": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "consumer_unfinished": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "group_unconfirmed": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "group_ongoing": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "group_unfinished": {"type": "integer", "minimum": 1, "maximum": 1000}
+      },
+      "additionalProperties": false
+    }
+  }'::JSONB);
+INSERT INTO log (aggregate, root, event, version, event_body)
+  VALUES ('system contract', 'system consumer coordination.consumer group unlimited.1.0', 'contract registered', '1.0', '{
+    "aggregate": "system consumer coordination",
+    "event": "consumer group unlimited",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["consumer_group_name"],
+      "properties": {
+        "consumer_group_name": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  }'::JSONB);
+INSERT INTO log (aggregate, root, event, version, event_body)
   VALUES ('system contract', 'system consumer coordination.schedule registered.1.0', 'contract registered', '1.0', '{
     "aggregate": "system consumer coordination",
     "event": "schedule registered",

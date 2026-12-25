@@ -21,7 +21,8 @@ Feature: Publish stored events to consumer groups
   "consumer_ids"}. Projections build consumer_queues from those events.
   A free consumer is online and has no unconfirmed work in the group. Each group's waiting events go to free
   consumers oldest publication first, after each publication, registration, confirmation and unregister (RFC 0023).
-  Consumers append "event finalized" with {"event_id", "consumer_group_name", "consumer_id"}.
+  "event finalized" has the same body as "event confirmed", and is the event of
+  consumers_finalize_with_retry. In a group with limits, the assignment also runs after it (RFC 0069).
   An unregister appends one "event released" with {"event_id", "consumer_group_name", "consumer_id"} for each
   event that the consumer has not confirmed.
   An operator with reader_consumer_queue reads the queue through four lists: consumer_queue_read_ongoing,
@@ -76,7 +77,7 @@ Feature: Publish stored events to consumer groups
   Scenario: The queue statements keep their index plans when an analyzed empty queue grows
     Given consumer_queues was analyzed while it was empty
     And one session published, confirmed, finalized, released, expired, recovered and dead-lettered work, so it keeps its plans
-    When 30000 rows of history and 10000 waiting rows are added, with no analyze
+    When 40000 rows of history and 10000 waiting rows are added, with no analyze
     And the session runs each path again, with its kept plans, with custom plans and with generic plans
     Then no path reads consumer_queues with a sequential scan
     And no path reads all rows of a group, or the waiting work of all groups
@@ -398,7 +399,7 @@ Feature: Publish stored events to consumer groups
       Given an event is assigned to a consumer in group "billing"
       When that consumer, on the connection that registered it, confirms the event for the group
       Then the queue entry's confirmation time equals the timestamp in that event ID
-      When it appends "event finalized" for the same event and group
+      When it finalizes the same event for the group
       Then the queue entry's finalization time equals the timestamp in that event ID
 
     @pgtap:queue-events
@@ -430,8 +431,8 @@ Feature: Publish stored events to consumer groups
       Then it gets the oldest waiting event of the group
 
     @pgtap:queue-waiting
-    Scenario: A finalization assigns nothing
-      Given a consumer has confirmed work and the group has waiting events
+    Scenario: A finalization assigns nothing in a group with no limits
+      Given a consumer has confirmed work, the group has waiting events, and the group has no limits
       When it finalizes that work
       Then the waiting events keep no consumer
 
@@ -447,6 +448,11 @@ Feature: Publish stored events to consumer groups
       When the event writer appends "event confirmed" through log_insert_with_retry
       Then the call raises SQLSTATE 42501
       And no queue entry changes
+
+    @pgtap:backpressure-limits
+    Scenario: The append entry point rejects "event finalized"
+      When the event writer appends "event finalized" through log_insert_with_retry
+      Then the call raises SQLSTATE 42501, because that call runs no assignment pass
 
   Rule: An unregister hands back the work that the consumer did not confirm
 

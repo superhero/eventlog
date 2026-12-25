@@ -5,6 +5,7 @@ export const logins = {
   publisher: ['publisher_log'],
   consumer: ['writer_log'],
   pacer: ['writer_log', 'pacer_consumer_group'],
+  limiter: ['writer_log', 'limiter_consumer_group'],
   scheduler: ['publisher_log', 'scheduler_log'],
   reader: ['reader_log', 'reader_consumer_queue'],
   indexer: ['indexer_log'],

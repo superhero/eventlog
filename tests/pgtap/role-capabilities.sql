@@ -133,11 +133,11 @@ SELECT
     'acl_none can execute no application routine');
 SELECT
   IS (pg_temp.qa_executable ('acl_writer'),
-    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
+    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_finalize_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
     'acl_writer can execute only the routines of writer_log');
 SELECT
   IS (pg_temp.qa_executable ('acl_publisher'),
-    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry', 'log_insert_and_queue_due_with_retry', 'log_insert_and_queue_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
+    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_finalize_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry', 'log_insert_and_queue_due_with_retry', 'log_insert_and_queue_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
     'acl_publisher can execute only the routines of publisher_log');
 SELECT
   IS (pg_temp.qa_executable ('acl_reader'),
@@ -145,7 +145,7 @@ SELECT
     'acl_reader can execute only the routines of reader_log');
 SELECT
   IS (pg_temp.qa_executable ('acl_combined'),
-    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'event_read', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry', 'log_insert_and_queue_due_with_retry', 'log_insert_and_queue_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
+    ARRAY['connections_current', 'connections_identify', 'consumer_queue_read_groups', 'consumers_confirm_with_retry', 'consumers_finalize_with_retry', 'consumers_handle_dead_letter_with_retry', 'consumers_register_with_retry', 'consumers_unregister_other_with_retry', 'consumers_unregister_with_retry', 'event_read', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry', 'log_insert_and_queue_due_with_retry', 'log_insert_and_queue_with_retry', 'log_insert_batch_with_retry', 'log_insert_with_retry'],
     'acl_combined can execute the routines of its three roles');
 -- No login writes plv8 code. In plv8 3.2.4 a plv8.prepare after a call of a SECURITY DEFINER
 -- plv8 routine, in one DO block, stops the server process (RFC 0059).

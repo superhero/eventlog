@@ -1,4 +1,3 @@
-import type { ClientBase } from 'pg';
 import { logInsertBatchWithRetry, logInsertWithRetry } from './routines.js';
 import type { JsonValue, Queryable } from './routines.js';
 
@@ -152,6 +151,51 @@ export function unpaceConsumerGroups(db: Queryable, consumerGroupNames: string[]
   return appendBatch(db, coordination, 'consumer group unpaced', consumerGroupNames.map(name => ({ root: normalizeName(name), body: { consumer_group_name: name } })));
 }
 
+// The limits of the work that a consumer group holds (RFC 0069). Each is 1 to 1000. Unconfirmed
+// work is assigned and not confirmed, ongoing work is confirmed and not finished, and unfinished
+// work is both.
+export interface LimitRegistration
+{
+  consumerGroupName: string;
+  // For each consumer of the group. Without consumerUnconfirmed, it is 1.
+  consumerUnconfirmed?: number;
+  consumerOngoing?: number;
+  consumerUnfinished?: number;
+  // For the whole group.
+  groupUnconfirmed?: number;
+  groupOngoing?: number;
+  groupUnfinished?: number;
+}
+
+const limitBody = (limits: LimitRegistration): { [key: string]: JsonValue | undefined } => ({
+  consumer_group_name: limits.consumerGroupName, consumer_unconfirmed: limits.consumerUnconfirmed, consumer_ongoing: limits.consumerOngoing, consumer_unfinished: limits.consumerUnfinished,
+  group_unconfirmed: limits.groupUnconfirmed, group_ongoing: limits.groupOngoing, group_unfinished: limits.groupUnfinished,
+});
+
+// Needs limiter_consumer_group, and writer_log or publisher_log. It replaces all limits of the
+// group: a limit that is left out is no limit. At least one limit is necessary. The group cannot be
+// "index builder".
+export function limitConsumerGroup(db: Queryable, limits: LimitRegistration): Promise<string>
+{
+  return append(db, coordination, normalizeName(limits.consumerGroupName), 'consumer group limited', limitBody(limits));
+}
+
+export function limitConsumerGroups(db: Queryable, limits: LimitRegistration[]): Promise<string[]>
+{
+  return appendBatch(db, coordination, 'consumer group limited', limits.map(item => ({ root: normalizeName(item.consumerGroupName), body: limitBody(item) })));
+}
+
+// Removes all limits of the group. Each consumer keeps the limit of one unconfirmed event.
+export function unlimitConsumerGroup(db: Queryable, consumerGroupName: string): Promise<string>
+{
+  return append(db, coordination, normalizeName(consumerGroupName), 'consumer group unlimited', { consumer_group_name: consumerGroupName });
+}
+
+export function unlimitConsumerGroups(db: Queryable, consumerGroupNames: string[]): Promise<string[]>
+{
+  return appendBatch(db, coordination, 'consumer group unlimited', consumerGroupNames.map(name => ({ root: normalizeName(name), body: { consumer_group_name: name } })));
+}
+
 export interface Schedule
 {
   scheduleName: string;
@@ -195,17 +239,6 @@ export function removeSchedule(db: Queryable, scheduleName: string): Promise<str
 export function removeSchedules(db: Queryable, scheduleNames: string[]): Promise<string[]>
 {
   return appendBatch(db, coordination, 'schedule removed', scheduleNames.map(name => ({ root: normalizeName(name), body: { schedule_name: name } })));
-}
-
-// Call it on the consumer's connection, after the confirmation, when the work is done.
-export function finalizeEvent(db: ClientBase, work: { consumerGroupName: string; eventId: string; consumerId: string }): Promise<string>
-{
-  return append(db, coordination, normalizeName(work.consumerGroupName), 'event finalized', { event_id: work.eventId, consumer_group_name: work.consumerGroupName, consumer_id: work.consumerId });
-}
-
-export function finalizeEvents(db: ClientBase, works: { consumerGroupName: string; eventId: string; consumerId: string }[]): Promise<string[]>
-{
-  return appendBatch(db, coordination, 'event finalized', works.map(work => ({ root: normalizeName(work.consumerGroupName), body: { event_id: work.eventId, consumer_group_name: work.consumerGroupName, consumer_id: work.consumerId } })));
 }
 
 export type StructureEvent =

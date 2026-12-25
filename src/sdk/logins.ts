@@ -13,8 +13,8 @@ import { query } from './serial.js';
 
 // The permission roles of sql/0-roles.sql (ADR C04). owner_log is not a permission role.
 export const permissionRoles = [
-  'deriver_log', 'indexer_log', 'pacer_consumer_group', 'publisher_log', 'reader_aggregate', 'reader_consumer_queue',
-  'reader_log', 'reader_statistics', 'reader_structure', 'scheduler_log', 'writer_log', 'writer_profile', 'writer_setting',
+  'deriver_log', 'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'publisher_log', 'reader_aggregate',
+  'reader_consumer_queue', 'reader_log', 'reader_statistics', 'reader_structure', 'scheduler_log', 'writer_log', 'writer_profile', 'writer_setting',
 ] as const;
 
 export type PermissionRole = typeof permissionRoles[number];

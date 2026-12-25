@@ -105,7 +105,7 @@ function progress(id, eventId, group)
     try
     {
       await consumer.connection.query("CALL consumers_confirm_with_retry ($1, $2::NUMERIC, NULL);", [group, eventId]);
-      if (active.lifecycle) await consumer.connection.query("CALL log_insert_with_retry ('system consumer coordination', $1::TEXT, 'event finalized', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT, 'event_id', $3::TEXT), NULL);", [group, id, eventId]);
+      if (active.lifecycle) await consumer.connection.query("CALL consumers_finalize_with_retry ($1, $2::NUMERIC, NULL);", [group, eventId]);
       // The client time at which the calls of the consumer returned. With no lifecycle no
       // "event finalized" exists, so it is not a finalization. The lifecycle report reads the
       // log, never this marker (issue #24).

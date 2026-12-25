@@ -1,8 +1,8 @@
 // The logins of the portal tests. Each password is "qa-only". The administrator has CREATEROLE
 // and the ADMIN option on the permission roles, without their rights (RFC 0051).
 export const permissionRoles = [
-  'deriver_log', 'indexer_log', 'pacer_consumer_group', 'publisher_log', 'reader_aggregate', 'reader_consumer_queue',
-  'reader_log', 'reader_statistics', 'reader_structure', 'scheduler_log', 'writer_log', 'writer_profile', 'writer_setting',
+  'deriver_log', 'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'publisher_log', 'reader_aggregate',
+  'reader_consumer_queue', 'reader_log', 'reader_statistics', 'reader_structure', 'scheduler_log', 'writer_log', 'writer_profile', 'writer_setting',
 ];
 
 export const logins = {

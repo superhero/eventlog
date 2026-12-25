@@ -10,7 +10,7 @@ Feature: Access control through permission roles
   reader_structure reads the contracts, subscriptions and paces, reader_aggregate reads the roots
   and the events of a root, reader_statistics reads the statistics (RFC 0051, admin-reads.feature),
   deriver_log appends structure events, indexer_log schedules concurrent
-  index builds (RFC 0031), pacer_consumer_group paces consumer groups, and scheduler_log
+  index builds (RFC 0031), pacer_consumer_group paces and limiter_consumer_group limits consumer groups, and scheduler_log
   registers schedules (RFC 0035). The last two add to a writer or a publisher, and grant nothing alone.
   writer_profile saves and reads the own profile (RFC 0051, admin-reads.feature).
   writer_setting changes and reads the settings of the system (RFC 0058, system-settings.feature).
@@ -18,7 +18,8 @@ Feature: Access control through permission roles
   Permission roles are never granted to each other. Each login is granted the roles it needs.
   Contracts, subscriptions and consumers are system events, appended through the append entry point.
   Writers and publishers also call the consumer entry points consumers_register_with_retry,
-  consumers_confirm_with_retry, consumers_unregister_with_retry and consumers_handle_dead_letter_with_retry.
+  consumers_confirm_with_retry, consumers_finalize_with_retry, consumers_unregister_with_retry and
+  consumers_handle_dead_letter_with_retry.
   Structure events and deriver_log are covered in structure-from-events.feature.
   Connecting to the database does not itself grant access to application data or routines.
   Each scenario starts with an isolated database and separate login connections.
@@ -33,8 +34,8 @@ Feature: Access control through permission roles
 
   Background:
     Given writer_log, publisher_log, reader_log, reader_consumer_queue, reader_aggregate,
-      reader_statistics, reader_structure, deriver_log, indexer_log, pacer_consumer_group,
-      scheduler_log, writer_profile and writer_setting are NOLOGIN permission roles
+      reader_statistics, reader_structure, deriver_log, indexer_log, limiter_consumer_group,
+      pacer_consumer_group, scheduler_log, writer_profile and writer_setting are NOLOGIN permission roles
     And no permission role is a member of another permission role
     And these ordinary LOGIN INHERIT users exist with no direct application grants:
       | user          | permission roles                                                 |

@@ -170,6 +170,21 @@ every payload form it can be sent.
        '{"consumer_group_name": "billing", "events": 5, "seconds": 1}'::JSONB, NULL);
      ```
 
+   - **Backpressure limits.** A limited group holds at most a set number of unconfirmed, ongoing
+     and unfinished events, for each consumer and for the group, each from 1 to 1000 (RFC 0069).
+     They apply together with the pace. Limits need `limiter_consumer_group`, with `writer_log` or
+     `publisher_log`. An event replaces all limits of the group, and "consumer group unlimited"
+     removes them:
+
+     ```sql
+     CALL log_insert_with_retry('system consumer coordination', 'billing', 'consumer group limited', '1.0',
+       '{"consumer_group_name": "billing", "consumer_ongoing": 4, "consumer_unfinished": 5}'::JSONB, NULL);
+     ```
+
+     When a limit of the ongoing work is full, a confirmation raises SQLSTATE 53400 and stores
+     nothing. The event stays with the consumer. Do not start its work. Confirm it again after
+     your own finalization, or after a pause. The SDK function `confirmWhenAdmitted` does this.
+     Do not hold a transaction or a handler that must finalize while you wait.
    - **Due work.** A publisher can give a due time, the earliest time of the assignment, and
      an optional deadline, the latest. Due work is never assigned before its time. After it,
      the pacer assigns it in event order with the group's other work, within the pace:
@@ -205,15 +220,15 @@ every payload form it can be sent.
 
    ```sql
    CALL consumers_confirm_with_retry('billing', '<event_id>', NULL);
-   CALL log_insert_with_retry('system consumer coordination', 'billing', 'event finalized', '1.0',
-     '{"event_id": "<event_id>", "consumer_group_name": "billing", "consumer_id": "4711"}'::JSONB, NULL);
+   CALL consumers_finalize_with_retry('billing', '<event_id>', NULL);
    ```
 
    Each call raises an error if the event is not assigned to this consumer in that group,
    if another connection calls it, if the event is already confirmed or finalized, or if you
    finalize before you confirm. A consumer gets its next event in a group only after it
-   confirms the current one (RFC 0023). Confirm early, because the confirmation sends the
-   next event. The append entry point rejects `event confirmed`.
+   confirms the current one (RFC 0023), if its group has no backpressure limits (step 6).
+   Confirm early, because the confirmation sends the next event. The append entry point rejects
+   `event confirmed` and `event finalized`.
 
    Start the work only after the confirmation commits. If the connection closes first, the
    event goes back to the group (with `NO_RECOVERY`, it becomes a dead letter), so the work

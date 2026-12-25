@@ -43,6 +43,18 @@ Feature: Append system events with the SDK helpers
     When the writer paces group "billing" to 5 events in 1 second
     Then the call fails with SQLSTATE "42501"
 
+  Scenario: A limiter limits a group, and removes the limits
+    Given the writer subscribes group "billing" to aggregate "invoice" and event "sent"
+    When the limiter limits group "billing" to 1 ongoing and 2 unfinished events for each consumer
+    Then the SDK returns an event ID
+    When the limiter removes the limits of group "billing"
+    Then the SDK returns an event ID
+
+  Scenario: A writer cannot limit a group
+    Given the writer subscribes group "billing" to aggregate "invoice" and event "sent"
+    When the writer limits group "billing" to 1 ongoing and 2 unfinished events for each consumer
+    Then the call fails with SQLSTATE "42501"
+
   Scenario: A scheduler registers and removes a schedule
     When the scheduler registers schedule "Daily  Report" of event "sent" to aggregate "invoice" with root "daily"
     And the reader reads the event

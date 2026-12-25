@@ -28,10 +28,10 @@ so every write and failure can be traced to who made it.
      SELECT * FROM event_read ('<event_id>');
      ```
 
-   - `pacer_consumer_group` paces consumer groups, and `scheduler_log` registers
-     and removes schedules (RFC 0035). Each adds to another role and grants nothing alone:
-     a pacer also needs the writer or the publisher role, and a scheduler the publisher
-     role (SOP 0010).
+   - `pacer_consumer_group` paces consumer groups, `limiter_consumer_group` sets their
+     backpressure limits (RFC 0069), and `scheduler_log` registers and removes schedules
+     (RFC 0035). Each adds to another role and grants nothing alone: a pacer and a limiter also
+     need the writer or the publisher role, and a scheduler the publisher role (SOP 0010).
 
    For example, a consumer that fetches large notifications needs the writer and the
    reader role. A producer that only appends needs only the writer role.

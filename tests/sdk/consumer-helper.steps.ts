@@ -130,11 +130,7 @@ async function handle(
     {
       const work = await sdk.completeNotification(context.client, context.client, notification);
       await sdk.consumersConfirmWithRetry(context.client, state.group, work.eventId);
-      await sdk.finalizeEvent(context.client, {
-        consumerGroupName: state.group,
-        eventId: work.eventId,
-        consumerId: context.consumerId,
-      });
+      await sdk.consumersFinalizeWithRetry(context.client, state.group, work.eventId);
       return;
     }
     case 'hold':
@@ -155,11 +151,7 @@ async function handle(
           throw new Error('the handler failed after its stop signal');
         return;
       }
-      await sdk.finalizeEvent(context.client, {
-        consumerGroupName: state.group,
-        eventId: notification.eventId,
-        consumerId: context.consumerId,
-      });
+      await sdk.consumersFinalizeWithRetry(context.client, state.group, notification.eventId);
       return;
     }
     // A hung handler: it confirms, and then ignores its stop signal. Only the end of the
@@ -177,7 +169,7 @@ async function handle(
       // Only the first attempt runs the long statement. The next attempt finalizes, so the
       // stop at the end of the scenario does not wait for it.
       if (notification.attempt === 1) await context.client.query('SELECT pg_catalog.pg_sleep (600)');
-      else await sdk.finalizeEvent(context.client, { consumerGroupName: state.group, eventId: notification.eventId, consumerId: context.consumerId });
+      else await sdk.consumersFinalizeWithRetry(context.client, state.group, notification.eventId);
       return;
     case 'fail':
       throw new Error('the handler failed');

@@ -14,9 +14,11 @@ Feature: Read the state of the log with the SDK
 
   Scenario: The administrator reads the structure
     When the pacer paces group "billing" to 5 events in 60 seconds
+    And the limiter limits group "billing" to 1 ongoing and 2 unfinished events for each consumer
     Then the administrator reads the contract "placed" 1.0 of aggregate "order", in the format json-schema, not idempotent
     And the administrator reads the subscription of group "billing" to aggregate "order", event "placed" and version "1.0", with recovery mode "ACK_RECOVERY" and limit 3
     And the administrator reads the pace of group "billing": 5 events in 60 seconds
+    And the administrator reads the limits of group "billing": 1 ongoing and 2 unfinished events for each consumer
     And the administrator reads the consumer of group "billing" as online, with the login "consumer"
 
   Scenario: The administrator saves its profile and reads it back

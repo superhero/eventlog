@@ -27,10 +27,11 @@ Feature: Reads for the admin portal
       And the system contracts are in the list
 
     @pgtap:admin-reads
-    Scenario: Read the subscriptions and the paces
-      When the administrator calls structure_read_subscriptions and structure_read_paces
+    Scenario: Read the subscriptions, the paces and the limits
+      When the administrator calls structure_read_subscriptions, structure_read_paces and structure_read_limits
       Then each subscription has its group and its aggregate, event and version patterns
       And each paced group has its events and its seconds
+      And each limited group has its limits, and null for a limit that is not set
 
   Rule: The consumer read shows only the online consumers
 
@@ -166,7 +167,7 @@ Feature: Reads for the admin portal
 
     @pgtap:admin-reads
     Scenario: Only the role of a read can execute it
-      Then only reader_structure can execute structure_read_contracts, structure_read_subscriptions and structure_read_paces
+      Then only reader_structure can execute structure_read_contracts, structure_read_subscriptions, structure_read_paces and structure_read_limits
       And only reader_consumer_queue can execute consumer_queue_read_consumers
       And only reader_aggregate can execute aggregate_read_roots and aggregate_read_events
       And only reader_statistics can execute the five statistics reads

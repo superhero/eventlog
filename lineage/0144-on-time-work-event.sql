@@ -4,7 +4,8 @@
 -- trigger on log tests its WHEN clause on every append. Six triggers cost about
 -- 5 % of a lifecycle cycle, so the six events share one (RFC 0035, measurement). A handled
 -- dead letter is rare too, so it shares the trigger (RFC 0029), and so does a recovery, which
--- only the closure of a connection appends (RFC 0057).
+-- only the closure of a connection appends (RFC 0057). The two events of the limits of a group
+-- are rare in the same way (RFC 0069).
 CREATE FUNCTION on_time_work_event ()
   RETURNS TRIGGER
   LANGUAGE plpgsql
@@ -34,6 +35,12 @@ BEGIN
   ELSIF NEW.event = 'event recovered' THEN
     PERFORM
       on_event_recovered (NEW);
+  ELSIF NEW.event = 'consumer group limited' THEN
+    PERFORM
+      on_consumer_group_limited (NEW);
+  ELSIF NEW.event = 'consumer group unlimited' THEN
+    PERFORM
+      on_consumer_group_unlimited (NEW);
   END IF;
   RETURN NULL;
 END;

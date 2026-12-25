@@ -34,7 +34,7 @@ SELECT
   ok (NOT has_table_privilege('reader_log', 'log', 'SELECT'),
     'readers have no table access');
 SELECT
-  is_empty ($$SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.roleid JOIN pg_catalog.pg_roles g ON g.oid = m.member WHERE r.rolname IN ('writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting') AND g.rolname IN ('writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting')$$, 'permission roles are not granted to each other');
+  is_empty ($$SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.roleid JOIN pg_catalog.pg_roles g ON g.oid = m.member WHERE r.rolname IN ('writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting') AND g.rolname IN ('writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue', 'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log', 'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'scheduler_log', 'writer_profile', 'writer_setting')$$, 'permission roles are not granted to each other');
 SELECT
   finish ();
 ROLLBACK;

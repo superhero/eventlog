@@ -300,10 +300,20 @@ export function consumersUnregisterOtherWithRetry(db: Queryable, consumerGroupNa
   return eventIdOf(db, 'CALL consumers_unregister_other_with_retry (consumer_group_name => $1, consumer_id => $2, event_id => NULL)', [consumerGroupName, consumerId]);
 }
 
-// consumers_confirm_with_retry: writer_log, publisher_log.
+// consumers_confirm_with_retry: writer_log, publisher_log. When a limit of the ongoing work of the
+// group is full, it fails with SQLSTATE 53400 and stores nothing (RFC 0069). confirmWhenAdmitted
+// waits for a slot.
 export function consumersConfirmWithRetry(db: ClientBase, consumerGroupName: string, confirmedEventId: string): Promise<string>
 {
   return eventIdOf(db, 'CALL consumers_confirm_with_retry (consumer_group_name => $1, confirmed_event_id => $2, event_id => NULL)', [consumerGroupName, confirmedEventId]);
+}
+
+// consumers_finalize_with_retry: writer_log, publisher_log. Call it on the consumer's connection,
+// after the confirmation, when the work is done. In a group with limits, it also gives waiting
+// work to the free consumers (RFC 0069).
+export function consumersFinalizeWithRetry(db: ClientBase, consumerGroupName: string, finalizedEventId: string): Promise<string>
+{
+  return eventIdOf(db, 'CALL consumers_finalize_with_retry (consumer_group_name => $1, finalized_event_id => $2, event_id => NULL)', [consumerGroupName, finalizedEventId]);
 }
 
 // consumers_handle_dead_letter_with_retry: writer_log, publisher_log. Any connection can
@@ -410,6 +420,20 @@ export interface Pace
   consumerGroupName: string;
   paceEvents: number;
   paceSeconds: number;
+}
+
+// The limits of the unfinished work of a consumer group (RFC 0069). Null is no limit.
+export interface Limits
+{
+  consumerGroupName: string;
+  // For each consumer of the group.
+  consumerUnconfirmed: number;
+  consumerOngoing: number | null;
+  consumerUnfinished: number | null;
+  // For the whole group.
+  groupUnconfirmed: number | null;
+  groupOngoing: number | null;
+  groupUnfinished: number | null;
 }
 
 export interface OnlineConsumer
@@ -520,6 +544,16 @@ export async function structureReadPaces(db: Queryable): Promise<Pace[]>
 {
   const result = await list(db, 'structure_read_paces', '*', []);
   return result.map(row => ({ consumerGroupName: row.consumer_group_name, paceEvents: row.pace_events, paceSeconds: row.pace_seconds }));
+}
+
+// structure_read_limits: reader_structure. Only the groups that have limits.
+export async function structureReadLimits(db: Queryable): Promise<Limits[]>
+{
+  const result = await list(db, 'structure_read_limits', '*', []);
+  return result.map(row => ({
+    consumerGroupName: row.consumer_group_name, consumerUnconfirmed: row.limit_consumer_unconfirmed, consumerOngoing: row.limit_consumer_ongoing, consumerUnfinished: row.limit_consumer_unfinished,
+    groupUnconfirmed: row.limit_group_unconfirmed, groupOngoing: row.limit_group_ongoing, groupUnfinished: row.limit_group_unfinished,
+  }));
 }
 
 export interface LoginProfile

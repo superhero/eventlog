@@ -12,7 +12,7 @@ import {
   ConsumerConnectionLostError,
   ConsumerStopTimeoutError,
   consumersConfirmWithRetry,
-  finalizeEvent,
+  consumersFinalizeWithRetry,
   startConsumer,
 } from '../../dist/index.js';
 import type { ConsumerSettings, TestMessage } from './protocol.ts';
@@ -117,7 +117,7 @@ async function task({ client, consumerId, signal }: ConsumerContext, group: stri
   if (work.poison === 'task') process.kill(process.pid, 'SIGKILL');
   if (work.gate && work.attempt === 1) await gated(signal);
   else await delay(between(next, settings.taskMilliseconds));
-  await finalizeEvent(client, { consumerGroupName: group, eventId: work.eventId, consumerId });
+  await consumersFinalizeWithRetry(client, group, work.eventId);
   await report(signal, { type: 'finalized', consumerId, eventId: work.eventId, group });
 }
 
