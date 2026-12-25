@@ -1,6 +1,7 @@
 import { build } from "esbuild";
 import { readFile, readdir, rm, cp, copyFile, writeFile, chmod } from "node:fs/promises";
-import { eventKinds, eventName, loadSettings, settingBody, settingContract, settingKeys } from "./src/config/settings.js";
+import { renderBuildSettings } from "./src/config/render.js";
+import { eventKinds, eventName, loadSettings, settingBody, settingContract, settingKeys, settingObjects } from "./src/config/settings.js";
 
 const outfile = "build/ajv.sql";
 const unicodePropertyEscape = /\\[pP]\{/;
@@ -56,13 +57,20 @@ await cp("sql", "build/init", { recursive: true });
 await copyFile(outfile, "build/init/2-ajv.sql");
 await copyFile("build/avro.sql", "build/init/2-avro.sql");
 
+// The settings (RFC 0058). The build takes the values of its environment: EVENTLOG_ENV names
+// it (local by default), and config.<env>.* and the EVENTLOG_ variables change the defaults.
+// The PROCESS keys stay out, so the build reads no secret of a client. Only pg.database is
+// needed, because pg_cron runs its jobs only in the database that it names.
+const { values: settings } = loadSettings({ select: ({ key, spec }) => !spec["x-secret"] && (spec["x-kind"] !== "PROCESS" || key === "pg.database") });
+
 // Each lineage file becomes one derived behavior event, in file name order (ADR B04,
-// RFC 0020). The header lines give the event, the object name and the grants.
+// RFC 0020). The header lines give the event, the object name and the grants. The render step
+// first writes each build setting into the source (RFC 0058, R1), so the event holds the value.
 const header = /^-- (event|name|granted_to): (.+)\n/;
 const events = [];
 for (const file of (await readdir("lineage")).filter(name => name.endsWith(".sql")).sort())
 {
-  let source = await readFile(`lineage/${file}`, "utf8");
+  let source = renderBuildSettings(await readFile(`lineage/${file}`, "utf8"), settings, `lineage/${file}`);
   const fields = {};
   for (let match; (match = source.match(header)); source = source.slice(match[0].length))
   {
@@ -79,19 +87,14 @@ for (const file of (await readdir("lineage")).filter(name => name.endsWith(".sql
   // The root of a structure event is the name of its object (RFC 0044).
   events.push(`INSERT INTO log (aggregate, root, event, version, event_body)\n  VALUES ('system derived behavior', '${fields.name.replaceAll("'", "''")}', '${fields.event}', '1.0', '${JSON.stringify(body).replaceAll("'", "''")}'::JSONB);`);
 }
-// The settings (RFC 0058). The build takes the values of its environment: EVENTLOG_ENV names
-// it (local by default), and config.<env>.* and the EVENTLOG_ variables change the defaults.
-// The PROCESS keys stay out, so the build reads no secret of a client. Only pg.database is
-// needed, because pg_cron runs its jobs only in the database that it names.
-const { values: settings } = loadSettings({ select: ({ key, spec }) => !spec["x-secret"] && (spec["x-kind"] !== "PROCESS" || key === "pg.database") });
 
 // The image build reads these resolved values, not the config files: thus the variables apply
-// to the image too, and no secret of a config file enters the build context (RFC 0058).
-const resolved = {};
-for (const [key, value] of Object.entries(settings))
+// to the image too, and no secret of a config file enters the build context (RFC 0058). It is
+// also the record of the build settings, in the layout of a config file.
+const resolved = Object.fromEntries(settingObjects.map(object => [object, {}]));
+for (const { key, object, section, name } of settingKeys())
 {
-  const [section, name] = key.split(".");
-  (resolved[section] ??= {})[name] = value;
+  if (Object.hasOwn(settings, key)) (resolved[object][section] ??= {})[name] = settings[key];
 }
 await writeFile("build/config.build.json", `${JSON.stringify(resolved, null, 2)}\n`);
 const quoted = text => `'${String(text).replaceAll("'", "''")}'`;

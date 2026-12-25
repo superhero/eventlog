@@ -6,8 +6,10 @@ import schema from '../../config.schema.json' with { type: 'json' };
 import defaults from '../../config.default.json' with { type: 'json' };
 
 // The settings of eventlog (RFC 0058). config.schema.json is the only list of the keys, and
-// config.default.json holds the defaults. Each key is "section.name". A value comes from the
-// first source that has it:
+// config.default.json holds the defaults. The object of a key tells when its value is resolved:
+// "build" (the build writes it into the definitions) or "runtime". Each key is "section.name",
+// unique in both objects. The object is only a group in the files, so it is not a part of the key,
+// its variable, its event or its root. A value comes from the first source that has it:
 // 1. the variable EVENTLOG_<SECTION>_<NAME> (for a secret, also <variable>_FILE);
 // 2. the file config.<env>.json, config.<env>.yaml or config.<env>.ini in the root;
 // 3. config.default.json.
@@ -15,7 +17,11 @@ import defaults from '../../config.default.json' with { type: 'json' };
 
 export { schema, defaults };
 
-// The kinds of a key: how its value applies (RFC 0058, "Framework for a new setting").
+// The two objects of the schema, the defaults and each config file.
+export const settingObjects = ['build', 'runtime'];
+
+// The kinds of a runtime key: how its value applies (RFC 0058, "Framework for a new setting"). A
+// build key has no kind.
 export const kinds = ['CALL', 'RUN', 'SCHEDULE', 'SERVER', 'DATABASE', 'PROCESS'];
 
 // The database holds the value of these kinds as events of the aggregate "system setting".
@@ -33,10 +39,12 @@ const formats = ['json', 'yaml', 'ini'];
 export function settingKeys(source = schema)
 {
   const keys = [];
-  for (const [section, block] of Object.entries(source.properties))
+  for (const object of settingObjects)
   {
-    if (section === '$schema') continue;
-    for (const [name, spec] of Object.entries(block.properties)) keys.push({ key: `${section}.${name}`, section, name, spec });
+    for (const [section, block] of Object.entries(source.properties[object].properties))
+    {
+      for (const [name, spec] of Object.entries(block.properties)) keys.push({ key: `${section}.${name}`, object, section, name, spec });
+    }
   }
   return keys;
 }
@@ -105,29 +113,34 @@ export function settingProblem(key, spec, value)
   return `${key}: ${JSON.stringify(value)} is not ${named(types)}`;
 }
 
-// An INI file: [section] lines, then "name = value" lines. A line that starts with ; or # is a
-// comment. A value in double quotes keeps its spaces. Each value is a text, which the type of its
+// An INI file: [object.section] lines, such as [runtime.pg], then "name = value" lines. A header
+// with one name gives a block at the top level, as an old file has it; checkFileKeys refuses it
+// with the new place of its keys. A line that starts with ; or # is a comment. A value in double quotes keeps its spaces. Each value is a text, which the type of its
 // key converts.
 export function parseIni(text, file = 'INI')
 {
   const values = {};
-  let section = null;
+  let block = null;
   for (const [index, raw] of text.split(/\r?\n/u).entries())
   {
     const line = raw.trim();
     if (!line || line.startsWith(';') || line.startsWith('#')) continue;
-    const header = line.match(/^\[([a-z0-9_]+)\]$/u);
+    const header = line.match(/^\[([a-z][a-z0-9_]*)(?:\.([a-z][a-z0-9_]*))?\]$/u);
     if (header)
     {
-      section = header[1];
-      values[section] ??= {};
+      block = values;
+      for (const part of header.slice(1).filter(Boolean))
+      {
+        if (!Object.hasOwn(block, part)) block[part] = {};
+        block = block[part];
+      }
       continue;
     }
     const pair = line.match(/^([a-z0-9_]+)\s*=\s*(.*)$/u);
-    if (!pair) throw new Error(`${file}: line ${index + 1} is not valid INI: expected [section] or name = value`);
-    if (!section) throw new Error(`${file}: line ${index + 1} is not valid INI: ${pair[1]} is not in a [section]`);
+    if (!pair) throw new Error(`${file}: line ${index + 1} is not valid INI: expected [object.section] or name = value`);
+    if (!block) throw new Error(`${file}: line ${index + 1} is not valid INI: ${pair[1]} is not in an [object.section]`);
     const quoted = pair[2].match(/^"(.*)"$/u);
-    values[section][pair[1]] = quoted ? quoted[1] : pair[2];
+    block[pair[1]] = quoted ? quoted[1] : pair[2];
   }
   return values;
 }
@@ -171,7 +184,7 @@ function readConfigFile(path)
     const line = lineOfError(text, error);
     throw new Error(`${path}: ${line ? `line ${line}` : 'the file'} is not valid ${format}`);
   }
-  if (values === null || typeof values !== 'object' || Array.isArray(values)) throw new Error(`${path}: expected an object of sections`);
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) throw new Error(`${path}: expected an object with build and runtime`);
   return { values, text: false };
 }
 
@@ -180,21 +193,44 @@ function readSecret(path, root)
   return readFileSync(resolve(root, path), 'utf8').replace(/\r?\n$/u, '');
 }
 
-// Each key of the file must be in the schema. In an INI file, a secret key can be given as
-// <name>_file with the path of the file that holds it.
+const isBlock = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// Each key of the file must be in the schema, in its object. In an INI file, a secret key can be
+// given as <name>_file with the path of the file that holds it. The loader does not read the old
+// layout, with the sections at the top level, and it reads no key in the wrong object: it stops,
+// and the message gives the new place of each such key (RFC 0058, "Identity and migration").
 function checkFileKeys(path, values, text)
 {
-  const known = new Map(settingKeys().map(entry => [entry.key, entry.spec]));
-  for (const [section, block] of Object.entries(values))
+  const known = new Map(settingKeys().map(entry => [entry.key, entry]));
+  const sections = new Set([...known.values()].map(entry => entry.section));
+  const moved = [];
+  const checkSections = (object, blocks) =>
   {
-    if (section === '$schema') continue;
-    if (block === null || typeof block !== 'object' || Array.isArray(block)) throw new Error(`${path}: ${section} must be a section of keys`);
-    for (const name of Object.keys(block))
+    for (const [section, block] of Object.entries(blocks))
     {
-      const secretFile = text && name.endsWith('_file') && known.get(`${section}.${name.slice(0, -'_file'.length)}`)?.['x-secret'];
-      if (!known.has(`${section}.${name}`) && !secretFile) throw new Error(`${path}: ${section}.${name} is not a key of config.schema.json`);
+      const place = object ? `${object}.${section}` : section;
+      if (!isBlock(block)) throw new Error(`${path}: ${place} must be a section of keys`);
+      for (const name of Object.keys(block))
+      {
+        const secret = text && name.endsWith('_file') ? known.get(`${section}.${name.slice(0, -'_file'.length)}`) : undefined;
+        const entry = known.get(`${section}.${name}`) ?? (secret?.spec['x-secret'] ? secret : undefined);
+        if (!entry) throw new Error(`${path}: ${section}.${name} is not a key of config.schema.json`);
+        if (entry.object !== object) moved.push(`${place}.${name} to ${entry.object}.${section}.${name}`);
+      }
     }
+  };
+  for (const [top, block] of Object.entries(values))
+  {
+    if (top === '$schema') continue;
+    if (settingObjects.includes(top))
+    {
+      if (!isBlock(block)) throw new Error(`${path}: ${top} must be an object of sections`);
+      checkSections(top, block);
+    }
+    else if (sections.has(top)) checkSections(null, { [top]: block });
+    else throw new Error(`${path}: ${top} is not build or runtime, the two objects of config.schema.json`);
   }
+  if (moved.length) throw new Error(`${path}: a key is not in its place. Each key is in the object build or runtime (RFC 0058). Move ${moved.join(', ')}`);
 }
 
 // The host, the port and the database of pg.url. The parser is the one of node-postgres
@@ -255,10 +291,10 @@ function urlProblem(value)
 // or the config file still sets the value (RFC 0058, review round 2). `named` is the name that
 // the caller or EVENTLOG_ENV gives: a process with no name, such as the portal image, keeps the
 // default of config.default.json (review round 3).
-export function defaultValue({ section, name, spec }, named)
+export function defaultValue({ object, section, name, spec }, named)
 {
   if (named === 'local' && Object.hasOwn(spec, 'x-local-default')) return spec['x-local-default'];
-  return defaults[section]?.[name] ?? null;
+  return defaults[object][section]?.[name] ?? null;
 }
 
 // The value of each key, and the source of each value. `select` limits the keys, for example to
@@ -274,11 +310,11 @@ export function loadSettings({ env, environment = process.env, root = process.cw
   const file = path ? readConfigFile(path) : null;
   if (file) checkFileKeys(path, file.values, file.text);
   const values = {}, sources = {};
-  for (const { key, section, name, spec } of settingKeys())
+  for (const { key, object, section, name, spec } of settingKeys())
   {
-    if (!select({ key, spec })) continue;
+    if (!select({ key, object, spec })) continue;
     const variable = variableName(key);
-    const block = file?.values[section] ?? {};
+    const block = file?.values[object]?.[section] ?? {};
     let value, source;
     // The message of convertText shows no secret value; it gets the source (review round 12).
     const convert = text =>
@@ -317,7 +353,7 @@ export function loadSettings({ env, environment = process.env, root = process.cw
     else
     {
       source = named === 'local' && Object.hasOwn(spec, 'x-local-default') ? 'x-local-default of config.schema.json' : 'config.default.json';
-      value = defaultValue({ section, name, spec }, named);
+      value = defaultValue({ object, section, name, spec }, named);
     }
     const problem = valueProblem(key, spec, value);
     if (problem) throw new Error(`${problem} (from ${source})`);

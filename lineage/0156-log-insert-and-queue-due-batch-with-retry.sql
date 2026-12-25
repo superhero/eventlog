@@ -6,7 +6,7 @@
 -- due time, and its own deadline or SQL NULL for none. A NULL array of deadlines gives no
 -- item a deadline. The other rules are those of log_insert_and_queue_batch_with_retry, and
 -- the subscriptions are read once for the batch. After a deadlock or lock timeout, the whole
--- batch runs again after a short pause, in up to three attempts in total.
+-- batch runs again after a short pause.
 -- An item of an idempotent contract whose root already has the event, also from an earlier
 -- item of the batch, is skipped: its place in the array holds the ID of the first such event, so
 -- one ID can come twice (RFC 0057, question 4).
@@ -30,8 +30,8 @@ BEGIN
     RAISE EXCEPTION 'a batch needs one root, one due time and at most one deadline for each body, not % roots, % bodies, % due times and % deadlines', item_count, pg_catalog.cardinality(event_bodies), pg_catalog.cardinality(due_ats), pg_catalog.cardinality(deadline_ats)
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  IF item_count > 1000 THEN
-    RAISE EXCEPTION 'a batch has % items, and the limit is 1000', item_count
+  IF item_count > build_setting ('limits.batch_items') THEN
+    RAISE EXCEPTION 'a batch has % items, and the limit is %', item_count, build_setting ('limits.batch_items')
       USING ERRCODE = 'program_limit_exceeded', HINT = 'Split the batch.';
   END IF;
   LOOP
@@ -48,13 +48,13 @@ BEGIN
       RETURN;
     EXCEPTION
       WHEN deadlock_detected OR lock_not_available THEN
-        IF attempt >= 3 THEN
+        IF attempt >= build_setting ('writes.retry_attempts') THEN
           RAISE;
         END IF;
     END;
     attempt := attempt + 1;
     PERFORM
-      pg_catalog.pg_sleep(0.01 * attempt);
+      pg_catalog.pg_sleep(build_setting_seconds ('writes.retry_pause_ms') * attempt);
   END LOOP;
 END;
 $$;

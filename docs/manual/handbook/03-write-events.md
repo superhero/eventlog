@@ -228,8 +228,9 @@ Rules for an event batch:
 - **Result:** the last parameter returns the event IDs as an array, in the order of the
   bodies. The caller gives `NULL` for it.
 - **Order:** the event IDs have the order of the bodies.
-- **Limit:** a batch has at most 1000 events. A larger batch fails. The limit keeps the
-  time that the aggregate is locked short.
+- **Limit:** a batch has at most 1000 events by default. The build setting
+  `limits.batch_items` gives the limit (see chapter 2, "Setup"). A larger batch fails. The
+  limit keeps the time that the aggregate is locked short.
 - **Each event:** each event of the batch follows the rules of a single append or event
   publication. The contract, the body limit and the event order apply to each event.
 - **Failure:** if one event fails, the whole batch fails. The error is the error of that
@@ -264,8 +265,8 @@ Two system aggregates have a different order:
 
 ## Body limit
 
-The largest body that a client can append is 1 MiB (1048576 bytes). The system measures
-the body in its `JSONB` form, before compression. The limit bounds the cost of the
+The largest body that a client can append is 1 MiB (1048576 bytes) by default. The system
+measures the body in its `JSONB` form, before compression. The limit bounds the cost of the
 validation and of the storage.
 
 - A body over the limit fails. The message gives the size and the limit.
@@ -273,8 +274,13 @@ validation and of the storage.
 - Structure events and the events that the system appends have no limit. Thus a low limit
   cannot block the event that raises it.
 
-To change the limit, replace the function `event_body_limit` with a `routine replaced`
-structure event (see chapter 2, "Setup").
+The build setting `limits.event_body_bytes` gives the limit of a new event database (see chapter
+2, "Setup"). To change the limit after the setup, replace the function `event_body_limit` with a
+`routine replaced` structure event.
+
+> [!WARNING]
+> Do not set a limit above 4 MiB (4194304 bytes). The validation of a text of 8 MiB stopped the
+> server process. Then PostgreSQL ends all connections and restarts the server processes.
 
 - A limit of `NULL` rejects each body that the limit applies to. Thus a wrong replacement
   does not turn the limit off.
@@ -293,10 +299,12 @@ Each append entry point makes a new attempt only after one of these two errors:
 
 Rules for the attempts:
 
-- The entry point makes up to three attempts, with a short pause between them.
+- The entry point makes up to three attempts by default, with a short pause between them. The
+  build settings `writes.retry_attempts` and `writes.retry_pause_ms` give the attempts and the
+  pause (see chapter 2, "Setup").
 - An attempt that fails rolls back only its own changes. The earlier writes of the
   transaction stay.
-- If the third attempt fails, the error goes to the caller.
+- If the last attempt fails, the error goes to the caller.
 - Each other entry point whose name ends in `_with_retry` follows the same rules.
 
 Each other failure goes to the caller at once, with its original error code and message.

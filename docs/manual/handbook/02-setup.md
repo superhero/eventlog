@@ -232,6 +232,40 @@ the system.
   lineage events create the append entry points.
 - The session user of the lineage events is the setup administrator.
 
+### Build settings
+
+A build setting is a value that the build writes into the definitions of the lineage. No call
+reads it. The object `build` of the config holds the build settings, and the object `runtime`
+holds each other setting:
+
+- **`limits.event_body_bytes`:** the largest event body, `1048576` bytes. The range is 1024 to
+  4194304.
+- **`limits.batch_items`:** the largest number of events in a batch, `1000`. The range is 1 to
+  10000.
+- **`writes.retry_attempts`:** the number of attempts of a write, `3`. The range is 1 to 10.
+- **`writes.retry_pause_ms`:** the base of the pause between two attempts, `10` milliseconds.
+  The range is 1 to 1000. The pause before attempt n is n times this value.
+
+To change a build setting before the setup:
+
+1. Set the value in the config file of the environment, for example in `config.staging.json`:
+
+   ```json
+   { "build": { "limits": { "batch_items": 500 } } }
+   ```
+
+   You can also set its variable, for example `EVENTLOG_LIMITS_BATCH_ITEMS`.
+2. Build with `make all ENV=staging`.
+3. Run the setup on a new event database.
+
+After the setup, `make config` does not change a build setting. It reports each build setting
+whose value in the database is different from the config. To change one in an event database
+that has data, replace each routine that holds it (see "Change the structure").
+
+> [!NOTE]
+> The build and `make config` refuse a config file with the sections at the top level, for
+> example `pg` without `runtime`. The message gives the new place of each key.
+
 ### Order and failure
 
 - The lineage events run in a fixed order, in one transaction.

@@ -4,13 +4,14 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import pg from 'pg';
+import { pendingBuildSettings } from './render.js';
 import { connectionOptions, convertText, defaultsEnv, defaultValue, eventKinds, eventName, findConfigFile, loadSettings, reportParameters, settingBody, settingKeys, valueProblem, variableName } from './settings.js';
 
 // The commands of make config and make config-init (RFC 0058). The Makefile runs them through
 // npm run config, and ./config runs the Makefile.
 // - apply: appends one event for each setting of an event kind whose value differs from the
-//   database, all in one transaction. Then it reports each server and database parameter that
-//   differs from the config.
+//   database, all in one transaction. Then it reports each build setting, and each server and
+//   database parameter, that differs from the config.
 // - init: asks one question for each key, and writes config.<env>.json.
 // - get <key>: prints one value, for a make target.
 // - env: prints the PROCESS keys as shell variables, for the targets that run Docker Compose.
@@ -87,7 +88,11 @@ async function apply(env, named)
       await client.query("ROLLBACK;");
       throw error;
     }
-    console.log(changed.length ? `config: changed ${changed.length} settings:\n  ${changed.join('\n  ')}` : 'config: the database has each value already');
+    console.log(changed.length ? `config: changed ${changed.length} settings:\n  ${changed.join('\n  ')}` : 'config: the database has each runtime value already');
+    // A build setting is a part of the definitions, so make config only reports a value that
+    // waits for a new build. Each login can read the definitions.
+    const routines = await client.query("SELECT\n  p.proname,\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.pronamespace = 'public'::REGNAMESPACE;");
+    pendingBuildSettings(new Map(routines.rows.map(row => [row.proname, row.prosrc])), values).forEach(line => console.log(`config: ${line}`));
     // The server and database parameters change only with the image, the RDS parameter group or
     // the setup administrator, so make config only reports them. The changes are committed, so
     // the report never fails the command. pg_settings has no row for a parameter that the login
@@ -167,7 +172,7 @@ async function init(env, named, terminal)
   {
     if (existing && !/^y(es)?$/iu.test(await ask(`${path} exists. Replace it? [y/N] `, false))) return;
     const written = { $schema: './config.schema.json' };
-    for (const { key, section, name, spec } of settingKeys())
+    for (const { key, object, section, name, spec } of settingKeys())
     {
       const variable = variableName(key);
       const secret = Boolean(spec['x-secret']);
@@ -194,11 +199,12 @@ async function init(env, named, terminal)
       }
       else
       {
-        fallback = defaultValue({ section, name, spec }, named);
+        fallback = defaultValue({ object, section, name, spec }, named);
         from = 'the default';
       }
       const shown = fallback === null ? 'no value' : secret ? 'hidden' : JSON.stringify(fallback);
-      console.log(`\n${key}: ${spec.description}\n  ${describeRange(spec)}. Empty input: ${shown}, from ${from}.`);
+      const timing = object === 'build' ? ' A build setting: a new build and a new database apply it.' : '';
+      console.log(`\n${key}: ${spec.description}${timing}\n  ${describeRange(spec)}. Empty input: ${shown}, from ${from}.`);
       let value;
       for (;;)
       {
@@ -221,7 +227,7 @@ async function init(env, named, terminal)
         if (!problem) break;
         console.log(`  ${problem}. Try again.`);
       }
-      if (!same(value, defaultValue({ section, name, spec }, named))) (written[section] ??= {})[name] = value;
+      if (!same(value, defaultValue({ object, section, name, spec }, named))) ((written[object] ??= {})[section] ??= {})[name] = value;
     }
     // The file can hold a secret, so only its owner can read it.
     // The mode of writeFileSync applies only to a new file, so an existing file becomes private

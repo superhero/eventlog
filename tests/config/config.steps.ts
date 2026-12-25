@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { inject } from 'vitest';
+import { settingKeys } from '../../src/config/settings.js';
 import { After, Given, QuickPickleWorld, Then, When, setWorldConstructor, type DataTable, type DocString } from 'quickpickle';
 
 const repository = resolve(import.meta.dirname, '../..');
@@ -17,6 +18,9 @@ interface Outcome
   stdout: string;
   stderr: string;
 }
+
+// The objects, the sections and the keys of a config file.
+type ConfigFile = Record<string, Record<string, Record<string, unknown>>>;
 
 // The state of one scenario: a temporary root for its config files, its variables, and the
 // outcome of its last command (RFC 0059).
@@ -41,13 +45,13 @@ export class ConfigWorld extends QuickPickleWorld
     return { ...clean, ...this.variables, ...extra };
   }
 
-  file(name: string): Record<string, Record<string, unknown>>
+  file(name: string): ConfigFile
   {
     const path = join(this.root, name);
     return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   }
 
-  writeFile(name: string, values: Record<string, Record<string, unknown>>): void
+  writeFile(name: string, values: ConfigFile): void
   {
     writeFileSync(join(this.root, name), `${JSON.stringify(values, null, 2)}\n`);
   }
@@ -120,10 +124,19 @@ After(async (world: ConfigWorld) =>
   rmSync(world.root, { recursive: true, force: true });
 });
 
-const setIn = (values: Record<string, Record<string, unknown>>, key: string, value: unknown) =>
+// The section of a key in a config file, in the object that the schema gives the key.
+function sectionOf(values: ConfigFile, key: string): Record<string, unknown>
 {
-  const [section, name] = key.split('.') as [string, string];
-  (values[section] ??= {})[name] = value;
+  const entry = settingKeys().find(each => each.key === key);
+  assert.ok(entry, `${key} is not a key of config.schema.json`);
+  return ((values[entry.object] ??= {})[entry.section] ??= {});
+}
+
+const nameOf = (key: string) => key.split('.')[1]!;
+
+const setIn = (values: ConfigFile, key: string, value: unknown) =>
+{
+  sectionOf(values, key)[nameOf(key)] = value;
   return values;
 };
 
@@ -290,14 +303,12 @@ Then('the wizard did not print {string}', (world: ConfigWorld, text: string) =>
 
 Then('the file {string} now sets {string} to {int}', (world: ConfigWorld, file: string, key: string, value: number) =>
 {
-  const [section, name] = key.split('.') as [string, string];
-  assert.equal(world.file(file)[section]?.[name], value);
+  assert.equal(sectionOf(world.file(file), key)[nameOf(key)], value);
 });
 
 Then('the file {string} now sets {string} to the text {string}', (world: ConfigWorld, file: string, key: string, value: string) =>
 {
-  const [section, name] = key.split('.') as [string, string];
-  assert.equal(world.file(file)[section]?.[name], value);
+  assert.equal(sectionOf(world.file(file), key)[nameOf(key)], value);
 });
 
 Then('only the owner can read the file {string}', (world: ConfigWorld, file: string) =>
@@ -307,8 +318,7 @@ Then('only the owner can read the file {string}', (world: ConfigWorld, file: str
 
 Then('the file {string} does not set {string}', (world: ConfigWorld, file: string, key: string) =>
 {
-  const [section, name] = key.split('.') as [string, string];
-  assert.ok(!Object.hasOwn(world.file(file)[section] ?? {}, name), `${file} sets ${key}`);
+  assert.ok(!Object.hasOwn(sectionOf(world.file(file), key), nameOf(key)), `${file} sets ${key}`);
 });
 
 Given('the {word} applies with the file {string} that sets {string} to {int}', async (world: ConfigWorld, login: string, file: string, key: string, value: number) =>
@@ -330,9 +340,8 @@ When('the configurator applies again', async (world: ConfigWorld) =>
 
 When('the key {string} is removed from {string}', (world: ConfigWorld, key: string, file: string) =>
 {
-  const [section, name] = key.split('.') as [string, string];
   const values = world.file(file);
-  delete values[section]?.[name];
+  delete sectionOf(values, key)[nameOf(key)];
   world.writeFile(file, values);
 });
 

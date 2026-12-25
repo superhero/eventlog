@@ -1,9 +1,9 @@
 # RFC 0058: Central configuration
 
-2026-12-09 to 2026-12-21 · Developer and Claude Code · Outcome: first version built
+2026-12-09 to 2026-12-25 · Developer and Claude Code · Outcome: first version built
 (2026-12-09); benchmarks measured (2026-12-11); the local database reset (2026-12-16); build
 settings and runtime settings decided (2026-12-21, issue #22), the design decided by Claude Code
-(2026-12-24), not built
+(2026-12-24); the hot-path build settings built (2026-12-25), the other values not built
 
 ## Proposal
 
@@ -1088,6 +1088,121 @@ The list below is the state before these decisions.
 - the upgrade step ("Registration and replay"), recommendation: a narrow step now
 - the capacity baseline ("Capacity baseline"), recommendation: no block
 
+## Built: the hot-path build settings (2026-12-25)
+
+Built by Claude Code from the item `hot-path-settings` (issue #27), on the design of "Decisions
+of 2026-12-24 (Claude Code)". Claude Code made the decisions below. The developer did not review
+them, and can change each one.
+
+| Part                                        | Where                                                                           |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| The objects `build` and `runtime`           | `config.schema.json`, `config.default.json`, `src/config/settings.js`           |
+| The render step R1                          | `src/config/render.js`, called by `build.js` before it makes the lineage events |
+| The placeholders                            | 15 files of `lineage/`                                                          |
+| The report of a change that is pending      | `src/config/cli.js`, `make config`                                              |
+| The record of the build settings, no secret | `build/config.build.json`, in the new layout                                    |
+| Lint                                        | `qa/settings.js`                                                                |
+| Tests                                       | `tests/config/build.feature`, `qa/settings.test.js`                             |
+
+| Key                       | Default | Range           | Replaces                           |
+| ------------------------- | ------- | --------------- | ---------------------------------- |
+| `limits.event_body_bytes` | 1048576 | 1024 to 4194304 | the constant of `event_body_limit` |
+| `limits.batch_items`      | 1000    | 1 to 10000      | `1000` in 3 batch entry points     |
+| `writes.retry_attempts`   | 3       | 1 to 10         | `attempt >= 3` in 14 entry points  |
+| `writes.retry_pause_ms`   | 10      | 1 to 1000       | `0.01 * attempt` in the same 14    |
+
+### Decisions of the build (Claude Code)
+
+- **Two placeholders.** `build_setting ('<key>')` gives the value. `build_setting_seconds
+  ('<key>')` gives a value of a key in `_ms` in seconds, because `pg_sleep` takes seconds. The
+  build derives `0.01` from `10` one time, so the definitions of the retry do not change. The
+  pacer round sleep and the wait poll can use it too.
+- **Only a typed literal becomes SQL:** an integer, a boolean, or a value of an enum in the form
+  of SOP 0017. The render step refuses each other value, a key that is not in `build`, and a
+  placeholder in another form. No function `build_setting` exists in the database, so a
+  placeholder that stays also fails there.
+- **The kernel has no build setting,** because the build renders only `lineage/`. The lint
+  checks it.
+- **A build key has no `x-` field.** The object gives its class. Thus a build key cannot be a
+  secret. The lint also fails for a build key that no lineage file reads.
+- **The old layout is refused,** with the new place of each key in one message. The same applies
+  to a key in the wrong object. The message shows no value. The variables do not change.
+- **A pending change is read from the definitions of the database,** not from
+  `build/config.build.json`. That file tells only what the last build on the machine wrote, and
+  each QA target writes it again with the defaults. `make config` compares the body of each
+  routine with its lineage file, and reads the literals. Each login can read `pg_proc`. If a
+  routine is not the one of the lineage, the report says that it cannot find the value.
+- **`src/config/render.js` is in the structure of the capacity cache** (`qa/capacity.js`),
+  because it changes the definitions. The text of `seedTemplate` and `aggregatePartitions` did
+  not change.
+- **The highest body limit is 4 MiB.** Claude Code measured it on 2026-12-25 with PostgreSQL
+  18.6 and plv8 3.2.4, in a container with 1 GiB and 1 CPU, one run for each body:
+  - A body with one text of 7.9 MiB was appended. A text of 8 MiB, 12 MiB and 15.9 MiB ended the
+    server process with signal 11, and PostgreSQL restarted all server processes.
+  - The stack limit of the server was 8 MiB (`Max stack size`). So the cause is probably a copy
+    of the text on the stack. This is an inference: no stack trace was read.
+  - Near 4 MiB, plain text, control characters, quotes, 3-byte characters and four texts were
+    appended. The highest peak of the server process was 153 MB.
+  - The stack limit on RDS is not known.
+  - The risk is older than this work: a structure event can set a higher limit. The handbook
+    now has a warning.
+- **The highest batch limit is 10000.** A batch of 10000 small events took 11.8 s in the same
+  container, and it locks its aggregate for that time. The default batch of 1000 took 1.4 s.
+
+### Definitions at the defaults, compared with the start commit
+
+The start commit is `fd79b95`. Each side is a new database from the `build/init` of its build at
+the defaults. The comparison read `pg_get_functiondef`, the owner, the grants and the settings
+of 183 routines, and also 137 columns, 117 constraints, 52 indexes, 35 triggers, 3 jobs and 5
+settings. **Three routines are different, each in one statement.** All else is equal.
+
+| Routine                                     | At `fd79b95`                                              | Now                                                          |
+| ------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
+| `log_insert_batch_with_retry`               | `RAISE EXCEPTION '... and the limit is 1000', item_count` | `RAISE EXCEPTION '... and the limit is %', item_count, 1000` |
+| `log_insert_and_queue_batch_with_retry`     | the same                                                  | the same                                                     |
+| `log_insert_and_queue_due_batch_with_retry` | the same                                                  | the same                                                     |
+
+- The statement runs only when a batch is above the limit. The caller gets the same message. So
+  no difference adds work to a write path, and no benchmark is necessary ("Capacity baseline").
+- The definitions of `event_body_limit` and of the 14 retries are equal, byte for byte.
+- The stored text of 6 structure events is different: the three above, and `event_body_limit`,
+  `log_insert_with_retry` and `log_insert_and_queue_with_retry`. The difference in the last three
+  is only in the comment above `CREATE`, which is not a part of the routine. The comments do not
+  give the numbers now.
+
+### Evidence of scenario 1
+
+`tests/config/build.feature` proves scenario 1 of "Evidence". The build runs as a process in a
+temporary root, with a copy of `sql/` and `lineage/`, the config of the scenario, and no
+`EVENTLOG_` variable of the machine:
+
+- Two builds give the same files with the same text.
+- With `limits.batch_items` 3, a database from that build has other definitions only in the
+  three batch entry points. Each one appends 3 events and refuses 4 with SQLSTATE 54000.
+- With a body limit of 2048 bytes, 2 attempts and a pause of 200 ms, a body of 2048 bytes is
+  appended and one of 2049 bytes is refused. An append with a lock timeout makes 2 attempts in
+  400 ms or more. With the constant of the old pause it took 27 ms.
+
+`qa/settings.test.js` proves that each key changes only the files that read it (1, 3, 14 and 14
+files), and that no constant stays. Each mutation below made a test fail, and was undone:
+
+- a constant in place of the batch limit, the body limit, the attempts or the pause;
+- a build whose text changes from run to run;
+- the batch limit in one more routine;
+- no conversion of the pause to seconds;
+- no refusal of the old layout, of an unknown key, or of a placeholder in the kernel;
+- a key in both objects with no lint finding;
+- a wizard that writes a build key into `runtime`, and `make config` with no report.
+
+### Open after this build
+
+- The item `remaining-settings` moves the other values. It also builds the upgrade step:
+  `buildSettingsInDatabase` reads the values that the upgrade must compare. Until then, a
+  change after the setup needs a `routine replaced` event for each routine.
+- `qa/microbench.js` reads `lineage/0083` as text. When the highest row limit becomes a build
+  setting, that step must render the file.
+- Each config file of an environment on a machine must move to the new layout.
+
 ## Decision
 
 The developer answered all questions (2026-12-09). The first version is built. It is
@@ -1097,3 +1212,5 @@ On 2026-12-21 the developer decided that each policy value is central, as a buil
 default or as a runtime setting, with the baseline of "Build settings and runtime settings
 (2026-12-21)" (issue #22). The hot-path values become build settings, with no lookup in a
 call. "Decisions of 2026-12-24 (Claude Code)" gives the design of the build.
+The hot-path values are built ("Built: the hot-path build settings (2026-12-25)"). The other
+values are the item `remaining-settings`.

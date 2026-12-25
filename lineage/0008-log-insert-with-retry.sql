@@ -2,9 +2,10 @@
 -- name: log_insert_with_retry
 -- granted_to: writer_log, publisher_log, deriver_log
 -- Raises every failure to the caller, and the server log records it (ADR B03). After a
--- deadlock or lock timeout, the append runs again after a short pause, in up to three
--- attempts in total, before the error is raised. A serialization failure needs a new
--- transaction, so it is raised at once.
+-- deadlock or lock timeout, the append runs again after a short pause, before the error is
+-- raised. The build settings writes.retry_attempts and writes.retry_pause_ms give the number of
+-- attempts and the pause (RFC 0058). A serialization failure needs a new transaction, so it is
+-- raised at once.
 -- The two blocks in the loop are the bodies of log_insert_check_event and log_insert_checked,
 -- which the batch append calls (RFC 0052). They are inline here, because two calls cost the
 -- single append about 7 % (RFC 0052, benchmark). The pgTAP test batch-writes.sql fails when
@@ -151,13 +152,13 @@ BEGIN
       RETURN;
     EXCEPTION
       WHEN deadlock_detected OR lock_not_available THEN
-        IF attempt >= 3 THEN
+        IF attempt >= build_setting ('writes.retry_attempts') THEN
           RAISE;
         END IF;
     END;
     attempt := attempt + 1;
     PERFORM
-      pg_catalog.pg_sleep(0.01 * attempt);
+      pg_catalog.pg_sleep(build_setting_seconds ('writes.retry_pause_ms') * attempt);
   END LOOP;
 END;
 $$;
