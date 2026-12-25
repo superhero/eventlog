@@ -49,12 +49,7 @@ BEGIN
     SELECT
       q.event_id
     FROM
-      consumer_queues AS q
-    WHERE
-      q.consumer_group_name = group_name
-      AND q.consumer_id = consumers_unregister.consumer_id
-      AND q.consumer_confirmed_queued_event IS NULL
-      AND q.consumer_dead_lettered_queued_event IS NULL
+      consumer_queues_unfinished (group_name, ARRAY[consumers_unregister.consumer_id], FALSE) AS q
     ORDER BY
       q.event_id
   LOOP

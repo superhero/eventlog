@@ -929,14 +929,9 @@ BEGIN
   started := pg_catalog.clock_timestamp();
   FOR operation IN 1 .. operations LOOP
     IF design = 'lookup' THEN
-      SELECT
-        pg_catalog.jsonb_object_agg(q.consumer_group_name, q.consumer_recoveries + 1) INTO attempts
-      FROM
-        pg_catalog.jsonb_object_keys(choices) AS chosen (consumer_group_name)
-        JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
-          AND q.event_id = queued
-      WHERE
-        q.consumer_recoveries > 0;
+      attempts := consumer_queues_attempts (ARRAY (
+          SELECT
+            pg_catalog.jsonb_object_keys(choices)), queued);
     END IF;
     SELECT
       pg_catalog.count(*) INTO payloads

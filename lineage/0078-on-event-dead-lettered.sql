@@ -4,9 +4,12 @@
 -- confirmed work, or with NO_RECOVERY, or after the last recovery, also unconfirmed work
 -- (RFC 0057). It keeps its consumer, and leaves the ongoing or the unconfirmed list for the
 -- dead-letter list.
+-- The row is read by its place, with sequential scans off, so the plan does not depend on the
+-- size of the queue (consumer_queues_locate, RFC 0073).
 CREATE FUNCTION on_event_dead_lettered ()
   RETURNS TRIGGER
   LANGUAGE plpgsql
+  SET enable_seqscan = OFF
   AS $$
 BEGIN
   UPDATE
@@ -14,8 +17,7 @@ BEGIN
   SET
     consumer_dead_lettered_queued_event = NEW.recorded_at
   WHERE
-    queued.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
-    AND queued.event_id = (NEW.event_body ->> 'event_id')::NUMERIC
+    queued.ctid = consumer_queues_locate (normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name'), (NEW.event_body ->> 'event_id')::NUMERIC)
     AND queued.consumer_id = (NEW.event_body ->> 'consumer_id')::NUMERIC
     AND queued.consumer_finalized_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;
@@ -36,13 +38,7 @@ BEGIN
     (
       SELECT
       FROM
-        consumer_queues AS ongoing
-      WHERE
-        ongoing.consumer_group_name = registered.consumer_group_name
-        AND ongoing.consumer_id = registered.consumer_id
-        AND ongoing.consumer_confirmed_queued_event IS NOT NULL
-        AND ongoing.consumer_finalized_queued_event IS NULL
-        AND ongoing.consumer_dead_lettered_queued_event IS NULL
+        consumer_queues_unfinished (registered.consumer_group_name, ARRAY[registered.consumer_id], TRUE)
     );
   RETURN NULL;
 END;
