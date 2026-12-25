@@ -894,8 +894,10 @@ single ordering scheme."
 - **Merge into `main` (2026-12-25).** The developer approved the merge in the session of
   2026-12-25: "yes on all", to three questions, of which one was this merge. The question gave
   the cost: 0.1 to 0.2 ms for each read of two admin lists, and 2 to 5 % more CPU for a
-  publication with a long history. `make check-deep` passed on the merged tree (`d187f64`). The
-  capacity reference `main-2026-12-23b` has the UUID key, so it is no reference for `main` now.
+  publication with a long history. A later full run gives up to 13 % in some cells ("Full
+  profile on `main` after the merge (2026-12-25)"). `make check-deep` passed on the merged tree
+  (`d187f64`). The capacity reference `main-2026-12-23b` has the UUID key, so it is no
+  reference for `main` now.
 - **Merge of `main` into the branch (2026-12-24).** The merge commit is `158ec1a`. `main` had
   code that read the time from a UUIDv7, cast IDs to UUID or sorted them as text: the lifecycle
   report and the queue statistics of the capacity seeds. The commit message has the list. Only
@@ -1096,6 +1098,38 @@ single ordering scheme."
   branch has the fix since the merge of 2026-12-24.
 - **Limits.** No upper limit applies to B. The developer reviews these results before the
   merge.
+
+#### Full profile on `main` after the merge (2026-12-25)
+
+Pilot `main-pilot-2026-12-25` (receipt `1ea1a338`) and reference `main-2026-12-25` (receipt
+`4fafd874`), commit `b36805e` (tag `run/numeric-reference`), alone on sds-01, with the command of
+"Pilot P and capacity reference R, at the seeds of item 9" of RFC 0061. Each is complete, class A,
+378 measurements, no environment problem. The reference built no template. The old side is the pilot
+and the reference of 2026-12-23 (`c44a376`, the UUID key). Between the two commits, `sql/` and the
+lineage change only by this build. The seeds have a different version, so these ratios are facts and
+no verdict.
+
+**The approval of the merge used a cost that was too low.** Step 3 measured only the cells with
+history, and gave 2 to 5 % more CPU. The full profile gives, for the CPU of each event, the mean of
+the pilot and the reference against the same mean of the old side:
+
+| Cells                                                     | More CPU for each event |
+| --------------------------------------------------------- | ----------------------- |
+| Appends with no consumer                                  | 0 to 3 %                |
+| `lifecycle-history-*`                                     | 2 to 4 %                |
+| `publish-history-*`, `publish-single-group`, `-fanout`    | 2 to 7 %                |
+| `publish-churn-1000`, `publish-churn-100000` (most pairs) | 12 to 13 %              |
+
+- `publish-churn-1000` at 1 writer (3 %), `publish-patterns-100`, `publish-patterns-1000`,
+  `publish-large-body`, `publish-distinct-groups` and `publish-unassigned` have a median that moves
+  between two levels from run to run, on each side. In the reference alone, the cells with patterns
+  and with a large body cost about 10 to 11 % more.
+- **Cause, in part:** the choice of the consumer (`lineage/0027`) reads the whole queue when
+  `consumer_queues` was analyzed while it was empty. This is an older defect (item
+  `queue-plans-after-empty-analyze`). A comparison of a `NUMERIC` costs more than of a UUID, so the
+  same scan is slower: in `publish-patterns-100` the statement takes 0.50 ms against 0.31 ms. With
+  an index plan, this part goes away. The rest is not explained.
+- The statistics read at 4 writers has 60 statement timeouts, as on both sides of step 3.
 
 ### Questions for the developer (build, 2026-12-22)
 

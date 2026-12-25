@@ -1249,6 +1249,19 @@ measured other seeds.
 
 - **AI work.** Not counted for this cycle.
 
+### The reference after the NUMERIC key (2026-12-25)
+
+- `main-2026-12-25` (`b36805e`, seeds `a6e6e1bc`, class A, 44.7 minutes) is the reference for that
+  commit only. The token of the notification channel changed the text of the seeds in
+  `qa/capacity.js`, so `make bench-compare` refuses it for a later `main`. A new pilot and a new
+  reference of `fd79b95` started on 2026-12-25.
+- The order was a mistake: the reference must come after the last planned change of the seeds.
+- Against its pilot: 136 cells, 2 flagged. `publish-unassigned` at 1 writer moves between two levels
+  (1,213 to 1,735 µs of CPU for each event), also with the UUID key. The statistics read at 4 writers
+  has timeouts in each run (RFC 0056).
+- `generator_limited`: 6 cells, not 10. The unassigned list with the `NUMERIC` key is slower, so the
+  generator is no longer its limit.
+
 ## Session of 2026-12-24: decision of M21, the disk of a latency result
 
 On 2026-12-24 the developer wrote in the session: "point 3 I leave to ask you to review and
