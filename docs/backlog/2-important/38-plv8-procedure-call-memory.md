@@ -19,15 +19,15 @@ The plv8 procedures of the product:
 - `contract_validate` (`sql/5-procedure.sql`). The trigger function `contract_validate_trigger`
   (plpgsql, `sql/5-procedure.sql`) calls it once for each insert into `log`.
   `on_schedule_registered` (`lineage/0134-on-schedule-registered.sql`) also calls it.
-- `connections_identify` (`lineage/0065-connections-identify.sql`). The trigger function
+- `connections_record` (`lineage/0065-connections-record.sql`). The trigger function
   `on_event_appended` (`lineage/0066-on-event-appended.sql`) calls it for an insert with no
   `connection_id`. Each entry point with retry of a consumer calls it once: confirm, register,
   unregister and the dead letter handling. The index builder and the SDK (once for each
-  connection, `src/sdk/routines.ts`) also call it.
+  connection, `src/sdk/routines.ts`, through `connections_identify`) also call it.
 - `contract_load_ajv` and `contract_load_avro` (`sql/4-triggers.sql`). They run once for each
   session, when the caches of the session are empty, so they give no growth.
 
-Only `contract_validate` and `connections_identify` run for each operation, so only these 2
+Only `contract_validate` and `connections_record` run for each operation, so only these 2
 give growth. The plv8 trigger functions `contract_validator_create` and
 `contract_validator_delete` run only when a contract is registered or removed. The validator
 functions are called by a cached function reference, not by a statement.

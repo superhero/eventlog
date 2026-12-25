@@ -3,7 +3,7 @@
 2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
 approved 2026-12-22, merged 2026-12-25 · Developer and Claude Code · Outcome: the developer
 chose the NUMERIC key (issue #28), the build and the merge. The key is on `main`. The
-notification channel is decided. The correction design has open questions
+notification channel has a random token (question 7). The correction design has open questions
 
 ## Proposal
 
@@ -1113,6 +1113,70 @@ do". The developer did not review this decision. The reasons:
 - Option (c) adds one read for each notification, and the channel still shows when a consumer
   gets work.
 - After the merge, because no database is deployed. Until then, the channel is easy to find.
+
+### Result of question 7 (2026-12-25)
+
+Claude Code decided this design and built it. The developer did not review it.
+
+- **Token:** `gen_random_uuid()`, 122 random bits from the strong random source of the server.
+  It is a function of PostgreSQL, so Amazon RDS needs no extension.
+- **Channel:** `consumer_` and the token, 45 characters. The consumer ID is not in it: a channel
+  has at most 63 characters, and an ID of 18 digits or more with the token is longer.
+- **Log:** the event `connection registered` keeps the token as `channel_token`. The projection
+  makes the channel from it, in `connections.channel`. A replay gives the same row.
+- **Reads:** `event_read` and `aggregate_read_events` remove the token with
+  `event_body_redacted`. The process ID and the start time stay, because an operator needs them
+  to end a connection.
+- **Entry point:** `connections_identify` returns the connection ID and the channel. The appends
+  call a private procedure, `connections_record`, which is the old body of
+  `connections_identify`. So an append does no work for the channel.
+
+Two other designs were not built:
+
+- **A hash in the log.** The server must know the channel to notify, and a replay must give the
+  same channel. Thus the channel must come from the log alone. A reader can do the same
+  calculation, because the code is public. A secret outside the log breaks the replay (ADR
+  B01).
+- **No read of `connection registered` events.** An operator needs the event (handbook,
+  chapter 5).
+
+**Cost.** A publication reads one row of `connections` for each consumer that it notifies, by
+the primary key. pgTAP proves the plan with 20,000 connections. In one QA database, with a host
+load of about 8 on 4 CPUs, 40 rounds of 500 calls for one consumer:
+
+| Statement                                         | Median  | Minimum |
+| ------------------------------------------------- | ------- | ------- |
+| The payload with the old channel                  | 171 µs  | 57 µs   |
+| The payload with the lookup of the channel        | 202 µs  | 75 µs   |
+| `log_insert_and_queue`, 200 calls, with no commit | 27.4 ms | 12.4 ms |
+
+The lookup added 19 to 31 µs, which was 0.1 to 0.2 % of a publication in this database. This is
+an indication, not a benchmark: the host was busy, and no A-B run was made.
+
+**Other places that can show a channel:**
+
+| Place                                                         | Who can read it                                                | State                                         |
+| ------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------- |
+| `event_read`, `aggregate_read_events`, the portal timeline    | `reader_log`, `reader_aggregate`                               | Closed                                        |
+| The lists, the dead letters, the statistics and the structure | the other reader roles                                         | They never had it. pgTAP calls each function. |
+| `pg_listening_channels`                                       | only the session itself                                        | Closed by PostgreSQL                          |
+| The `LISTEN` text in `pg_stat_activity`                       | the same login, `pg_read_all_stats`, a superuser               | Open. Give each application its own login.    |
+| The `LISTEN` text in `pg_stat_statements`                     | the setup administrator, a superuser                           | Open. No client login can call it.            |
+| The server log, if it records statements                      | the administrator of the server                                | Open                                          |
+| A structure event                                             | `deriver_log`, which has the rights of the log owner (ADR B04) | Open by design                                |
+| The error of an index expression                              | `indexer_log` with `reader_log` or `reader_aggregate`          | Open: item `index-definition-reads-rows`      |
+
+**Proof of the tests.** Each mutation made these checks fail, and was undone:
+
+| Mutation                                                         | What fails                                                                                      |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `event_body_redacted` keeps the token                            | pgTAP `notification-channel`, 12 and 13                                                         |
+| The token is a constant                                          | `notification-channel`, 5                                                                       |
+| The projection makes its own token                               | `notification-channel`, 2 and 9 (the replay)                                                    |
+| The contract does not require the token                          | `notification-channel`, 6                                                                       |
+| A join, not a subquery, in `consumer_queues_notify`              | `notification-channel`, 16: a scan of 20,002 rows                                               |
+| `consumers_unregister` notifies on `consumer_` and the ID        | `qa/consumer-unregister.js`                                                                     |
+| `consumer_queues_notify` also notifies on `consumer_` and the ID | the SDK scenario "Another login does not find the channel of the consumer with the consumer ID" |
 
 ### Proposal (2026-12-12, not agreed)
 
