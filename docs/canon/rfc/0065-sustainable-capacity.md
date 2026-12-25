@@ -541,7 +541,7 @@ These facts from RFC 0036 change what the records above can claim.
   `seed_statistics_lost`. The values of "Proposed values" come from the pilot at `b2b72539`,
   so item 37 must check them at the new seeds before it uses them.
 
-### Test of the cause of the early stall (method set 2026-12-26, before the runs)
+### Test of the cause of the early stall (method set 2026-12-25, before the runs)
 
 RFC 0073 gives a possible cause: a session kept sequential scans of `consumer_queues` from an empty
 queue until the next analyze. It agrees with the stall in the first minutes, with the period of
@@ -563,6 +563,41 @@ queue until the next analyze. It agrees with the stall in the first minutes, wit
 - **No capacity claim.** The reference of S2 (4,392.8 µs) is from the old seeds and the old code, so
   the verdict of a hold can be `disturbed` with no neighbor. A sweep needs new values from a pilot.
   It comes after the consumer limits (RFC 0069), because they change the same path.
+
+#### Result (2026-12-26)
+
+**The kept plans caused the stall.** Runs `early-stall-a` (receipt `7de2d96e`) and `early-stall-b`
+(`d6117f4c`), alone, complete, no environment problem, no hold disturbed. Each sweep ran a second
+hold, so each side has two holds of 284/s.
+
+| Hold       | Counts below 2,130, from 20 s | Finalization p99 | Commit p99 | CPU for each event |
+| ---------- | ----------------------------- | ---------------- | ---------- | ------------------ |
+| A, first   | 1,492 and 1,222 (20 to 40 s)  | 2,490 ms         | 26 ms      | 3,911 µs           |
+| A, second  | none                          | 76 ms            | 24 ms      | 3,094 µs           |
+| B, first   | none (the smallest is 2,830)  | 63 ms            | 19 ms      | 3,345 µs           |
+| B, second  | none (the smallest is 2,819)  | 69 ms            | 24 ms      | 3,353 µs           |
+| `cap21-m1` | 13 counts, 936 to 2,116       | 27,950 ms        | 1,754 ms   | 6,817 µs           |
+
+- The stall of A is shorter than in `cap21-m1`, which had other seeds and other code. The test does
+  not explain the full length of that stall.
+- **Each hold had the rate, but the harness gave no lower bound: a defect.** The second hold of each
+  side failed only the duration, with a measure of 599.9999999999999 s against 600 s. This is an
+  error of the binary fraction of the clock. `holdReport` now rounds it to 1 ns. The two runs keep
+  their verdict, so they give no lower bound.
+- **Not explained:** in the steady state, B uses 8 % more CPU for each event than the second
+  hold of A. The controls at 101/s are equal (A 4,283 to 4,542 µs, B 4,272 to 4,289 µs), and
+  RFC 0073 found at most 1.2 % more in the closed loop.
+
+### Measured sweep (method set 2026-12-26, before the run)
+
+- **Commit:** the commit of this text (tag `run/sustainable-sweep`), with RFC 0073 and the corrected
+  duration.
+- **Run:** as the test above, with `--rates 203,284,344,405,486`, adapter timeout 125 minutes.
+- **Values:** the committed criteria and signal limits, with no change. The controls of
+  `early-stall-b` are 0.97 of the S2 reference, inside its limit of 0.07, so the reference is
+  still valid.
+- **Claim:** only a lower bound for `lifecycle-independent`, by "Rules for a claim". The consumer
+  limits (RFC 0069) change the same path, so the value is of this commit.
 
 ## What stays open
 

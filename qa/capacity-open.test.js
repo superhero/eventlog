@@ -396,6 +396,12 @@ test('the report of a hold joins the counts, the measures, the verdict, the sign
   assert.equal(held.measures.commit_p99_ms, 2);
   assert.equal(held.measures.finalization_p99_ms, 12);
   assert.deepEqual(held.flags, []);
+  // The span of a full hold from a clock with a binary fraction (RFC 0065, early stall test).
+  const start = 827252.731173, short = (start + 4000 - start) / 1000 - 1e-13;
+  const shifted = (from, to) => holdReport({ ...base, records: records.map(record => ({ ...record, scheduled: record.scheduled + from, sent: record.sent + from, done: record.done + from, finalized: record.finalized + from })), from, to, lifecycle: true, applies: ['duration_seconds'] });
+  assert.ok(short < 4);
+  assert.equal(shifted(0, short * 1000).result, 'held', 'an error of the binary fraction does not fail the duration');
+  assert.equal(shifted(0, 3999.999).result, 'not held', 'a hold that is 1 microsecond too short fails');
   // The append form has no finalization; its open work is the admissions less the commits.
   const append = holdReport({ ...base, lifecycle: false, applies: ['duration_seconds', 'backlog_growth', 'commit_p99_ms', 'errors'] });
   assert.equal(append.result, 'held');

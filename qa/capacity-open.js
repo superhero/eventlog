@@ -451,7 +451,10 @@ export function holdReport({ records, from, to, rate, lifecycle, criteria, appli
   const points = openWork(starts, ends, from, to);
   const work = slope(points);
   const growth = work === null ? null : work / rate;
-  const measures = holdMeasures({ counts, latency: lifecycle ? latency : { ...latency, to_finalization: undefined }, growth, heldSeconds: (to - from) / 1000 });
+  // The clock gives a binary fraction, so the difference of a hold of 600 s can be 599.9999999999999.
+  // toFixed removes this error only: a hold that is 1 microsecond too short still fails.
+  const heldSeconds = Number(((to - from) / 1000).toFixed(9));
+  const measures = holdMeasures({ counts, latency: lifecycle ? latency : { ...latency, to_finalization: undefined }, growth, heldSeconds });
   const judged = verdict(measures, criteria, applies);
   const flags = generatorFlags({ generatorCores: generator.cores ?? null, quota: generator.quota ?? null, lagP99: latency.schedule_lag.p99_ms, lagLimit: lag });
   const signals = disturbance(intervals, controls, limits);
