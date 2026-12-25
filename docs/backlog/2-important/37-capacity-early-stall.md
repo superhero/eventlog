@@ -15,10 +15,10 @@ holds 1 and 2 of the pilot had the same stall in the warm-up. The pilot held 203
 - **Next step:** Find the cause of the stall, and why the CPU time for each event at 284/s is
   2.2 times that at `0.5K`. Read the per-second counts, the autovacuum times and the plans of
   the queue statements in one hold at 284/s. RFC 0073 is a probable cause: sessions kept
-  sequential scans from an empty queue. It is fixed, so first run the hold again. Measure at the seeds after the narrowing of option A
-  (RFC 0036, "OL3: revision of 2026-12-23, item 9 open again"): the pilot and `cap21-m1` used
-  seeds in which `lifecycle-independent` had option A (RFC 0065, "Seeds of the pilot and the
-  measured run").
+  sequential scans from an empty queue. It is fixed, so first run the hold again. Measure at
+  the seeds after the narrowing of option A (RFC 0036, "OL3: revision of 2026-12-23, item 9
+  open again"): the pilot and `cap21-m1` used seeds in which `lifecycle-independent` had option
+  A (RFC 0065, "Seeds of the pilot and the measured run").
 - **Done when:** the cause of the stall is recorded in RFC 0065, and a measured sweep that
   starts at `0.5K` (with the committed values) gives a lower bound, or RFC 0065 records why
   `0.5K` is not held.
