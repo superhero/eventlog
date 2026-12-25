@@ -19,7 +19,7 @@ DECLARE
   ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + COALESCE(run_for, pg_catalog.make_interval(secs => (system_setting_value ('pacer.run_length_seconds'))::INTEGER));
   stepped TEXT;
   running TEXT;
-  published UUID;
+  published NUMERIC;
   item TEXT;
   failures INTEGER;
   started_at TIMESTAMPTZ;

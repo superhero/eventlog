@@ -4,7 +4,7 @@
 -- A change of a setting is a capability of its own (ADR C04, RFC 0058): make config connects with
 -- a login that has writer_setting. Raises every failure to the caller (ADR B03), and retries a
 -- deadlock or lock timeout, as the other entry points do.
-CREATE PROCEDURE system_settings_change_with_retry (event TEXT, event_body JSONB, OUT event_id UUID)
+CREATE PROCEDURE system_settings_change_with_retry (event TEXT, event_body JSONB, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$

@@ -263,3 +263,7 @@ table has the three primary cells and each stable cell.
 cannot go, because the idempotent append reads `aggregates` (RFC 0057). Step 4 is done. A
 more accurate cost, or a result for the unstable cells, needs a new run with the reserved
 CPUs (RFC 0061). The decision does not depend on it.
+
+**Note (2026-12-22, RFC 0056).** With the `NUMERIC` key, the ID holds no time. The roots page
+takes the created time and the updated time from the log rows of the first and the last event
+(`recorded_at`).

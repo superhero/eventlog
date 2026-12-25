@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { compare } from './backlog.js';
 import { cpuList, cpuQuota, expand, memorySize, sliceName } from './environment.js';
 
 // The limits of the database container without CPUSET, CPU or MEMORY.
@@ -259,6 +260,10 @@ export function workloads(profile, only = null, optIn = false)
       // that no assignment has checked since (RFC 0027). This is its worst case.
       ...read === 'unconfirmed' ? [] : [{ name: `${read}-read-history-10000000-unfinished-100000`, groups: 1, consumersPerGroup: 2, backlog: 10000000, unfinished: 100000, read, repetitions: 1 }],
     ]).map(test => test.read === 'unconfirmed' && test.unfinished ? { ...test, name: 'unconfirmed-read-history-1000000-stuck-5000', stuck: true } : test),
+    // The assignment statistics of the overview (RFC 0051), on the history of 70 days, so about
+    // 10 % of the assignments are in the last 7 days. It reads the time of each event, so it is
+    // side A and side B of step 3 of RFC 0056.
+    { name: 'statistics-assignment-read-history-1000000', groups: 1, consumersPerGroup: 2, backlog: 1000000, read: 'statistics-assignment' },
     // Ten aggregates, each with its own group. The quiet one, capacity-0 in capacity-group-0, has
     // half of the history but only 10 unfinished rows. The nine busy ones share the other half
     // and the rest of the unfinished rows. Reads filter by the quiet and by a busy aggregate and
@@ -293,7 +298,7 @@ export function workloads(profile, only = null, optIn = false)
   // has a 1,000,000-row sibling on the same path. They stay in the full run.
   if (profile === 'quick') return cases.filter(test => test.backlog < 10000000 && (optIn || !test.optIn));
   if (profile === 'history') return cases.filter(test => test.backlog);
-  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
+  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'statistics-assignment-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
     .map(test => test.backlog ? { ...test, name: test.name.replace(/\d+$/, '100'), backlog: 100 } : test);
 }
 
@@ -395,10 +400,12 @@ export function planNumbers(notice)
 {
   const lines = notice.split('\n').map(line => line.trim());
   const scan = lines.find(line => /Scan/.test(line) && line.includes('consumer_queues')) ?? null;
+  // A sequential scan has no index. The statistics read has no index that leads with its filter.
+  const sequential = /Seq Scan on consumer_queues/.test(scan ?? '') ? 'seq scan' : null;
   const number = (pattern, text = notice) => Number(text.match(pattern)?.[1] ?? 0);
   return {
     // A bitmap scan names its index on a line of its own.
-    index: scan?.match(/using (\S+)/)?.[1] ?? (notice.match(/Bitmap Index Scan on (\S+)/) ? `bitmap ${notice.match(/Bitmap Index Scan on (\S+)/)[1]}` : null),
+    index: scan?.match(/using (\S+)/)?.[1] ?? (notice.match(/Bitmap Index Scan on (\S+)/) ? `bitmap ${notice.match(/Bitmap Index Scan on (\S+)/)[1]}` : sequential),
     sorted: lines.some(line => /^(->\s+)?(Incremental )?Sort\s+\(/.test(line)),
     actual_rows: scan ? number(/actual (?:time=[\d.]+\.\.[\d.]+ )?rows=([\d.]+)/, scan) : null,
     buffers: number(/Buffers: shared hit=(\d+)/) + number(/Buffers: shared (?:hit=\d+ )?read=(\d+)/),
@@ -413,9 +420,9 @@ export function planNumbers(notice)
   };
 }
 
-// The largest number of times, in milliseconds, in any window [t, t + seconds). A UUIDv7 time
-// is cut to the millisecond, and the window check counts a stored time 1 ms longer, so the
-// stored times of a paced group never exceed the pace in such a window (RFC 0035).
+// The largest number of times, in milliseconds, in any window [t, t + seconds). The stored
+// times are the recorded times of the events, so the stored times of a paced group never
+// exceed the pace in such a window (RFC 0035, RFC 0056).
 export function windowMaximum(times, seconds)
 {
   const sorted = [...times].sort((a, b) => a - b);
@@ -459,15 +466,17 @@ export function windowPeak(times, seconds)
 
 // The coordination events of the delivery attempts of the named consumer groups (issue #24):
 // one row for each event and group. An assignment is an "event queued" with a consumer, or an
-// "event assigned". The time is the time of the event ID: the database clock after the group
-// lock and before the commit, cut to the millisecond. It is not the commit time, the arrival
-// of a notification or the start of the work. In one group the event ID order is the commit
-// order, so the rows come in that order. $1 is the groups, $2 the earliest time.
+// "event assigned". The time is recorded_at of the event: the database clock after the group
+// lock and before the commit, cut to the millisecond, so the timeline has one row for each
+// millisecond. It is not the commit time, the arrival of a notification or the start of the
+// work. In one group the event ID order is the commit order, so the rows come in that order. An
+// ID in a body is in its one text form (RFC 0056), so equal IDs have equal text. $1 is the
+// groups, $2 the earliest time.
 export const lifecycleEventsQuery = `SELECT
   e.event_id::TEXT AS id,
   e.event,
-  (pg_catalog.date_part('epoch', pg_catalog.uuid_extract_timestamp (e.event_id)) * 1000)::FLOAT8 AS at_ms,
-  (e.event_body ->> 'event_id')::UUID::TEXT AS queued_event_id,
+  (pg_catalog.date_part('epoch', pg_catalog.date_trunc('milliseconds', e.recorded_at)) * 1000)::FLOAT8 AS at_ms,
+  e.event_body ->> 'event_id' AS queued_event_id,
   g.consumer_group_name,
   g.consumer_id
 FROM
@@ -475,7 +484,7 @@ FROM
   CROSS JOIN LATERAL (
     SELECT
       normalize_lowercased_text (a.name) AS consumer_group_name,
-      a.consumer_id::UUID::TEXT AS consumer_id
+      a.consumer_id
     FROM
       ROWS FROM (pg_catalog.jsonb_array_elements_text(e.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(COALESCE(e.event_body -> 'consumer_ids', '[]'::JSONB))) AS a (name, consumer_id)
     WHERE
@@ -484,7 +493,7 @@ FROM
     UNION ALL
     SELECT
       normalize_lowercased_text (e.event_body ->> 'consumer_group_name'),
-      (e.event_body ->> 'consumer_id')::UUID::TEXT
+      e.event_body ->> 'consumer_id'
     WHERE
       e.event NOT IN ('event queued', 'event assigned')) AS g
 WHERE
@@ -502,11 +511,11 @@ ORDER BY
 // rows that lifecycleEventsQuery returns.
 export const lifecycleCountsQuery = `SELECT
   COUNT(*) FILTER (WHERE e.event IN ('event queued', 'event assigned')
-    AND pg_catalog.uuid_extract_timestamp (e.event_id) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
-    AND pg_catalog.uuid_extract_timestamp (e.event_id) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS assignments,
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS assignments,
   COUNT(*) FILTER (WHERE e.event = 'event finalized'
-    AND pg_catalog.uuid_extract_timestamp (e.event_id) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
-    AND pg_catalog.uuid_extract_timestamp (e.event_id) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS finalizations,
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) >= pg_catalog.to_timestamp($2::FLOAT8 / 1000)
+    AND pg_catalog.date_trunc('milliseconds', e.recorded_at) < pg_catalog.to_timestamp($3::FLOAT8 / 1000))::INTEGER AS finalizations,
   COUNT(*)::INTEGER AS rows
 FROM
   log AS e
@@ -563,11 +572,12 @@ const attemptEnds = { 'event released': 'released', 'event recovered': 'recovere
 // a release, a recovery or a dead letter ends the attempt. Thus no time pairs across attempts.
 // A row with no open attempt is unpaired: for example a recovery of a row that a seed wrote
 // with no coordination event. A delivery attempt is not the attempt number of the model, which
-// counts recoveries only.
+// counts recoveries only. An ID is a decimal number as text, so the sort compares the numbers:
+// as text, 10 is before 9 (RFC 0056).
 export function lifecycleAttempts(rows)
 {
   const attempts = [], unpaired = [], open = new Map(), numbers = new Map();
-  for (const row of [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const row of [...rows].sort((a, b) => compare(a.id, b.id)))
   {
     const key = `${row.consumer_group_name}\u0000${row.queued_event_id}`;
     const attempt = open.get(key);

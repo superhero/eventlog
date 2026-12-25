@@ -27,7 +27,7 @@ export async function validateTransactions(client, connectionUri)
   const append = (writer, aggregate, root, event, body) => writer.query('CALL log_insert_with_retry ($1, $2, $3, \'1.0\', $4::JSONB, NULL);', [aggregate, root, event, JSON.stringify(body)]).then(result => result.rows[0].event_id);
   const publish = (writer, aggregate, root, event, body) => writer.query('CALL log_insert_and_queue_with_retry ($1, $2, $3, \'1.0\', $4::JSONB, NULL);', [aggregate, root, event, JSON.stringify(body)]).then(result => result.rows[0].event_id);
   const visible = async root => (await client.query("SELECT\n  event_body\nFROM\n  log\nWHERE\n  root = $1\nORDER BY\n  event_id;", [root])).rows.map(row => row.event_body);
-  const before = async (a, b) => (await client.query("SELECT\n  $1::UUID < $2::UUID AS sorted;", [a, b])).rows[0].sorted;
+  const before = async (a, b) => (await client.query("SELECT\n  $1::NUMERIC < $2::NUMERIC AS sorted;", [a, b])).rows[0].sorted;
   // A pending call, and whether it has ended.
   const track = promise =>
   {
@@ -168,7 +168,7 @@ export async function validateTransactions(client, connectionUri)
     // The consumer entry points raise the lock timeout of a held group lock. pgTAP counts their
     // attempts (tests/pgtap/write-retry.sql), because an elapsed time does not count them (SOP
     // 0021, step 6).
-    for (const call of ["CALL consumers_register_with_retry ('qa-tx-locked', NULL);", "CALL consumers_confirm_with_retry ('qa-tx-locked', '00000000-0000-0000-0000-000000000000', NULL);", "CALL consumers_unregister_with_retry ('qa-tx-locked', NULL);"])
+    for (const call of ["CALL consumers_register_with_retry ('qa-tx-locked', NULL);", "CALL consumers_confirm_with_retry ('qa-tx-locked', '1000000000000', NULL);", "CALL consumers_unregister_with_retry ('qa-tx-locked', NULL);"])
     {
       const a = await connect();
       await a.query('SET lock_timeout = 100');
@@ -195,7 +195,7 @@ export async function validateTransactions(client, connectionUri)
       assert.ok(await waitsForLock(b), 'the second registration waits for the first');
       await a.query('COMMIT');
       const later = (await second.result).rows[0].event_id;
-      const versions = (await client.query("SELECT\n  pg_catalog.array_agg(event_body ->> 'version' ORDER BY array_position($1::UUID[], event_id)) AS versions\nFROM\n  log\nWHERE\n  event_id = ANY ($1::UUID[]);", [[first, later]])).rows[0].versions;
+      const versions = (await client.query("SELECT\n  pg_catalog.array_agg(event_body ->> 'version' ORDER BY array_position($1::NUMERIC[], event_id)) AS versions\nFROM\n  log\nWHERE\n  event_id = ANY ($1::NUMERIC[]);", [[first, later]])).rows[0].versions;
       assert.deepEqual(versions, ['2.0', '3.0'], 'the registration that takes the lock first gets 2.0, and the waiting one gets 3.0');
       assert.deepEqual(await original(), kept, 'the row for version 1.0 remains unchanged');
       const { rows } = await client.query("SELECT\n  version\nFROM\n  contract\nWHERE\n  aggregate = 'qa-tx-registered'\n  AND event = 'created'\nORDER BY\n  version;");

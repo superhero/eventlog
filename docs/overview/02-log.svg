@@ -132,7 +132,7 @@
     <text x="28" y="46" class="h">The fields of one event</text>
     <g transform="translate(28 96)">
       <text x="0" y="0" class="code">event_id</text>
-      <text x="230" y="0" class="tb">a UUIDv7</text>
+      <text x="230" y="0" class="tb">a number from a sequence</text>
       <line class="row-line" x1="0" y1="14" x2="760" y2="14"/>
       <text x="0" y="40" class="code">aggregate</text>
       <text x="230" y="40" class="tb">order</text>

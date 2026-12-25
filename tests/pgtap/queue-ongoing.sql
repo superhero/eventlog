@@ -16,12 +16,12 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000c2'])
+  pg_catalog.unnest(ARRAY['1000000000193', '1000000000194'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-ongoing-a","event":"created","schema":{"type":"object"}}'::JSONB);
@@ -29,16 +29,16 @@ CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggre
 CALL log_insert ('system consumer coordination', 'qa-ongoing', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-ongoing","aggregate":"qa-ongoing-a","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-ongoing', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-ongoing","aggregate":"qa-ongoing-b","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-ongoing-waiting', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-ongoing-waiting","aggregate":"qa-ongoing-b","event":"created","version":"1.0"}'::JSONB);
-CALL log_insert ('system consumer coordination', 'qa-ongoing', 'consumer registered', '1.0', '{"consumer_group_name":"qa-ongoing","consumer_id":"00000000-0000-0000-0000-0000000000c1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000c1');
+CALL log_insert ('system consumer coordination', 'qa-ongoing', 'consumer registered', '1.0', '{"consumer_group_name":"qa-ongoing","consumer_id":"1000000000193"}'::JSONB, NULL, '1000000000193');
 CREATE TEMPORARY TABLE qa_ongoing
 (
   n SERIAL,
-  event_id UUID
+  event_id NUMERIC
 );
 -- Five publications to aggregates a, a, b, a and b, while only c1 is online.
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
   aggregate TEXT;
 BEGIN
   FOREACH aggregate IN ARRAY ARRAY['qa-ongoing-a', 'qa-ongoing-a', 'qa-ongoing-b', 'qa-ongoing-a', 'qa-ongoing-b']
@@ -53,8 +53,8 @@ $$;
 -- n4 unconfirmed. Then c2 registers and gets n5.
 DO $$
 DECLARE
-  confirmed UUID;
-  appended UUID;
+  confirmed NUMERIC;
+  appended NUMERIC;
 BEGIN
   FOR i IN 1..3 LOOP
     confirmed :=
@@ -66,12 +66,12 @@ BEGIN
       WHERE
         n = i
     );
-    CALL consumers_confirm ('qa-ongoing', '00000000-0000-0000-0000-0000000000c1', confirmed, appended);
+    CALL consumers_confirm ('qa-ongoing', '1000000000193', confirmed, appended);
     IF i = 1 THEN
-      CALL log_insert ('system consumer coordination', 'qa-ongoing', 'event finalized', '1.0', jsonb_build_object('event_id', confirmed, 'consumer_group_name', 'qa-ongoing', 'consumer_id', '00000000-0000-0000-0000-0000000000c1'), appended, '00000000-0000-0000-0000-0000000000c1');
+      CALL log_insert ('system consumer coordination', 'qa-ongoing', 'event finalized', '1.0', jsonb_build_object('event_id', event_id_text (confirmed), 'consumer_group_name', 'qa-ongoing', 'consumer_id', '1000000000193'), appended, '1000000000193');
     END IF;
   END LOOP;
-  CALL consumers_register ('qa-ongoing', '00000000-0000-0000-0000-0000000000c2', appended);
+  CALL consumers_register ('qa-ongoing', '1000000000194', appended);
 END;
 $$;
 SELECT
@@ -85,7 +85,17 @@ SELECT
   (
     (
       SELECT
-        bool_and(latency = pg_catalog.now() - pg_catalog.uuid_extract_timestamp (event_id))
+        bool_and
+        (
+          latency = pg_catalog.now() -
+          (
+            SELECT
+            l.recorded_at
+            FROM log l
+            WHERE
+            l.event_id = consumer_queue_read_unassigned.event_id
+          )
+        )
         AND pg_catalog.array_agg(latency) = pg_catalog.array_agg(latency ORDER BY latency DESC)
       FROM
         consumer_queue_read_unassigned ()
@@ -107,9 +117,9 @@ SELECT
 SELECT
   results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(aggregate_filter => ' QA-Ongoing-B ')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 3$$, 'the list filters by a normalized aggregate');
 SELECT
-  results_eq ($$SELECT COUNT(*)::INTEGER FROM consumer_queue_read_ongoing(group_filter => ' QA-Ongoing ', consumer_filter => '00000000-0000-0000-0000-0000000000c1')$$, ARRAY[2], 'the list filters by a normalized group and a consumer');
+  results_eq ($$SELECT COUNT(*)::INTEGER FROM consumer_queue_read_ongoing(group_filter => ' QA-Ongoing ', consumer_filter => '1000000000193')$$, ARRAY[2], 'the list filters by a normalized group and a consumer');
 SELECT
-  is_empty ($$SELECT 1 FROM consumer_queue_read_ongoing(consumer_filter => '00000000-0000-0000-0000-0000000000c2')$$, 'another consumer has no ongoing work');
+  is_empty ($$SELECT 1 FROM consumer_queue_read_ongoing(consumer_filter => '1000000000194')$$, 'another consumer has no ongoing work');
 SELECT
   results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(row_limit => 1)$$, $$SELECT event_id FROM qa_ongoing WHERE n = 2$$, 'the row limit keeps the oldest rows');
 SELECT
@@ -133,14 +143,14 @@ SELECT
 SELECT
   results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(aggregate_filter => ' QA-Ongoing-A ')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 4$$, 'the unconfirmed list filters by a normalized aggregate');
 SELECT
-  results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(group_filter => ' QA-Ongoing ', consumer_filter => '00000000-0000-0000-0000-0000000000c2')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 5$$, 'the unconfirmed list filters by a normalized group and a consumer');
+  results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(group_filter => ' QA-Ongoing ', consumer_filter => '1000000000194')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 5$$, 'the unconfirmed list filters by a normalized group and a consumer');
 SELECT
   results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(row_limit => 1)$$, $$SELECT event_id FROM qa_ongoing WHERE n = 4$$, 'the unconfirmed row limit keeps the oldest rows');
 SELECT
   throws_ok ($$SELECT * FROM consumer_queue_read_unconfirmed(row_limit => 10001)$$, '22023', NULL, 'the unconfirmed row limit must be between 1 and 10000');
 DO $$
 DECLARE
-  confirmed UUID :=
+  confirmed NUMERIC :=
   (
     SELECT
       event_id
@@ -149,17 +159,17 @@ DECLARE
     WHERE
       n = 4
   );
-  appended UUID;
+  appended NUMERIC;
 BEGIN
-  CALL consumers_confirm ('qa-ongoing', '00000000-0000-0000-0000-0000000000c1', confirmed, appended);
+  CALL consumers_confirm ('qa-ongoing', '1000000000193', confirmed, appended);
 END;
 $$;
 SELECT
   results_eq ($$SELECT (SELECT pg_catalog.array_agg(event_id) FROM consumer_queue_read_unconfirmed()) = (SELECT pg_catalog.array_agg(event_id) FROM qa_ongoing WHERE n = 5) AND (SELECT event_id FROM qa_ongoing WHERE n = 4) IN (SELECT event_id FROM consumer_queue_read_ongoing())$$, ARRAY[TRUE], 'a confirmation moves the work from the unconfirmed list to the ongoing list');
 SELECT
-  ok (has_function_privilege('reader_consumer_queue', 'consumer_queue_read_unconfirmed(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE')
-    AND NOT has_function_privilege('reader_log', 'consumer_queue_read_unconfirmed(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE')
-    AND NOT has_function_privilege('writer_log', 'consumer_queue_read_unconfirmed(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE'),
+  ok (has_function_privilege('reader_consumer_queue', 'consumer_queue_read_unconfirmed(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('reader_log', 'consumer_queue_read_unconfirmed(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queue_read_unconfirmed(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE'),
     'only reader_consumer_queue reads the unconfirmed list');
 SELECT
   ok (has_function_privilege('reader_consumer_queue', 'consumer_queue_read_unassigned(TEXT,TEXT,INTEGER)', 'EXECUTE')
@@ -167,19 +177,19 @@ SELECT
     AND NOT has_function_privilege('writer_log', 'consumer_queue_read_unassigned(TEXT,TEXT,INTEGER)', 'EXECUTE'),
     'only reader_consumer_queue reads the unassigned list');
 SELECT
-  ok (has_function_privilege('reader_consumer_queue', 'consumer_queue_read_ongoing(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE')
-    AND NOT has_function_privilege('reader_log', 'consumer_queue_read_ongoing(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE')
-    AND NOT has_function_privilege('writer_log', 'consumer_queue_read_ongoing(TEXT,TEXT,UUID,INTEGER)', 'EXECUTE'),
+  ok (has_function_privilege('reader_consumer_queue', 'consumer_queue_read_ongoing(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('reader_log', 'consumer_queue_read_ongoing(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queue_read_ongoing(TEXT,TEXT,NUMERIC,INTEGER)', 'EXECUTE'),
     'only reader_consumer_queue reads the ongoing list');
 SELECT
   ok (NOT has_table_privilege('reader_consumer_queue', 'consumer_queues', 'SELECT'),
     'the role reads through the function, not the table');
 SELECT
-  results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(consumer_filter => '00000000-0000-0000-0000-0000000000c1')$$, $$SELECT event_id FROM qa_ongoing WHERE n IN (2, 3, 4) ORDER BY n$$, 'a consumer filter alone keeps the order, with a sort');
+  results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(consumer_filter => '1000000000193')$$, $$SELECT event_id FROM qa_ongoing WHERE n IN (2, 3, 4) ORDER BY n$$, 'a consumer filter alone keeps the order, with a sort');
 SELECT
-  results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(aggregate_filter => 'qa-ongoing-b', group_filter => 'qa-ongoing', consumer_filter => '00000000-0000-0000-0000-0000000000c1')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 3$$, 'the list filters by aggregate, group and consumer together');
+  results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(aggregate_filter => 'qa-ongoing-b', group_filter => 'qa-ongoing', consumer_filter => '1000000000193')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 3$$, 'the list filters by aggregate, group and consumer together');
 SELECT
-  results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(consumer_filter => '00000000-0000-0000-0000-0000000000c2')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 5$$, 'the unconfirmed list filters by a consumer alone');
+  results_eq ($$SELECT event_id FROM consumer_queue_read_unconfirmed(consumer_filter => '1000000000194')$$, $$SELECT event_id FROM qa_ongoing WHERE n = 5$$, 'the unconfirmed list filters by a consumer alone');
 SELECT
   results_eq ($$SELECT event_id FROM consumer_queue_read_ongoing(group_filter => ' QA-Ongoing ')$$, $$SELECT event_id FROM qa_ongoing WHERE n IN (2, 3, 4) ORDER BY n$$, 'the ongoing list filters by a group alone, oldest assignment first');
 SELECT
@@ -192,7 +202,7 @@ SELECT
 -- The caller turns sorting off, so a leak of the consumer filter's sort setting shows.
 SET LOCAL enable_sort = OFF;
 SELECT
-  results_eq ($$SELECT COUNT(*)::INTEGER FROM consumer_queue_read_ongoing(consumer_filter => '00000000-0000-0000-0000-0000000000c1') UNION ALL SELECT COUNT(*)::INTEGER FROM consumer_queue_read_unconfirmed(consumer_filter => '00000000-0000-0000-0000-0000000000c2') UNION ALL SELECT pg_catalog.current_setting('enable_sort')::BOOLEAN::INTEGER$$, ARRAY[3, 1, 0], 'the caller''s session keeps its sort setting after a list call (ADR C02)');
+  results_eq ($$SELECT COUNT(*)::INTEGER FROM consumer_queue_read_ongoing(consumer_filter => '1000000000193') UNION ALL SELECT COUNT(*)::INTEGER FROM consumer_queue_read_unconfirmed(consumer_filter => '1000000000194') UNION ALL SELECT pg_catalog.current_setting('enable_sort')::BOOLEAN::INTEGER$$, ARRAY[3, 1, 0], 'the caller''s session keeps its sort setting after a list call (ADR C02)');
 -- One helper builds the filters, order and source of every list (RFC 0036 DL8). Each row
 -- is the text that the list built inline before, so the plans do not change.
 SELECT

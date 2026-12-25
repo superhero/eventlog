@@ -236,7 +236,7 @@ BEGIN
     END IF;
     RETURN NULL;
   END IF;
-  EXECUTE pg_catalog.format('CREATE TABLE aggregate_partitions.%I (aggregate TEXT NOT NULL, root TEXT NOT NULL, event_id UUID NOT NULL)', partition_name);
+  EXECUTE pg_catalog.format('CREATE TABLE aggregate_partitions.%I (aggregate TEXT NOT NULL, root TEXT NOT NULL, event_id NUMERIC NOT NULL)', partition_name);
   EXECUTE pg_catalog.format('REVOKE ALL ON TABLE aggregate_partitions.%I FROM PUBLIC', partition_name);
   EXECUTE pg_catalog.format('ALTER TABLE aggregates ATTACH PARTITION aggregate_partitions.%I FOR VALUES IN (%L)', partition_name, NEW.aggregate);
   RETURN NULL;

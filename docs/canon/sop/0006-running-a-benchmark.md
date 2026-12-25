@@ -189,7 +189,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
 
    - `make bench-micro` runs the designs in one session, alternating in short rounds after
      warm-up rounds. Add the step to `qa/microbench.js` if it is not there, with a name in
-     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 9.6
+     its step list. `STEP=<name>[,<name>]` runs only those steps; all steps take about 8.2
      hours on reserved CPUs (`CPUSET=4,12`, no quota), each step alone (RFC 0070, measured
      2026-12-22, the time of the adapter run). Runtime of each step alone, in minutes:
      `validation` 0.6, `closed-check` 1.4, `group-indexes` 11.5, `live-waiting` 3.1,
@@ -198,12 +198,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `watcher-idle` 20, `schedule-skip` 4.6, `watcher-lock` 2.6, `watcher-xact` 0.8,
      `watcher-loop` 101, `watcher-setting` 2.4, `setting-read` 5.4, `setting-cache` 4.1,
      `job-interval` 14, `setting-retry` 1.6, `attempt-checkpoint` 9.2, `dead-letter-sort` 57
-     with `SIZES=1` and 129 with `SIZES=10`, `event-id` 22 and `event-id-reads` 59 to 71.
+     with `SIZES=1` and 129 with `SIZES=10`.
      `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
      Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
-     in millions of events (default `1,10`), each an integer from 1 to 10. For
-     `event-id-reads`, `SIZES` is `1`, `10` or `1,10` (default `1,10`). `CPU=<n>` sets
+     in millions of events (default `1,10`), each an integer from 1 to 10. `CPU=<n>` sets
      the CPU quota of the database (default 0.5). A quota pauses the database in each
      period of 100 ms, so a round must last many periods (RFC 0053, RFC 0061).
      `CPUSET=<list>` gives the database those CPUs and no quota, and
@@ -268,8 +267,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
      `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
      `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
-     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort`, `event-id` and
-     `event-id-reads` steps have a control. The `registration` control's range is 0.95 to
+     `roots`, `aggregates`, `attempt-checkpoint` and `dead-letter-sort` steps have a
+     control. The `registration` control's range is 0.95 to
      1.05, because of catalog churn and few operations per round (RFC 0038, "Registration
      cost"). Three steps measure a CPU share of one core, not a ratio. In `watcher-loop`,
      the run is valid when the control's median share is from -0.10 % to +0.10 % of one core
@@ -298,7 +297,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      count, the rate and the peak of the assignments, the confirmations (the ACK of the
      issue) and the finalizations, in windows `[t, t + seconds)` of the pace, or of 1 s with
      no pace. The period is the measurement window, the same for the three stages. The time
-     of a stage is the time of its event ID: the database clock after the group lock, cut to
+     of a stage is `recorded_at` of its event: the database clock after the group lock, cut to
      the millisecond. It is not the commit time, the arrival of a notification or the start
      of the work. Each assignment starts a delivery attempt. A release, a recovery or a dead
      letter ends it, so no interval pairs two attempts. A delivery attempt is not the attempt

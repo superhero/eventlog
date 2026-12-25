@@ -121,7 +121,13 @@ When('the connection of the consumer closes, and the next assignment finds it cl
   {
     await sdk.logInsertAndQueueWithRetry(await world.as('publisher'), { aggregate: world.name('order'), root: `closure-${attempt}`, event: 'placed', version: '1.0', eventBody: {} });
     const letters = await sdk.consumerQueueReadDeadLetters(reader, { groupFilter: world.name('billing') });
-    if (letters.some(letter => letter.eventId === eventId)) break;
+    const letter = letters.find(found => found.eventId === eventId);
+    if (letter)
+    {
+      // The dead letter has the time of its event, which comes before its assignment.
+      assert.ok(letter.recorded instanceof Date && letter.recorded <= letter.consumerAssignedQueuedEvent, `the dead letter has the time of its event: ${String(letter.recorded)}`);
+      break;
+    }
     assert.ok(Date.now() < deadline, `event ${eventId} did not become a dead letter`);
     await new Promise(done => setTimeout(done, 200));
   }

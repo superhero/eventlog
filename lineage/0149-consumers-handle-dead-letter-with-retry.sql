@@ -4,12 +4,12 @@
 -- Raises every failure to the caller (ADR B03), and retries a deadlock or lock timeout, as
 -- the other entry points do. The handler is the caller's connection, a consumer of the group
 -- or another connection, for example the admin portal (ADR B05, RFC 0051).
-CREATE PROCEDURE consumers_handle_dead_letter_with_retry (consumer_group_name TEXT, dead_letter_event_id UUID, OUT event_id UUID)
+CREATE PROCEDURE consumers_handle_dead_letter_with_retry (consumer_group_name TEXT, dead_letter_event_id NUMERIC, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  consumer_id UUID;
+  consumer_id NUMERIC;
   attempt INTEGER := 1;
 BEGIN
   CALL connections_identify (consumer_id);

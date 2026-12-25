@@ -9,10 +9,10 @@
 -- `attempts` maps a group to its attempt number when the work was recovered before. A group
 -- that it does not list has attempt 1, so a publication passes null and reads nothing. A
 -- consumer gets the highest attempt of its groups (RFC 0057).
-CREATE FUNCTION consumer_queues_notifications (event_id UUID, aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, choices JSONB, attempts JSONB DEFAULT NULL)
+CREATE FUNCTION consumer_queues_notifications (event_id NUMERIC, aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, choices JSONB, attempts JSONB DEFAULT NULL)
   RETURNS TABLE
   (
-    consumer_id UUID,
+    consumer_id NUMERIC,
     payload JSONB
   )
   LANGUAGE plpgsql
@@ -30,7 +30,7 @@ BEGIN
     FROM
       pg_catalog.jsonb_each_text(attempts) AS listed;
   END IF;
-  smallest := pg_catalog.jsonb_build_array(event_id, NULL, NULL, NULL, version, NULL, TRUE);
+  smallest := pg_catalog.jsonb_build_array(event_id_text (event_id), NULL, NULL, NULL, version, NULL, TRUE);
   SELECT
     recipients.value INTO widest_groups
   FROM
@@ -50,7 +50,7 @@ BEGIN
   notification := event_notification_form (event_id, aggregate, root, event, version, event_body, widest_groups, highest_attempt);
   RETURN QUERY
   SELECT
-    recipient.consumer_id::UUID,
+    recipient.consumer_id::NUMERIC,
     notification || pg_catalog.jsonb_build_array(
       CASE WHEN pg_catalog.octet_length((notification || pg_catalog.jsonb_build_array(recipient.groups, recipient.attempt))::TEXT) < 8000 THEN
         recipient.groups

@@ -52,16 +52,16 @@ SELECT
 SELECT
   IS (pg_temp.qa_as ('qa_system_writer', $$CALL log_insert_with_retry ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-system-aggregates","event":"created","schema":{}}'::JSONB, NULL)$$), NULL, 'a writer registers a contract of its own aggregate');
 SELECT
-  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system connection', '00000000-0000-0000-0000-000000000001', 'connection closed', '1.0', '{"connection_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL)$$),
+  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system connection', '1000000000001', 'connection closed', '1.0', '{"connection_id":"1000000000001"}'::JSONB, NULL)$$),
     '42501',
     'a publisher cannot publish connection closed');
 SELECT
-  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system consumer coordination', 'g', 'event released', '1.0', '{"event_id":"00000000-0000-0000-0000-000000000001","consumer_group_name":"g","consumer_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL)$$),
+  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system consumer coordination', 'g', 'event released', '1.0', '{"event_id":"1000000000001","consumer_group_name":"g","consumer_id":"1000000000001"}'::JSONB, NULL)$$),
     '42501',
     'a publisher cannot publish a consumer coordination event');
 -- RFC 0036, DL2: a publisher could dead-letter live work.
 SELECT
-  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system consumer coordination', 'g', 'event dead-lettered', '1.0', '{"event_id":"00000000-0000-0000-0000-000000000001","consumer_group_name":"g","consumer_id":"00000000-0000-0000-0000-000000000001"}'::JSONB, NULL)$$),
+  IS (pg_temp.qa_as ('qa_system_publisher', $$CALL log_insert_and_queue_with_retry ('system consumer coordination', 'g', 'event dead-lettered', '1.0', '{"event_id":"1000000000001","consumer_group_name":"g","consumer_id":"1000000000001"}'::JSONB, NULL)$$),
     '42501',
     'a publisher cannot dead-letter work');
 SELECT

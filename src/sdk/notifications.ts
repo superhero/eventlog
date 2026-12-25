@@ -61,7 +61,7 @@ export class ConsumerUnregisteredError extends Error
   }
 }
 
-// The channel of a consumer. A UUID has hyphens, so LISTEN must quote the channel.
+// The channel of a consumer. LISTEN quotes the channel, so its name keeps its case.
 export function consumerChannel(consumerId: string): string
 {
   return `consumer_${consumerId}`;
@@ -72,6 +72,8 @@ function parseWork(value: unknown[]): EventNotification
 {
   if (value.length !== 9) throw new Error(`notification payload is not an array of 9 values: ${JSON.stringify(value)}`);
   const [eventId, aggregate, root, event, version, eventBody, bodyLeftOut, groups, attempt] = value as [string, string | null, string | null, string | null, string, JsonValue, boolean, string[] | null, number];
+  // An event ID is text, because a JSON number can lose digits (RFC 0056).
+  if (typeof eventId !== 'string') throw new Error(`notification has an event ID that is not text: ${JSON.stringify(value)}`);
   return { eventId, aggregate, root, event, version, eventBody: bodyLeftOut ? undefined : eventBody, bodyLeftOut, groups, attempt };
 }
 

@@ -1,8 +1,10 @@
 # RFC 0056: Sequential event ID
 
-2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21 · Developer
-and Claude Code · Outcome: the developer chose the NUMERIC key (issue #28), the build waits for
-its approval, and the correction design has open questions
+2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
+approved 2026-12-22 · Developer and Claude Code · Outcome: the developer chose the NUMERIC key
+(issue #28) and approved the build, which is on a branch. Step 3 ran on 2026-12-22, and the
+developer reviews it before the merge. The notification channel is decided. The correction
+design has open questions
 
 ## Proposal
 
@@ -115,8 +117,10 @@ The developer accepted the four recommendations of the plan.
    first number of a time (`bigint_search`). Each design must return the rows of `uuid`.
    The sizes of the tables and indexes of each key, and of the log of option C, at 1 and 10
    million events.
-3. **Overall** (`make bench PROFILE=capacity`). Option B against now, on the build branch,
-   before the merge. The same `ONLY` for both sides, in turn:
+3. **Overall** (`make bench PROFILE=capacity`). Superseded on 2026-12-22 by "Method of step 3
+   (2026-12-22)" in "Build (2026-12-22)": the key is `NUMERIC`, not option B, and the host is
+   reserved CPUs with no quota. The text below is the record. Option B against now, on the
+   build branch, before the merge. The same `ONLY` for both sides, in turn:
    `append-distinct,append-shared,publish-no-subscriptions,publish-distinct-groups,publish-history-1000000,lifecycle-history-1000000`,
    then the full profile of B.
 
@@ -147,7 +151,8 @@ These limits are provisional (SOP 0006). They do not change after a run.
   - Step 2: a read takes more than 2 times the same read of `uuid` (the current read time
     and 100 %).
   - Step 3: the database CPU for each event of B is more than 1.5 times that of now, in a
-    cell of the `ONLY` list.
+    cell of the `ONLY` list. Superseded on 2026-12-22: step 3 of the `NUMERIC` key has no upper
+    limit, and runs on reserved CPUs, not at 0.5 CPU ("Method of step 3 (2026-12-22)").
   - Sizes: no limit. The RFC records them.
 - **Runs.** Two runs of each step. A third run only when a control is outside its range.
   Each run is recorded, also a run that is not valid. The first valid run is the result,
@@ -789,7 +794,8 @@ classes. The files are those of the code of 2026-12-21.
   `string` already.
 - **Schemas.** The system contracts have a UUID pattern for `event_id` (`sql/9-init.sql`).
 - **Bounds.** The UUID bounds `ffffffff-...` and `00000000-...` have no `NUMERIC` equal
-  (`lineage/0057-consumer-queues-assign-waiting.sql`).
+  (`lineage/0057-consumer-queues-assign-waiting.sql`). The build uses `'Infinity'` and `0`,
+  which the CHECK of the key keeps out of the log.
 - **Channel.** The notification channel is `consumer_` and the consumer ID
   (`lineage/0062-consumer-queues-notify.sql`). The consumer ID is an event ID. A sequence
   value is easy to find, and `LISTEN` needs no privilege. Option B has the same risk.
@@ -855,6 +861,256 @@ single ordering scheme."
   `NUMERIC` key. The developer reviews the results before the merge.
 - The build needs an approval of the developer. Issue #28 names the choice of the key, not
   the build. Question 0 of "Questions about corrections" asks which comes first.
+
+### Build (2026-12-22)
+
+- **Approval.** The developer approved the build in the session of 2026-12-22: "yes ofc you
+  have my confirmation". The developer gave no answer to questions 1 to 6, so the build takes
+  option (b) of question 0: integers only. Corrections stay with their own item.
+- **Branch.** `rfc0056-numeric-key`. Commits: `bf65089` (the statistics read in the capacity
+  workloads), `ec53c37` and `4ce24bf` (the time in `recorded_at`), `0470560` and `2cfd046` (the
+  `NUMERIC` key from the sequence `log_event_id`, cache 1), `c07872b` (the benchmarks),
+  `db51da2` (the documents), and the fixes of the review after them.
+- **Deviations from the plan of the build:**
+  - `log_insert` sets no time. The default of `recorded_at` is evaluated at the insert, after
+    the lock, which is the same.
+  - `event_id_lower_bound` is a search on the integer IDs. With a fractional ID it can return
+    no ID; the item of the corrections notes it.
+  - The stand-in IDs of the tests are integers above the event IDs: 10^12 + n in pgTAP,
+    10^13 + n in the capacity harness.
+  - The microbenchmark steps `event-id` and `event-id-reads` are retired. This RFC keeps their
+    results.
+- **Timeout of `schedule-skip` (2026-12-22).** In `make bench-micro` with the steps
+  `validation`, `closed-check`, `live-waiting` and `schedule-skip`, one call of
+  `qa_micro_schedule_run` passed the statement timeout of 600 s. The same sequence fails the
+  same way at `main` (`e673b75`, the UUID key), in the idempotent lookup of
+  `log_insert_and_queue_due` (`aggregate_root_event_id`). Thus the fault is not of the build.
+  `schedule-skip` alone passed on the branch in 935 s, with calls of 2.2 to 3.9 s. The cause:
+  `aggregate_root_event_id` (`sql/3-functions.sql`) gets a generic plan after 5 calls. The
+  steps `closed-check` and `live-waiting` publish with root `1`, so one root of a partition has
+  tens of thousands of events. For it, the generic plan is a merge join that reads `log` from
+  its start: about 45 ms for each call, against 0.15 ms with a custom plan. It is a defect of
+  `main`, not of the build, and the item `idempotent-probe-planning` fixes it on `main`. The
+  cells of step 3 append events that are not idempotent, so it does not change them.
+- **Next step.** The developer reviews "Results of step 3 (2026-12-22)" before the merge into
+  `main`. Question 7 is decided (below).
+- **Merge of `main` into the branch (2026-12-24).** The merge commit is `158ec1a`. `main` had
+  code that read the time from a UUIDv7, cast IDs to UUID or sorted them as text: the lifecycle
+  report and the queue statistics of the capacity seeds. The commit message has the list. Only
+  local smokes ran after the merge, with no result for a comparison.
+- **A cheaper unassigned list (2026-12-24, one local container, not a benchmark).** With 1
+  million events and 500,000 unassigned rows, the plan of 100 rows took 0.29 ms and 404
+  buffers. With an index on `(event_id)` that includes `recorded_at`, it took 0.29 ms and 305
+  buffers. With the time copied into `consumer_queues`, it took 0.09 ms and 92 buffers, but each
+  publication then writes 8 more bytes for each queue row. No change is clearly right, so none
+  is proposed.
+
+#### Method of step 3 (2026-12-22, before any run)
+
+- **Sides.** A is `bf65089`: the UUID key, with the workload of the statistics read. B is the
+  head of the branch `rfc0056-numeric-key`.
+- **Cells** (`--only`): the six of "Benchmark plan" (`append-distinct`, `append-shared`,
+  `publish-no-subscriptions`, `publish-distinct-groups`, `publish-history-1000000`,
+  `lifecycle-history-1000000`), the two unassigned reads
+  (`unassigned-read-history-1000000`, `unassigned-read-history-1000000-unfinished-10000`),
+  the dead-letter read (`dead-letters-read-history-1000000-unfinished-10000`), and the
+  statistics read (`statistics-assignment-read-history-1000000`).
+- **Order.** A, B, A, B, in one reservation. Then the full capacity profile of B, one time.
+- **Host.** sds-01, through the adapter, `--cpuset 4,12 --cgroup-parent bench.slice`, no
+  quota, 1 GiB, with the reservation of SOP 0019. Two clean worktrees, at `bf65089` and at the
+  head, with `.agents` linked and the mode `go+rX`. The stage `images` runs before each side.
+  The templates of both sides are built in the session. `make bench-clean` never runs: the
+  data of sds-01 is not disposable.
+- **Validity.** The flags of SOP 0006, step 6, decide each metric. A report with an
+  environment problem is not evidence. Both sides have the same row counts and the same
+  plan summary of each read. The statistics read counts the same number of assignments on
+  both sides.
+- **Comparison.** For each cell: the rate, the database CPU for each event, the p95 and the
+  p99, with the ratio of B over A. The noise of a cell is the larger difference between the
+  two runs of one side. B is cheaper or dearer only when the ratio is outside the noise in
+  both pairs. If not, the sides are equally fit.
+- **Limits.** No upper limit for B. The developer reviews the results before the merge.
+- **Not measured.** The path of the due drain.
+
+#### Results of step 3 (2026-12-22)
+
+- **Runs.** sds-01, `--cpuset 5,13 --cgroup-parent bench.slice`, no quota, 1 GiB, through the
+  adapter of `main` for runs at the same time. Side A is `13759d9`, and side B is `701c4f1`.
+  These are `bf65089` and `6ac3aee` with the commit `1bf35b7` of `main` added to each. That
+  commit reads the image tag from `QA_POSTGRES_IMAGE`. It changes the Makefile (the image
+  tag), six files in `qa/` and one feature file. It does not change `sql/`, the lineage, the
+  Dockerfile or `qa/capacity.js`, and its patch is the same on both sides.
+- **Deviations from the method.**
+  - The CPUs are 5,13, not 4,12.
+  - The runs have neighbors: runs of other items ran on the other CPU pairs at the same time.
+    SOP 0019 on `main` has the rules, in "Runs at the same time" (commits `1195ce2` and
+    `d0e56e4`). The branch does not have that section. The A/B result comes only from the
+    interleaved pairs.
+  - Each run worktree had a copy of `.agents/qa` of `main`, not a link. The adapter reads
+    the workloads from the `qa/` next to it.
+  - The adapter changed between A1 and B1. A1 ended at 17:17:30 UTC, and the new copy came
+    at 17:19:06. The change removes the refusal of a pinned benchmark at a load above 12 (rule
+    8 of SOP 0019, on `main` from 16:51 UTC). B1 started at a load of 12.17, so the adapter of
+    A1 refuses it.
+  - Two full runs of B, not one. The first failed (below). The rule of "Runs" in "Limits"
+    permits a run again.
+- **Neighbors and load.** Each receipt has the label "with neighbors".
+
+| Run                             | Receipt    | Start (UTC) | Load at start | Load at end | Neighbor CPUs    | Status   |
+| ------------------------------- | ---------- | ----------- | ------------- | ----------- | ---------------- | -------- |
+| A1 `rfc0056-step3-a1`           | `7d4d2f89` | 17:04       | 4.77          | 13.95       | 4,12, 6,14, 7,15 | complete |
+| B1 `rfc0056-step3-b1`           | `d03c92c2` | 17:19       | 12.17         | 2.70        | 4,12, 7,15       | complete |
+| A2 `rfc0056-step3-a2`           | `c4178732` | 17:33       | 2.14          | 12.70       | 7,15             | complete |
+| B2 `rfc0056-step3-b2`           | `e0b0b1be` | 17:44       | 11.78         | 2.39        | 7,15             | complete |
+| B full `rfc0056-step3-b-full`   | `eacdd368` | 17:55       | 1.99          | 10.45       | 7,15             | failed   |
+| B full `rfc0056-step3-b-full-2` | `13afd9cb` | 18:19       | 1.24          | 10.08       | 4,12, 6,14, 7,15 | complete |
+
+- The load at the start was 12 for B and 2 to 5 for A. The load at the end was the
+  reverse. The host counters of the receipts show the same neighbor load for A2 and B2, and
+  more disk load for A1 than for B1. The I/O pressure and the nvme read are of the host. Each
+  run read 34 to 52 GB itself.
+
+| Run | CPUs 0-3,8-11 busy | 4,12 busy | 6,14 busy | 7,15 busy | I/O pressure | nvme read | Core 5 throttle |
+| --- | ------------------ | --------- | --------- | --------- | ------------ | --------- | --------------- |
+| A1  | 27.7 %             | 24.2 %    | 5.6 %     | 16.0 %    | 24.4 %       | 254 GB    | 5.0 s           |
+| B1  | 27.8 %             | 12.3 %    | 0.1 %     | 38.6 %    | 14.1 %       | 151 GB    | 9.8 s           |
+| A2  | 28.3 %             | 0.1 %     | 0.0 %     | 40.4 %    | 4.0 %        | 48 GB     | 9.8 s           |
+| B2  | 27.7 %             | 0.1 %     | 0.0 %     | 37.0 %    | 4.4 %        | 35 GB     | 10.7 s          |
+
+- The neighbor on 4,12 was the microbenchmark step `dead-letter-sort --sizes 10` (run
+  `b36f5829`). The second full run of B also had a bench run on 6,14 (`77899cec`, 19:19:38
+  to 19:20:27).
+- **Validity.**
+  - No run of the pairs has an environment problem. The failed full run has its failure as a
+    problem. Each run of the pairs is at the memory limit, with 181,184 to 347,530 limit events
+    and 34 to 52 GB read. SOP 0019, step 6, records this as a fact.
+  - The plans are the same on both sides in their indexes. The unassigned list of B has one
+    more node.
+  - The statistics read counts 95,890 assignments in the last 7 days on A and 96,039 on B
+    (0.16 % apart). Each side built its seed at its own time, so the window moved. This is a
+    deviation from the rule of the method, so its verdict is for information only.
+- **Method of the verdicts.** `make bench-compare` gives no verdict, because the two sides
+  have a different `seed_version`. A script took the median of the repetitions of each cell
+  and the flag rules of SOP 0006, step 6. The noise of a side is 1 - min/max of its two
+  medians, and the noise of a cell is the larger of the two sides. The table is
+  `.agents/benchmarks/capacity/rfc0056-step3-verdicts.txt`. Its counts (76, 13, 17) are before
+  the review: the review moved the rate of the statistics read at 4 writers from equally fit to
+  not valid.
+- **Verdicts.** Of 120 metrics, 14 have no value: the CPU for each event of the reads, and the
+  p95 and the p99 of the statistics read at 4 writers. Of the other 106: 75 equally fit, 14
+  not valid, 17 B dearer and 0 B cheaper. The 17 are 12 of the unassigned list, 2 of the
+  dead-letter list, 1 of the statistics read (for information only), and 2 of
+  `publish-history-1000000` (the CPU at 1 and 2 writers).
+  - **Not valid (14).** `generator_limited` makes 9 not valid: the dead-letter list at 4
+    writers (all four runs), and the unfinished unassigned list at 2 and 4 writers (A1 and A2
+    only). With the flag only on A, the rate of A is a lower limit, and B/A is at most 0.59 to
+    0.63 there. The p95 and the p99 of the statistics read have too few samples (4). The rate
+    of the statistics read at 4 writers is 0 on each side (1).
+  - **Unassigned list** (`unassigned-read-history-1000000` and its `unfinished-10000` form):
+    B dearer in each valid metric. The rate is 0.68 to 0.78 of A, and the p95 is 1.23 to
+    1.42 times A. The read now takes the time of each row from the log. The plan of B has a
+    new node, "Index Scan using log_pkey" with 50 loops. The buffers are 228 (B) against 5
+    (A) in the first form, and the plan takes 0.093 ms (B) against 0.019 ms (A). The buffers
+    and the node do not depend on the load.
+  - **Dead-letter list** (`dead-letters-read-history-1000000-unfinished-10000`): the rate is
+    0.88 to 0.94 of A at 1 and 2 writers. B is dearer.
+  - **Statistics read**, 1 writer, for information: the rate is 0.86 to 0.87 of A. The log
+    of B has 24,406 pages against 23,282 (4.8 % more). The p50 is 355 to 378 ms (B), and 439
+    ms in one repetition, against 308 to 339 ms (A).
+  - **Publication with history** (`publish-history-1000000`): about 2 to 5 % more CPU for
+    each event at 1, 2 and 4 writers. This is at the limit of the resolution. At 1 writer the
+    third B run agrees (2227). At 2 writers it does not (2943, below both medians of A). At 4
+    writers the ratio is 1.024 against a noise of 0.024.
+  - **Appends and the other publications**: equally fit. The resolution is 4 to 8 % for the
+    CPU and 9 to 15 % for the rate. Each of the 12 CPU ratios of the appends is above 1 (1 to
+    3 % in pair 2).
+  - The statistics read at 4 writers had 60 statement timeouts in each run, on both sides.
+    The reader has a statement timeout of 1,000 ms (`qa/capacity.js`), and the read takes
+    0.31 to 0.44 s at 1 writer on 2 CPUs.
+- **Timeouts of the first full run of B.** Two events, each with SQLSTATE 57014:
+  - 17:59:20, `publish-history-1000` at 2 writers: two appends of the writers ended with a
+    statement timeout. The run continued. The window took 5.86 s, the drain 1,100 ms
+    against 24 ms in other cells, and the I/O pressure grew by 1.47 s against 0.52 to 0.68 s.
+    The CPU pressure was the same.
+  - About 18:05:22 to 18:05:32, `publish-history-10000000` at 2 writers (measurement 47, not
+    in the report): one confirmation of a consumer ended with a statement timeout. The rule
+    "every confirmation succeeds" stopped the run. The cell is inferred from the order of the
+    cells in the second run, the clone time of 19 to 24 s and the stop time. The output of
+    the run is gone.
+  - The same run had a third stall with no error: 17:58:37, `publish-patterns-10000` at 1
+    writer, a window of 5.98 s and a drain of 1,102 ms.
+- **Evidence for the timeouts.**
+  - The writer, reader and consumer connections have a statement timeout of 1,000 ms and a
+    lock timeout of 750 ms. One lock wait above 750 ms gives 55P03, not 57014. Thus no lock
+    wait was above 750 ms. A shorter wait at the end of a statement is not excluded.
+  - The p99 of `publish-history-1000` at 2 writers was 11.3 ms. Its lock numbers are normal:
+    15,117 calls in 14,057 ms, against 15,823 to 16,920 calls in about 13,100 ms in the
+    second run. `pg_stat_statements` counts only the statements that completed, so these
+    numbers cannot show the statements that ended with the timeout.
+  - `publish-history-10000000` at 2 writers is near the timeout also in the second run: 126.6
+    events/s and a p99 of 303 ms, with the memory at 1,023 of 1,024 MiB.
+  - The neighbors were `2032218a` (`aggregates`, 1 GiB, until 17:59:48) at 17:59:20, and
+    `c091d962` (`aggregates`, 4 GiB, from 18:00:10) at 18:05. The load at the end was 10.45.
+  - No complete report of `main` has an error in these cells, but each ran at 0.5 CPU. Three
+    earlier runs with the UUID key stopped on the same rule, at 0.5 CPU and in other cells:
+    `rfc0027-step1-new-seeds`, `rfc0027-step4-after-fix` and `rfc0033-p5-confirm`.
+  - Three possible causes: the key, the neighbors (one shared disk), and the conditions of the
+    cell (10 million events at the 1 GiB limit, and a timeout of 1 s), which A can also have.
+    The cause is not known. The second run gives the B profile, and the timeouts stay a
+    finding.
+- **Test of the timeouts (2026-12-22).** `--only publish-history-1000,publish-history-10000000`
+  in the order A, B, B, A, with the settings of step 3 (5,13, `bench.slice`, no quota, 1 GiB).
+  - The test had no method in the RFC before its run. It follows the recommendation of the
+    review: these two cells, A, B, B, A, one pair. It had no rule for its result.
+  - Each receipt has the label "with neighbors". The test ran from 19:57:49 to 20:12:25 UTC.
+    The neighbors were 8 quick bench runs, one after the other, on 6,14: `5efcdff3`
+    (19:56:32 to 19:58:04), `faca0b10`, `8e0ffca9`, `cb1f8ac2`, `459a4604`, `d6f95bb1`,
+    `8819726f` and `65b6b1aa` (20:11:09 to 20:12:58). The CPUs 6,14 were 20 to 28 % busy.
+  - The adapter was a new copy of `main` (19:57:36 UTC), not the adapter of step 3. The run
+    `ta1` built its seed of 10 million events in the run (221 s). The other three did not.
+
+| Run                   | Receipt    | Start (UTC) | Load at start | Load at end | Errors | p99 at 2 writers, 1,000 / 10 million |
+| --------------------- | ---------- | ----------- | ------------- | ----------- | ------ | ------------------------------------ |
+| A `rfc0056-step3-ta1` | `77703774` | 19:57       | 1.65          | 2.80        | 0      | 11.1 / 11.6 ms                       |
+| B `rfc0056-step3-tb1` | `495cc85b` | 20:04       | 2.33          | 2.12        | 0      | 11.5 / 11.6 ms                       |
+| B `rfc0056-step3-tb2` | `e7dc3b3e` | 20:07       | 2.54          | 7.72        | 0      | 11.2 / 10.8 ms                       |
+| A `rfc0056-step3-ta2` | `4e973af4` | 20:09       | 8.16          | 12.29       | 0      | 14.1 / 14.8 ms                       |
+
+- No run had a timeout. The p99 of `publish-history-10000000` at 2 writers was 10.8 to
+  14.8 ms on both sides, against 303 ms in the second full run of B. The sample is 2 windows
+  of 5 s of that cell for each side, and 6 windows of the cell with 1,000 events.
+- Thus the key alone does not cause the timeouts, in 2 windows of each side. The test did
+  not have two conditions of the full runs: the cells before in the same container, and an
+  `aggregates` run on 7,15. Each of the three slow cells had such a neighbor. The memory
+  counters at the 10-million cell are the same in the second full run and in the test. The
+  key together with these conditions is not excluded. The cause stays not known.
+- The paired ratios of the CPU for each event of `publish-history-10000000` are 1.05 to 1.12
+  at 1 and 2 writers, with one repetition in each run. The noise of A is 6 to 7 %, so the
+  rule of the method gives no verdict. Pair 1 is not clean, because `ta1` built its seed. Pair
+  2 gives 5 % at 1 and 2 writers, in one window each.
+- **Generic plan of the idempotent lookup.** The branch has the old body of
+  `aggregate_root_event_id`. `main` fixed its generic plan (`ecae3c4`, `75593eb`). The cells
+  of step 3 append events that are not idempotent, so the lookup does not run in them. The
+  branch has the fix since the merge of 2026-12-24.
+- **Limits.** No upper limit applies to B. The developer reviews these results before the
+  merge.
+
+### Questions for the developer (build, 2026-12-22)
+
+| #   | Question                 | Options                                                                                                                                                                                                                                                                                  | Recommendation (Claude Code)                                                                                                 |
+| --- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 7   | The notification channel | (a) Accept that each login can find a channel `consumer_` with a sequence value, and record it in ADR E03. (b) Put a random token in the body of `connection registered`, and take the channel from it; `connections_identify` returns the channel. (c) Send notifications with no body. | (b), as an item of its own. The developer decides at the review before the merge whether it comes before or after the merge. |
+
+**Decision of question 7 (Claude Code, 2026-12-24):** option (b), as a backlog item of its own
+(`notification-channel-token`), after the merge. The developer delegated the questions that need
+no input: "if there is things you think you can work though without my input? if so then pls
+do". The developer did not review this decision. The reasons:
+
+- Option (a) lets a login read the work of another consumer: the payload can have the event
+  body, and `LISTEN` needs no privilege.
+- Option (c) adds one read for each notification, and the channel still shows when a consumer
+  gets work.
+- After the merge, because no database is deployed. Until then, the channel is easy to find.
 
 ### Proposal (2026-12-12, not agreed)
 

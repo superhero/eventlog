@@ -453,7 +453,7 @@ Then(
   (world: SdkWorld) =>
   {
     const context = last(helper(world).online, 'online report');
-    assert.match(context.consumerId, /^[0-9a-f-]{36}$/u);
+    assert.match(context.consumerId, /^[1-9][0-9]*$/u);
     assert.equal(context.signal.aborted, false);
   },
 );

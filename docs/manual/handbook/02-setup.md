@@ -30,8 +30,9 @@ The kernel is the bootstrap of the database. It holds:
 
 The log is the table that holds all events. Each event has these fields:
 
-- **Event ID:** a UUIDv7, which is a UUID that starts with a time. It gives the order of
-  the events.
+- **Event ID:** a `NUMERIC` with an integer from a sequence. It gives the order of the
+  events. As text, it has one form: digits with no sign, no exponent and no leading zero.
+  Each body and each notification gives it as a JSON string.
 - **Aggregate:** the named kind of entity that the event is about, for example `order`.
 - **Root:** the ID of the entity that the event is about, for example `123`.
 - **Event:** what happened, for example `placed`.
@@ -40,6 +41,8 @@ The log is the table that holds all events. Each event has these fields:
 - **Session user:** the role of the session that appended the event.
 - **Connection:** the database connection that appended the event. It is empty for the
   first events of the setup and for `connection registered` events.
+- **Recorded time:** the time of the append, after the lock of the append. The reads and the
+  projections take the time of an event from it.
 
 The log references the table of database connections, so that table is also in the
 kernel. A structure event cannot add the reference later, because it cannot change the
@@ -261,7 +264,7 @@ PostgreSQL, which each login can read. Run each statement:
   ```
   - The result is `owner_log`.
 - ```sql
-  SELECT pg_catalog.has_function_privilege('reader_log', 'public.event_read(uuid)',
+  SELECT pg_catalog.has_function_privilege('reader_log', 'public.event_read(numeric)',
     'EXECUTE');
   ```
   - The result is true.

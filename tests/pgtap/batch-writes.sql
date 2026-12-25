@@ -8,11 +8,11 @@ INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_patte
 CREATE TEMPORARY TABLE qa_ids
 (
   name TEXT NOT NULL,
-  ids UUID[]
+  ids NUMERIC[]
 );
 DO $$
 DECLARE
-  ids UUID[];
+  ids NUMERIC[];
 BEGIN
   CALL log_insert_batch_with_retry ('qa-batch', ARRAY['1', '2', '3'], 'created', '1.0', ARRAY['{"n":1}', '{"n":2}', '{"n":3}']::JSONB[], ids);
   INSERT INTO qa_ids
@@ -56,7 +56,7 @@ SELECT
         qa_ids
       WHERE
         name = 'empty'
-    ), '{}'::UUID[], 'an empty batch appends nothing'
+    ), '{}'::NUMERIC[], 'an empty batch appends nothing'
   );
 -- The publication
 SELECT
@@ -116,7 +116,7 @@ SELECT
   ok (pg_catalog.strpos(pg_temp.qa_source ('log_insert_with_retry(TEXT,TEXT,TEXT,TEXT,JSONB)'), pg_temp.qa_source ('log_insert_check_event(TEXT,TEXT)')) > 0,
     'the single append has the body of log_insert_check_event inline');
 SELECT
-  ok (pg_catalog.strpos(pg_temp.qa_source ('log_insert_with_retry(TEXT,TEXT,TEXT,TEXT,JSONB)'), pg_temp.qa_source ('log_insert_checked(TEXT,TEXT,TEXT,TEXT,JSONB,UUID)')) > 0,
+  ok (pg_catalog.strpos(pg_temp.qa_source ('log_insert_with_retry(TEXT,TEXT,TEXT,TEXT,JSONB)'), pg_temp.qa_source ('log_insert_checked(TEXT,TEXT,TEXT,TEXT,JSONB,NUMERIC)')) > 0,
     'the single append has the body of log_insert_checked inline');
 SELECT
   finish ();

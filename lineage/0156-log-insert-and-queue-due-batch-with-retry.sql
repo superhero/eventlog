@@ -10,13 +10,13 @@
 -- An item of an idempotent contract whose root already has the event, also from an earlier
 -- item of the batch, is skipped: its place in the array holds the ID of the first such event, so
 -- one ID can come twice (RFC 0057, question 4).
-CREATE PROCEDURE log_insert_and_queue_due_batch_with_retry (aggregate TEXT, roots TEXT[], event TEXT, version TEXT, event_bodies JSONB[], due_ats TIMESTAMPTZ[], deadline_ats TIMESTAMPTZ[], OUT event_ids UUID[])
+CREATE PROCEDURE log_insert_and_queue_due_batch_with_retry (aggregate TEXT, roots TEXT[], event TEXT, version TEXT, event_bodies JSONB[], due_ats TIMESTAMPTZ[], deadline_ats TIMESTAMPTZ[], OUT event_ids NUMERIC[])
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
   attempt INTEGER := 1;
-  published UUID;
+  published NUMERIC;
   -- The flag of an idempotent skip. The batch does not return it.
   skipped BOOLEAN;
   group_names TEXT[];

@@ -6,13 +6,13 @@ import { standInConnections } from './stand-in.js';
 export async function validateQueueNotifications(client, connectionUri)
 {
   console.log('Queue notifications: full tuples, multiple groups, byte limits and transactions');
-  const consumers = ['10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000003'];
+  const consumers = ['21267647932558653966460912964485513217', '21267647932558653966460912964485513218', '21267647932558653966460912964485513219'];
   const aggregateName = 'qa-notifications';
   await standInConnections(client, consumers);
   await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-notifications'::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));");
   await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ('qa-notifications', 'qa-notifications', 'created', '1.0');");
-  for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumer]);
-  await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[2]]);
+  for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumer]);
+  await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[2]]);
   const uri = new URL(connectionUri);
   uri.username = 'qa_write_api';
   const options = { connectionString: uri.toString(), connectionTimeoutMillis: 5000, statement_timeout: 30_000, lock_timeout: 5000 };
@@ -119,7 +119,7 @@ export async function validateQueueNotifications(client, connectionUri)
     assert.equal(absent.rowCount, 0);
     const duplicate = await client.query("INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)\nSELECT\n  'qa-notifications',\n  event_id,\n  aggregate\nFROM\n  log\nWHERE\n  event_id = $1\nON CONFLICT\n  DO NOTHING;", [first]);
     assert.equal(duplicate.rowCount, 0);
-    for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumer]);
+    for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumer]);
     const unassigned = await publish();
     const queued = await client.query("SELECT\n  consumer_id\nFROM\n  consumer_queues\nWHERE\n  consumer_group_name = 'qa-notifications'\n  AND event_id = $1;", [unassigned]);
     assert.equal(queued.rows[0]?.consumer_id, null);
@@ -129,9 +129,9 @@ export async function validateQueueNotifications(client, connectionUri)
     await client.query("UPDATE\n  consumers\nSET\n  consumer_offline = NULL\nWHERE\n  consumer_group_name = 'qa-notifications'\n  AND consumer_id = $1;", [consumers[1]]);
     await expectEvent({ after: true }, [consumers[1]]);
     // Other groups still receive their assignments/notices when some groups cannot assign.
-    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-secondary', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-secondary', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[0]]);
-    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-empty', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-empty', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[2]]);
-    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-empty', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-empty', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[2]]);
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-secondary', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-secondary', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[0]]);
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-empty', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-empty', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[2]]);
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-empty', 'consumer unregistered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-empty', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[2]]);
     await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ('qa-notifications-secondary', 'qa-notifications', 'created', '1.0'),\n  ('qa-notifications-empty', 'qa-notifications', 'created', '1.0'),\n  ('qa-notifications-absent', 'qa-notifications', 'created', '1.0');");
     const multiple = await expectEvent({ groups: true }, [consumers[0], consumers[1]]);
     await assertCommittedEvent(multiple.id, { groups: true });
@@ -144,7 +144,7 @@ export async function validateQueueNotifications(client, connectionUri)
     ], 'offline and unregistered groups remain queued while online groups are assigned');
     assert.equal(multiple.notices.length, 2, 'only the two assigned consumers receive notifications');
     // A consumer in two matching groups gets one notification that lists both groups.
-    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-shared', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-shared', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[1]]);
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-shared', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-shared', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[1]]);
     await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ('qa-notifications-shared', 'qa-notifications', 'created', '1.0');");
     const shared = await expectEvent({ shared: true }, [consumers[0], consumers[1]]);
     assert.deepEqual(shared.notices.find(notice => notice.channel === `consumer_${consumers[1]}`).payload[7], ['qa-notifications', 'qa-notifications-shared']);
@@ -154,7 +154,7 @@ export async function validateQueueNotifications(client, connectionUri)
     await expectEvent({ versioned: true }, [consumers[0], consumers[1]], { version: '2.0' });
     await expectEvent(null, [consumers[0], consumers[1]]);
     const emptyString = await expectEvent('', [consumers[0], consumers[1]]);
-    // UUID length and metadata are fixed; adding ASCII body bytes changes the envelope one-for-one.
+    // NUMERIC length and metadata are fixed; adding ASCII body bytes changes the envelope one-for-one.
     // The form follows the recipient with the longest group list, so the largest notice decides.
     const overhead = Math.max(...emptyString.notices.map(notice => notice.bytes));
     const exactFit = await expectEvent('a'.repeat(7999 - overhead), [consumers[0], consumers[1]]);
@@ -195,8 +195,8 @@ export async function validateQueueNotifications(client, connectionUri)
     await writer.query('BEGIN');
     const rollbackIds = [await publish({ batch: 'rollback-1' }), await publish({ batch: 'rollback-2' }, aggregateName, 'created', '2.0')];
     await writer.query('ROLLBACK');
-    const discardedEvents = await client.query("SELECT\n  event_id\nFROM\n  log\nWHERE\n  event_id = ANY ($1::UUID[]);", [rollbackIds]);
-    const discardedQueues = await client.query("SELECT\n  event_id\nFROM\n  consumer_queues\nWHERE\n  event_id = ANY ($1::UUID[]);", [rollbackIds]);
+    const discardedEvents = await client.query("SELECT\n  event_id\nFROM\n  log\nWHERE\n  event_id = ANY ($1::NUMERIC[]);", [rollbackIds]);
+    const discardedQueues = await client.query("SELECT\n  event_id\nFROM\n  consumer_queues\nWHERE\n  event_id = ANY ($1::NUMERIC[]);", [rollbackIds]);
     assert.equal(discardedEvents.rowCount, 0);
     assert.equal(discardedQueues.rowCount, 0);
     // Reject a later group after earlier groups have been processed: all effects must roll back.
@@ -221,7 +221,7 @@ export async function validateQueueNotifications(client, connectionUri)
     // most 255 characters (RFC 0038), so the name has many words.
     const largeName = Array.from({ length: 33 }, () => 'e'.repeat(250)).join(' ');
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-notify-metadata'::TEXT, 'event', $1::TEXT, 'schema', '{}'::JSONB));", [largeName]);
-    await client.query("CALL log_insert ('system consumer coordination', 'qa-notify-metadata', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notify-metadata', 'consumer_id', $1::TEXT), NULL, $1::UUID);", [consumers[2]]);
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-notify-metadata', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notify-metadata', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[2]]);
     await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ('qa-notify-metadata', 'qa-notify-metadata', '*', '1.0');");
     await expectEvent({}, [consumers[2]], { tooLarge: true, omitMetadata: true, aggregate: 'qa-notify-metadata', event: largeName });
     // No subscription matches this event, even though consumers are online elsewhere.

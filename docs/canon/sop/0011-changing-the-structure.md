@@ -42,7 +42,7 @@ replay rebuilds the structure. A change must keep that replay exact.
    -- name: event_read
    -- granted_to: reader_log
    -- Readers see one event at a time, by its ID.
-   CREATE FUNCTION event_read (event_id UUID)
+   CREATE FUNCTION event_read (event_id NUMERIC)
    ...
    ```
 

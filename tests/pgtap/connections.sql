@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (12);
+  plan (13);
 SELECT
   lives_ok ($$CALL log_insert('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa connections","event":"created","schema":{"type":"integer"}}'::JSONB)$$, 'an append from a new connection succeeds');
 SELECT
@@ -22,6 +22,21 @@ SELECT
       'the connection registered event sorts before the first event that references it, so a replay in ID order keeps the reference'
   );
 SELECT
+  ok
+  (
+    (
+      SELECT
+        e.recorded_at >= c.recorded_at
+      FROM
+        log e
+        INNER JOIN log c ON c.event_id = e.connection_id
+      WHERE
+        e.aggregate = 'system contract'
+        AND e.event_body ->> 'aggregate' = 'qa connections'
+    ),
+      'the first event of a connection has a time at or after the time of its connection registered event'
+  );
+SELECT
   lives_ok ($$CALL log_insert('qa connections', '1', 'created', '1.0', '1'::JSONB)$$, 'a second append from the same connection succeeds');
 SELECT
   results_eq ($$SELECT COUNT(DISTINCT e.connection_id) FROM log e WHERE e.aggregate = 'qa connections' OR e.event_body ->> 'aggregate' = 'qa connections'$$, ARRAY[1::BIGINT], 'later appends reuse the recorded connection');
@@ -34,15 +49,15 @@ SELECT
 SELECT
   ok (has_function_privilege('writer_log', 'connections_current()', 'EXECUTE')
     AND has_function_privilege('publisher_log', 'connections_current()', 'EXECUTE')
-    AND has_function_privilege('writer_log', 'connections_identify(UUID)', 'EXECUTE')
-    AND has_function_privilege('publisher_log', 'connections_identify(UUID)', 'EXECUTE')
+    AND has_function_privilege('writer_log', 'connections_identify(NUMERIC)', 'EXECUTE')
+    AND has_function_privilege('publisher_log', 'connections_identify(NUMERIC)', 'EXECUTE')
     AND NOT has_table_privilege('writer_log', 'connections', 'SELECT'),
     'a client reaches only its own connection; the table is private');
 SELECT
   lives_ok ($test$DO $do$
 DECLARE
-  first_id UUID;
-  second_id UUID;
+  first_id NUMERIC;
+  second_id NUMERIC;
 BEGIN
   CALL connections_identify (first_id);
   CALL connections_identify (second_id);

@@ -12,15 +12,15 @@ CREATE PROCEDURE concurrent_indexes_build ()
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  builder UUID;
-  work_event_id UUID;
+  builder NUMERIC;
+  work_event_id NUMERIC;
   scheduled JSONB;
   job_name TEXT;
   build_job BIGINT;
   failure TEXT;
   finished BOOLEAN;
   succeeded BOOLEAN;
-  appended UUID;
+  appended NUMERIC;
   leftover RECORD;
 BEGIN
   -- The procedure schedules the definition of a deriver and reads tables that a deriver can
@@ -151,7 +151,7 @@ BEGIN
     stored.event_id = work_event_id;
   IF scheduled IS NULL THEN
     appended := NULL;
-    CALL log_insert ('system consumer coordination', 'index builder', 'event dead-lettered', '1.0', pg_catalog.jsonb_build_object('event_id', work_event_id, 'consumer_group_name', 'index builder', 'consumer_id', builder), appended);
+    CALL log_insert ('system consumer coordination', 'index builder', 'event dead-lettered', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (work_event_id), 'consumer_group_name', 'index builder', 'consumer_id', event_id_text (builder)), appended);
     CALL consumers_unregister ('index builder', builder, appended);
     RETURN;
   END IF;
@@ -270,12 +270,12 @@ BEGIN
   END IF;
   -- The aggregate lock, then the group lock, as when the build was scheduled (G9).
   IF succeeded THEN
-    CALL log_insert ('system derived behavior', scheduled ->> 'name', 'concurrent index succeeded', '1.0', pg_catalog.jsonb_build_object('name', scheduled ->> 'name', 'scheduled_event_id', work_event_id), appended);
+    CALL log_insert ('system derived behavior', scheduled ->> 'name', 'concurrent index succeeded', '1.0', pg_catalog.jsonb_build_object('name', scheduled ->> 'name', 'scheduled_event_id', event_id_text (work_event_id)), appended);
   ELSE
-    CALL log_insert ('system derived behavior', scheduled ->> 'name', 'concurrent index failed', '1.0', pg_catalog.jsonb_build_object('name', scheduled ->> 'name', 'scheduled_event_id', work_event_id, 'message', COALESCE(failure, 'the index is not valid')), appended);
+    CALL log_insert ('system derived behavior', scheduled ->> 'name', 'concurrent index failed', '1.0', pg_catalog.jsonb_build_object('name', scheduled ->> 'name', 'scheduled_event_id', event_id_text (work_event_id), 'message', COALESCE(failure, 'the index is not valid')), appended);
   END IF;
   appended := NULL;
-  CALL log_insert ('system consumer coordination', 'index builder', 'event finalized', '1.0', pg_catalog.jsonb_build_object('event_id', work_event_id, 'consumer_group_name', 'index builder', 'consumer_id', builder), appended);
+  CALL log_insert ('system consumer coordination', 'index builder', 'event finalized', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (work_event_id), 'consumer_group_name', 'index builder', 'consumer_id', event_id_text (builder)), appended);
   DELETE FROM cron.job_run_details
   WHERE jobid = build_job;
   COMMIT;

@@ -492,7 +492,7 @@ async function measure({ template, condition, design, event, payload, engine })
     // Every reported successful append has exactly one committed event in its aggregate.
     for (const [index, result] of results.entries())
     {
-      const { rows: [{ count }] } = await observer.query('SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  log\nWHERE\n  event_id = ANY ($1::UUID[])\n  AND aggregate = $2;', [result.ids, writers[index].aggregate]);
+      const { rows: [{ count }] } = await observer.query('SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  log\nWHERE\n  event_id = ANY ($1::NUMERIC[])\n  AND aggregate = $2;', [result.ids, writers[index].aggregate]);
       if (count !== result.ids.length) throw new Error(`the observer found ${count} committed events for ${result.ids.length} reported appends of writer ${index + 1}`);
     }
     // Nothing compiled in the window: no Ajv compiler in the backend, and the same prepared Avro type.

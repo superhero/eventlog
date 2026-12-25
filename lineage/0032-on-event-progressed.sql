@@ -8,8 +8,8 @@ CREATE FUNCTION on_event_progressed ()
   AS $$
 DECLARE
   target_group TEXT := normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name');
-  target_event UUID := (NEW.event_body ->> 'event_id')::UUID;
-  target_consumer UUID := (NEW.event_body ->> 'consumer_id')::UUID;
+  target_event NUMERIC := (NEW.event_body ->> 'event_id')::NUMERIC;
+  target_consumer NUMERIC := (NEW.event_body ->> 'consumer_id')::NUMERIC;
   queued consumer_queues;
 BEGIN
   SELECT
@@ -36,7 +36,7 @@ BEGIN
     UPDATE
       consumer_queues AS q
     SET
-      consumer_confirmed_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+      consumer_confirmed_queued_event = NEW.recorded_at
     WHERE
       q.consumer_group_name = target_group
       AND q.event_id = target_event;
@@ -52,7 +52,7 @@ BEGIN
     UPDATE
       consumer_queues AS q
     SET
-      consumer_finalized_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+      consumer_finalized_queued_event = NEW.recorded_at
     WHERE
       q.consumer_group_name = target_group
       AND q.event_id = target_event;

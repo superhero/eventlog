@@ -13,13 +13,13 @@
 -- only the aggregate, the root and the event name. The flag comes from the check under the
 -- aggregate lock of log_insert, so the run needs no lock or read of its own (RFC 0057, review
 -- W2).
-CREATE PROCEDURE schedules_run (schedule_name TEXT, clock TIMESTAMPTZ, INOUT event_id UUID DEFAULT NULL)
+CREATE PROCEDURE schedules_run (schedule_name TEXT, clock TIMESTAMPTZ, INOUT event_id NUMERIC DEFAULT NULL)
 LANGUAGE plpgsql
 AS $$
 DECLARE
   running TEXT := normalize_lowercased_text (schedule_name);
   scheduled schedules;
-  appended UUID;
+  appended NUMERIC;
   skipped BOOLEAN;
 BEGIN
   IF clock IS NULL THEN
@@ -40,7 +40,7 @@ BEGIN
     RETURN;
   END IF;
   CALL log_insert_and_queue_due (scheduled.aggregate, scheduled.root, scheduled.event, scheduled.version, scheduled.event_body, scheduled.schedule_next_due_at, scheduled.schedule_next_due_at + pg_catalog.make_interval(secs => scheduled.schedule_deadline_seconds), event_id, NULL, skipped);
-  CALL log_insert ('system consumer coordination', scheduled.schedule_name, 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', scheduled.schedule_event_id, 'event_id', event_id, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', scheduled.schedule_next_due_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) || CASE WHEN skipped THEN
+  CALL log_insert ('system consumer coordination', scheduled.schedule_name, 'schedule run', '1.0', pg_catalog.jsonb_build_object('schedule_event_id', event_id_text (scheduled.schedule_event_id), 'event_id', event_id_text (event_id), 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', scheduled.schedule_next_due_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) || CASE WHEN skipped THEN
       '{"skipped": true}'::JSONB
     ELSE
       '{}'::JSONB

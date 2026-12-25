@@ -1,4 +1,5 @@
-import type { ClientBase, Pool, QueryResultRow } from 'pg';
+import pg from 'pg';
+import type { ClientBase, CustomTypesConfig, Pool, QueryResultRow } from 'pg';
 import { query } from './serial.js';
 
 // One function for each routine that a lineage file grants to a client role (`-- granted_to:`).
@@ -31,6 +32,8 @@ export interface LoggedEvent
   eventBody: JsonValue;
   pgSessionUser: string;
   connectionId: string | null;
+  // The time of the append (RFC 0056).
+  recordedAt: Date;
 }
 
 export interface QueueFilter
@@ -95,6 +98,8 @@ export interface DeadLetter
   aggregate: string;
   root: string;
   event: string;
+  // The time of the event in the log.
+  recorded: Date;
   consumerGroupName: string;
   consumerId: string;
   consumerAssignedQueuedEvent: Date;
@@ -199,9 +204,14 @@ export interface DueBatchItem extends BatchItem
   deadlineAt?: Date | null;
 }
 
+// node-postgres reads a NUMERIC[] as numbers, which lose digits above 2^53. The event IDs of a
+// batch are read as text (RFC 0056).
+// A NUMERIC needs no quotes in the text of an array, so a split on the commas is exact.
+const numericArrayAsText: CustomTypesConfig = { getTypeParser: ((oid: number, format?: 'text' | 'binary') => oid === 1231 && format !== 'binary' ? (value: string) => value === '{}' ? [] : value.slice(1, -1).split(',').map(entry => entry === 'NULL' ? null : entry) : pg.types.getTypeParser(oid, format)) as CustomTypesConfig['getTypeParser'] };
+
 async function eventIdsOf(db: Queryable, text: string, values: unknown[]): Promise<string[]>
 {
-  const [row] = await rows<{ event_ids: string[] }>(db, text, values);
+  const [row] = (await query<{ event_ids: string[] }>(db, text, values, numericArrayAsText)).rows;
   if (!row) throw new Error(`${text} returned no event_ids`);
   return row.event_ids;
 }
@@ -237,11 +247,11 @@ export function logInsertAndQueueDueBatchWithRetry(db: Queryable, batch: Omit<Ba
 // event_read: reader_log. It returns null when no event has the ID.
 export async function eventRead(db: Queryable, eventId: string): Promise<LoggedEvent | null>
 {
-  const [row] = await rows(db, 'SELECT event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id FROM event_read (event_id => $1)', [eventId]);
+  const [row] = await rows(db, 'SELECT event_id, aggregate, root, event, version, event_body, pg_session_user, connection_id, recorded_at FROM event_read (event_id => $1)', [eventId]);
   if (!row) return null;
   return {
     eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, version: row.version,
-    eventBody: row.event_body, pgSessionUser: row.pg_session_user, connectionId: row.connection_id,
+    eventBody: row.event_body, pgSessionUser: row.pg_session_user, connectionId: row.connection_id, recordedAt: row.recorded_at,
   };
 }
 
@@ -347,7 +357,7 @@ export async function consumerQueueReadDeadLetters(db: Queryable, filter: DeadLe
 {
   const result = await list(db, 'consumer_queue_read_dead_letters', '*', [['aggregate_filter', filter.aggregateFilter], ['group_filter', filter.groupFilter], ['consumer_filter', filter.consumerFilter], ['row_limit', filter.rowLimit], ['handled_filter', filter.handledFilter], ['sort_column', filter.sortColumn], ['descending', filter.descending]]);
   return result.map(row => ({
-    eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, consumerGroupName: row.consumer_group_name, consumerId: row.consumer_id,
+    eventId: row.event_id, aggregate: row.aggregate, root: row.root, event: row.event, recorded: row.recorded, consumerGroupName: row.consumer_group_name, consumerId: row.consumer_id,
     consumerAssignedQueuedEvent: row.consumer_assigned_queued_event, consumerConfirmedQueuedEvent: date(row.consumer_confirmed_queued_event),
     consumerDeadLetteredQueuedEvent: row.consumer_dead_lettered_queued_event, consumerHandledQueuedEvent: date(row.consumer_handled_queued_event),
     consumerDueQueuedEvent: date(row.consumer_due_queued_event), consumerDeadlineQueuedEvent: date(row.consumer_deadline_queued_event),

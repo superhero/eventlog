@@ -39,7 +39,7 @@ BEGIN
       FROM
         pg_catalog.unnest(paced.pace_assigned) AS stored (assigned_at)
       WHERE
-        stored.assigned_at > clock - pg_catalog.make_interval(secs => paced.pace_seconds) - INTERVAL '1 millisecond'
+        stored.assigned_at > clock - pg_catalog.make_interval(secs => paced.pace_seconds)
     );
   -- Each group with unassigned due work, then whether its oldest due time has passed.
   visited := '';

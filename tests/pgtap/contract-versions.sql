@@ -12,7 +12,7 @@ SELECT
   results_eq ($$SELECT version FROM contract WHERE aggregate = 'qa-alloc'$$, ARRAY['1.1'], 'a removed version is not given out again');
 DO $$
 DECLARE
-  registered UUID;
+  registered NUMERIC;
 BEGIN
   FOR step IN 1 .. 9 LOOP
     CALL log_insert_with_retry ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-alloc","event":"created","change":"major","schema":{}}'::JSONB, registered);

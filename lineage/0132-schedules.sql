@@ -10,7 +10,7 @@ CREATE TABLE schedules
 (
   schedule_name TEXT NOT NULL,
   -- The "schedule registered" event, which each "schedule run" names.
-  schedule_event_id UUID NOT NULL,
+  schedule_event_id NUMERIC NOT NULL,
   aggregate TEXT NOT NULL,
   root TEXT NOT NULL,
   event TEXT NOT NULL,

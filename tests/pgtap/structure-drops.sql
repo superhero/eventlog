@@ -44,7 +44,7 @@ SELECT
 -- A replay of a concurrent index: the stored events, in order, without the builder
 DO $$
 DECLARE
-  scheduled UUID;
+  scheduled NUMERIC;
 BEGIN
   CALL log_insert ('system derived behavior', 'qa_replayed_n', 'concurrent index scheduled', '1.0', '{"name":"qa_replayed_n","action":"create","definition":"CREATE INDEX CONCURRENTLY IF NOT EXISTS qa_replayed_n ON qa_dropped (n)"}'::JSONB, scheduled);
   PERFORM

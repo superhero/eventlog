@@ -5,7 +5,7 @@
 -- keeps one "connection closed" for each connection, also when several groups find it.
 CREATE TABLE connections_closed
 (
-  connection_id UUID NOT NULL,
+  connection_id NUMERIC NOT NULL,
   connection_closed TIMESTAMPTZ NOT NULL,
   FOREIGN KEY (connection_id) REFERENCES connections (connection_id),
   PRIMARY KEY (connection_id)

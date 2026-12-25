@@ -266,8 +266,8 @@ test('a pace of 100 in each second: each pair 100 positions apart in time order 
 });
 
 // Issue #24: rows of lifecycleEventsQuery for one queued event in one group. The IDs sort in the
-// order of the list, as the event IDs do.
-const lifecycleRows = (list, group = 'g') => list.map(([event, at, consumer = 'c1', queued = 'q1'], index) => ({ id: `id-${String(index).padStart(4, '0')}`, event, at_ms: at, queued_event_id: queued, consumer_group_name: group, consumer_id: consumer }));
+// order of the list, as the event IDs do: as numbers, not as text.
+const lifecycleRows = (list, group = 'g') => list.map(([event, at, consumer = 'c1', queued = 'q1'], index) => ({ id: String(index + 1), event, at_ms: at, queued_event_id: queued, consumer_group_name: group, consumer_id: consumer }));
 const lifecycleOf = (list, options = {}) =>
 {
   const { attempts, unpaired } = lifecycleAttempts(lifecycleRows(list));
@@ -345,12 +345,12 @@ test('a confirmation goes to the attempt of the same consumer only, and a stage 
 
 test('two groups with one queued event, and two events in one millisecond in the order of their IDs', () =>
 {
-  const rows = [...lifecycleRows([['event queued', 0, 'c1']], 'a'), ...lifecycleRows([['event queued', 0, 'c2']], 'b')].map((row, index) => ({ ...row, id: `x${index}` }));
-  rows.push({ id: 'x3', event: 'event confirmed', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
-  rows.push({ id: 'x2', event: 'event released', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  const rows = [...lifecycleRows([['event queued', 0, 'c1']], 'a'), ...lifecycleRows([['event queued', 0, 'c2']], 'b')].map((row, index) => ({ ...row, id: String(index + 1) }));
+  rows.push({ id: '10', event: 'event confirmed', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
+  rows.push({ id: '9', event: 'event released', at_ms: 5, queued_event_id: 'q1', consumer_group_name: 'b', consumer_id: 'c2' });
   const { attempts, unpaired } = lifecycleAttempts(rows);
   assert.deepEqual(attempts.map(attempt => [attempt.consumer_group_name, attempt.end, attempt.confirmed_ms]), [['a', null, null], ['b', 'released', null]]);
-  assert.deepEqual(unpaired.map(row => row.id), ['x3']);
+  assert.deepEqual(unpaired.map(row => row.id), ['10']);
   assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'a', from: 0, to: 10 }).incomplete.unpaired, {});
   assert.deepEqual(lifecycleReport(attempts, unpaired, { group: 'b', from: 0, to: 10 }).incomplete.unpaired, { 'event confirmed': 1 });
 });
@@ -447,6 +447,7 @@ test('read the scan, buffers, removed rows and duration of an auto_explain notic
   const sorted = planNumbers('duration: 1.000 ms  plan:\nLimit\n  ->  Sort  (cost=1.00..2.00 rows=10 width=76)\n        Sort Key: q.consumer_assigned_queued_event\n        ->  Index Scan using consumer_queues_ongoing_consumer on consumer_queues q  (cost=0.28..1.00 rows=10 width=76) (actual rows=10.00 loops=1)');
   assert.equal(sorted.sorted, true);
   assert.equal(planNumbers('duration: 1.000 ms  plan:\nLimit\n  Sort Key: x\n  ->  Index Scan using i on consumer_queues q').sorted, false);
+  assert.equal(planNumbers('duration: 1.000 ms  plan:\nHashAggregate\n  ->  Parallel Seq Scan on consumer_queues q  (actual rows=100.00 loops=3)').index, 'seq scan');
   const bitmap = planNumbers('duration: 0.100 ms  plan:\nLimit\n  ->  Sort  (cost=1.00..2.00 rows=10 width=84)\n        ->  Bitmap Heap Scan on consumer_queues q  (cost=1.00..2.00 rows=10 width=84) (actual time=0.01..0.02 rows=100.00 loops=1)\n              ->  Bitmap Index Scan on consumer_queues_unconfirmed_consumer  (cost=0.00..1.00 rows=10 width=0)');
   assert.equal(bitmap.index, 'bitmap consumer_queues_unconfirmed_consumer');
   assert.equal(bitmap.actual_rows, 100);

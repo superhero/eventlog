@@ -9,7 +9,7 @@ SELECT
 -- connection whose consumer the system did not mark offline yet.
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  '00000000-0000-0000-0000-0000000000c1',
+  '1000000000193',
   a.pid,
   a.backend_start,
   'qa_admin_login'
@@ -18,12 +18,13 @@ FROM
 WHERE
   a.pid = pg_catalog.pg_backend_pid();
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
-  VALUES ('00000000-0000-0000-0000-0000000000c2', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '1 second', 'qa_admin_login'),
-  ('00000000-0000-0000-0000-0000000000c3', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '2 seconds', 'qa_admin_login');
+  VALUES ('1000000000194', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '1 second', 'qa_admin_login'),
+  ('1000000000195', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '2 seconds', 'qa_admin_login');
 CREATE TEMPORARY TABLE qa_admin
 (
   n INTEGER,
-  event_id UUID
+  event_id NUMERIC,
+  moment TIMESTAMPTZ
 );
 -- The start of the current UTC day.
 CREATE FUNCTION pg_temp.qa_today ()
@@ -33,16 +34,8 @@ CREATE FUNCTION pg_temp.qa_today ()
   SELECT
     pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
 $$;
--- A UUIDv7 event ID at a time, with n as its last digits.
-CREATE FUNCTION pg_temp.qa_id (n INTEGER, moment TIMESTAMPTZ)
-  RETURNS UUID
-  LANGUAGE sql
-  AS $$
-  SELECT
-    (pg_catalog.substr(event_id_lower_bound ($2)::TEXT, 1, 14) || '7000-8000-' || pg_catalog.lpad($1::TEXT, 12, '0'))::UUID;
-$$;
 CREATE FUNCTION pg_temp.qa_event (n INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -59,13 +52,15 @@ CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggre
 CALL log_insert ('system consumer coordination', 'qa-admin-g', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-admin-g","aggregate":"qa-admin","event":"created","version":"1.*"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-admin-h', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-admin-h","aggregate":"qa-admin-b","event":"*","version":"*","recovery_mode":"DLQ_RECOVERY","recovery_limit":5}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-admin-g', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-admin-g","events":5,"seconds":60}'::JSONB);
-INSERT INTO qa_admin (n, event_id)
-  VALUES (1, pg_temp.qa_id (1, pg_temp.qa_today () + INTERVAL '1 second')),
-  (2, pg_temp.qa_id (2, pg_temp.qa_today () + INTERVAL '2 seconds')),
-  (3, pg_temp.qa_id (3, pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '1 second')),
-  (4, pg_temp.qa_id (4, pg_temp.qa_today () - INTERVAL '20 days')),
-  (5, pg_temp.qa_id (5, pg_temp.qa_today () + INTERVAL '3 seconds'));
-INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id)
+-- Each event gets an ID from the sequence and a chosen time. Events 3 and 4 have an older time
+-- than the events before them, as an event of a slow transaction can have.
+INSERT INTO qa_admin (n, event_id, moment)
+  VALUES (1, pg_catalog.nextval('log_event_id'), pg_temp.qa_today () + INTERVAL '1 second'),
+  (2, pg_catalog.nextval('log_event_id'), pg_temp.qa_today () + INTERVAL '2 seconds'),
+  (3, pg_catalog.nextval('log_event_id'), pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '1 second'),
+  (4, pg_catalog.nextval('log_event_id'), pg_temp.qa_today () - INTERVAL '20 days'),
+  (5, pg_catalog.nextval('log_event_id'), pg_temp.qa_today () + INTERVAL '3 seconds');
+INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id, recorded_at)
 SELECT
   a.event_id,
   e.aggregate,
@@ -73,7 +68,8 @@ SELECT
   e.event,
   '1.0',
   pg_catalog.jsonb_build_object('n', a.n),
-  '00000000-0000-0000-0000-0000000000c1'
+  '1000000000193',
+  a.moment
 FROM
   qa_admin AS a
   INNER JOIN
@@ -85,18 +81,18 @@ FROM
       (5, 'qa-admin-b', 'a0', 'created')
   ) AS e (n, aggregate, root, event) ON e.n = a.n;
 INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, consumer_offline, pg_session_user)
-  VALUES ('qa-admin-g', '00000000-0000-0000-0000-0000000000c1', pg_temp.qa_today (), NULL, 'qa_admin_login'),
-  ('qa-admin-g', '00000000-0000-0000-0000-0000000000c2', pg_temp.qa_today (), pg_temp.qa_today () + INTERVAL '1 second', 'qa_admin_login'),
-  ('qa-admin-h', '00000000-0000-0000-0000-0000000000c2', pg_temp.qa_today (), pg_temp.qa_today () + INTERVAL '1 minute', 'qa_admin_login'),
-  ('qa-admin-g', '00000000-0000-0000-0000-0000000000c3', pg_temp.qa_today (), NULL, 'qa_admin_login');
+  VALUES ('qa-admin-g', '1000000000193', pg_temp.qa_today (), NULL, 'qa_admin_login'),
+  ('qa-admin-g', '1000000000194', pg_temp.qa_today (), pg_temp.qa_today () + INTERVAL '1 second', 'qa_admin_login'),
+  ('qa-admin-h', '1000000000194', pg_temp.qa_today (), pg_temp.qa_today () + INTERVAL '1 minute', 'qa_admin_login'),
+  ('qa-admin-g', '1000000000195', pg_temp.qa_today (), NULL, 'qa_admin_login');
 -- Event 1 is in two groups. Event 2 is an open dead letter, and waited for a due time.
 -- Event 3 is a handled dead letter of yesterday. Event 5 is an open dead letter in group h.
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_dead_lettered_queued_event, consumer_handled_queued_event, consumer_due_queued_event)
-  VALUES ('qa-admin-g', pg_temp.qa_event (1), 'qa-admin', '00000000-0000-0000-0000-0000000000c1', pg_temp.qa_today () + INTERVAL '1.1 seconds', NULL, NULL, NULL, NULL),
-  ('qa-admin-h', pg_temp.qa_event (1), 'qa-admin', '00000000-0000-0000-0000-0000000000c1', pg_temp.qa_today () + INTERVAL '1.3 seconds', NULL, NULL, NULL, NULL),
-  ('qa-admin-g', pg_temp.qa_event (2), 'qa-admin', '00000000-0000-0000-0000-0000000000c1', pg_temp.qa_today () + INTERVAL '2.2 seconds', pg_temp.qa_today () + INTERVAL '2.3 seconds', pg_temp.qa_today () + INTERVAL '10 seconds', NULL, pg_temp.qa_today () + INTERVAL '2.15 seconds'),
-  ('qa-admin-g', pg_temp.qa_event (3), 'qa-admin', '00000000-0000-0000-0000-0000000000c1', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '1.05 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '2 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '10 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '20 seconds', NULL),
-  ('qa-admin-h', pg_temp.qa_event (5), 'qa-admin-b', '00000000-0000-0000-0000-0000000000c2', pg_temp.qa_today () + INTERVAL '3.5 seconds', pg_temp.qa_today () + INTERVAL '4 seconds', pg_temp.qa_today () + INTERVAL '20 seconds', NULL, NULL);
+  VALUES ('qa-admin-g', pg_temp.qa_event (1), 'qa-admin', '1000000000193', pg_temp.qa_today () + INTERVAL '1.1 seconds', NULL, NULL, NULL, NULL),
+  ('qa-admin-h', pg_temp.qa_event (1), 'qa-admin', '1000000000193', pg_temp.qa_today () + INTERVAL '1.3 seconds', NULL, NULL, NULL, NULL),
+  ('qa-admin-g', pg_temp.qa_event (2), 'qa-admin', '1000000000193', pg_temp.qa_today () + INTERVAL '2.2 seconds', pg_temp.qa_today () + INTERVAL '2.3 seconds', pg_temp.qa_today () + INTERVAL '10 seconds', NULL, pg_temp.qa_today () + INTERVAL '2.15 seconds'),
+  ('qa-admin-g', pg_temp.qa_event (3), 'qa-admin', '1000000000193', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '1.05 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '2 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '10 seconds', pg_temp.qa_today () - INTERVAL '1 day' + INTERVAL '20 seconds', NULL),
+  ('qa-admin-h', pg_temp.qa_event (5), 'qa-admin-b', '1000000000194', pg_temp.qa_today () + INTERVAL '3.5 seconds', pg_temp.qa_today () + INTERVAL '4 seconds', pg_temp.qa_today () + INTERVAL '20 seconds', NULL, NULL);
 -- The structure
 SELECT
   results_eq ($$SELECT c.aggregate, c.event, c.version, c.format FROM structure_read_contracts () AS c WHERE c.aggregate LIKE 'qa-admin%'$$, $$VALUES ('qa-admin', 'created', '1.0', 'json-schema'), ('qa-admin', 'created', '1.1', 'json-schema'), ('qa-admin', 'updated', '1.0', 'json-schema'), ('qa-admin-b', 'created', '1.0', 'json-schema')$$, 'the contracts are in order of aggregate, event and version');
@@ -120,7 +116,7 @@ SELECT
   results_eq ($$SELECT * FROM structure_read_paces () AS p WHERE p.consumer_group_name LIKE 'qa-admin%'$$, $$VALUES ('qa-admin-g', 5, 60)$$, 'the paces are the events and the seconds of each paced group');
 -- The online consumers
 SELECT
-  results_eq ($$SELECT c.consumer_id, c.pg_session_user = 'qa_admin_login' FROM consumer_queue_read_consumers (' QA-Admin-G ') AS c$$, $$VALUES ('00000000-0000-0000-0000-0000000000c1'::UUID, TRUE)$$, 'only the online consumer is in the list, not an offline one and not one with a closed connection, by a normalized group');
+  results_eq ($$SELECT c.consumer_id, c.pg_session_user = 'qa_admin_login' FROM consumer_queue_read_consumers (' QA-Admin-G ') AS c$$, $$VALUES ('1000000000193'::NUMERIC, TRUE)$$, 'only the online consumer is in the list, not an offline one and not one with a closed connection, by a normalized group');
 SELECT
   is_empty ($$SELECT * FROM consumer_queue_read_consumers ('qa-admin-h')$$, 'a group without online consumers has no rows');
 SELECT
@@ -197,7 +193,7 @@ SELECT
 SELECT
   results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters (sort_column => 'root') AS d WHERE d.aggregate LIKE 'qa-admin%'$$, $$VALUES (pg_temp.qa_event (5)), (pg_temp.qa_event (2))$$, 'a column sorts in ascending order');
 SELECT
-  results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters (group_filter => 'qa-admin-g', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters (consumer_filter => '00000000-0000-0000-0000-0000000000c2', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters ('qa-admin-b', 'qa-admin-h', sort_column => 'event') AS d$$, $$VALUES (pg_temp.qa_event (2)), (pg_temp.qa_event (5)), (pg_temp.qa_event (5))$$, 'the filters apply in each order');
+  results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters (group_filter => 'qa-admin-g', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters (consumer_filter => '1000000000194', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters ('qa-admin-b', 'qa-admin-h', sort_column => 'event') AS d$$, $$VALUES (pg_temp.qa_event (2)), (pg_temp.qa_event (5)), (pg_temp.qa_event (5))$$, 'the filters apply in each order');
 SELECT
   results_eq ($$SELECT d.event_id, d.root FROM consumer_queue_read_dead_letters (group_filter => 'qa-admin-g', handled_filter => TRUE, sort_column => 'root') AS d$$, $$VALUES (pg_temp.qa_event (3), 'r2')$$, 'the handled dead letters sort too');
 -- The caller turns sorting off, so a leak of the sort setting of a sorted list shows.

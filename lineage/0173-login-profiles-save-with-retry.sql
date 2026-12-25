@@ -3,7 +3,7 @@
 -- granted_to: writer_profile
 -- Saving the own profile is a capability of its own (ADR C04, RFC 0051). Raises every failure to the caller (ADR B03), and retries a deadlock or lock
 -- timeout, as the other entry points do.
-CREATE PROCEDURE login_profiles_save_with_retry (name TEXT, title TEXT, email TEXT, OUT event_id UUID)
+CREATE PROCEDURE login_profiles_save_with_retry (name TEXT, title TEXT, email TEXT, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$

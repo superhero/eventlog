@@ -51,7 +51,7 @@ CREATE FUNCTION pg_temp.qa_compressed ()
   AS $$
 DECLARE
   STORED JSONB;
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   SELECT
     b.body INTO STORED

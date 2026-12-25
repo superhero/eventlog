@@ -5,12 +5,12 @@
 -- work, and go to free consumers in publication order (RFC 0023). `event queued` also lists
 -- the consumer chosen in each group, or null, so the event needs no `event assigned` (RFC
 -- 0019).
-CREATE PROCEDURE log_insert_and_queue (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id UUID DEFAULT NULL, group_names TEXT[] DEFAULT NULL)
+CREATE PROCEDURE log_insert_and_queue (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id NUMERIC DEFAULT NULL, group_names TEXT[] DEFAULT NULL)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  coordination_event_id UUID;
+  coordination_event_id NUMERIC;
   chosen JSONB;
   queued JSONB;
 BEGIN
@@ -28,7 +28,7 @@ BEGIN
     RETURN;
   END IF;
   chosen := consumer_queues_assign_waiting (group_names, event_id);
-  queued := pg_catalog.jsonb_build_object('event_id', event_id, 'aggregate', aggregate, 'consumer_group_names', pg_catalog.to_jsonb (group_names));
+  queued := pg_catalog.jsonb_build_object('event_id', event_id_text (event_id), 'aggregate', aggregate, 'consumer_group_names', pg_catalog.to_jsonb (group_names));
   -- Without a free consumer, the event waits in every group, and the list is left out.
   IF chosen <> '{}' THEN
     queued := queued || pg_catalog.jsonb_build_object

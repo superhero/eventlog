@@ -25,7 +25,8 @@ export async function validateRoleLogins(client, connectionUri)
   const publish = (connection, root, body) => connection.query("CALL log_insert_and_queue_with_retry ('qa-acl-login', $1, 'created', '1.0', $2::JSONB, NULL);", [root, JSON.stringify(body)]).then(result => result.rows[0].event_id);
   const read = (connection, id) => connection.query('SELECT\n  *\nFROM\n  event_read ($1);', [id]);
   const denied = (call, message) => assert.rejects(call, error => error.code === '42501', message);
-  const version7 = async id => (await client.query("SELECT\n  pg_catalog.uuid_extract_version ($1::UUID) = 7 AS seven;", [id])).rows[0].seven;
+  // The one text form of an event ID (RFC 0056).
+  const isEventId = async id => typeof id === 'string' && /^[1-9][0-9]*$/u.test(id);
   const events = async root => (await client.query("SELECT\n  COUNT(*)::INTEGER AS count\nFROM\n  log\nWHERE\n  aggregate = 'qa-acl-login'\n  AND root = $1;", [root])).rows[0].count;
   const counts = async () => (await client.query("SELECT\n(\n    SELECT\n      COUNT(*)::INTEGER\n    FROM\n      contract\n) AS contracts,\n(\n    SELECT\n      COUNT(*)::INTEGER\n    FROM\n      log\n) AS events;")).rows[0];
   try
@@ -34,21 +35,21 @@ export async function validateRoleLogins(client, connectionUri)
     {
       const writer = await login('qa_writer_only');
       const registered = await register(writer, 'amended', { type: 'integer' });
-      assert.ok(await version7(registered), 'the writer registers a contract, and gets a UUIDv7 identifier');
+      assert.ok(await isEventId(registered), 'the writer registers a contract, and gets an event ID');
       assert.equal((await client.query("SELECT\n  version\nFROM\n  contract\nWHERE\n  aggregate = 'qa-acl-login'\n  AND event = 'amended';")).rows[0]?.version, '1.0', 'the observer finds the contract, version 1.0');
       const appended = await writer.query("CALL log_insert_with_retry ('qa-acl-login', 'writer', 'amended', '1.0', '123'::JSONB, NULL);").then(result => result.rows[0].event_id);
-      assert.ok(await version7(appended), 'the writer appends, and gets a UUIDv7 identifier');
+      assert.ok(await isEventId(appended), 'the writer appends, and gets an event ID');
       await denied(writer.query("CALL log_insert_and_queue_with_retry ('qa-acl-login', 'writer', 'amended', '1.0', '123'::JSONB, NULL);"), 'the writer cannot publish');
       await denied(read(writer, appended), 'the writer cannot read');
     }
     // A publisher
     {
       const publisher = await login('qa_publisher_only');
-      assert.ok(await version7(await register(publisher, 'published', { type: 'integer' })), 'the publisher registers a contract, and gets a UUIDv7 identifier');
+      assert.ok(await isEventId(await register(publisher, 'published', { type: 'integer' })), 'the publisher registers a contract, and gets an event ID');
       await denied(append(publisher, 'publisher', 123), 'the publisher cannot append a domain event');
       assert.equal(await events('publisher'), 0, 'no event row is added');
       const published = await publish(publisher, 'publisher', 123);
-      assert.ok(await version7(published), 'the publisher publishes, and gets a UUIDv7 identifier');
+      assert.ok(await isEventId(published), 'the publisher publishes, and gets an event ID');
       await denied(read(publisher, published), 'the publisher cannot read');
     }
     // Authorized entry points raise the original error

@@ -1,6 +1,7 @@
 # ADR B02: Events replay in event_id order
 
-Status: Accepted · 2026-11-10, revised 2026-11-12, consequences revised 2026-11-29
+Status: Accepted · 2026-11-10, revised 2026-11-12, consequences revised 2026-11-29 and
+2026-12-22 (the sequence of RFC 0056)
 
 ## Context
 
@@ -29,6 +30,7 @@ events are applied in the order they originally took effect.
 
 - Only the replay of the structure and the contracts is built, as a QA check. A full
   replay that chooses its events and switches side effects off is deferred.
-- Order depends on one server clock: if it steps back, related events in different
-  sessions can be misordered, and a replay fails visibly. Exact commit order across
+- The order comes from the sequence `log_event_id` with a cache of 1, taken after the lock
+  of the append (RFC 0056). It does not depend on the server clock. Exact commit order across
   aggregates would need logical decoding or commit timestamps (RFC 0014).
+- A replay inserts the stored IDs, so it then moves the sequence above the highest ID.

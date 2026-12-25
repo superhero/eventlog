@@ -7,7 +7,7 @@
 -- a page costs the same at each place in the list. after_root is the last root of the
 -- previous page, or NULL for the first page. With descending, the roots are in descending
 -- order, and after_root is the root before the page in that order. Created is the time of the
--- first event of the root, and updated the time of its last event, from their event IDs. The
+-- first event of the root, and updated the time of its last event, from their log rows. The
 -- last event comes from the log row of the last event ID.
 CREATE FUNCTION aggregate_read_roots (aggregate TEXT, after_root TEXT DEFAULT NULL, descending BOOLEAN DEFAULT FALSE, row_limit INTEGER DEFAULT 25)
   RETURNS TABLE
@@ -133,8 +133,14 @@ BEGIN
   SELECT
     p.page_root,
     l.event,
-    pg_catalog.uuid_extract_timestamp (first_event.event_id),
-  pg_catalog.uuid_extract_timestamp (l.event_id)
+    (
+      SELECT
+        f.recorded_at
+      FROM
+        log AS f
+      WHERE
+        f.event_id = first_event.event_id
+    ), l.recorded_at
   FROM
     page AS p
     CROSS JOIN LATERAL

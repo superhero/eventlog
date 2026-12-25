@@ -6,7 +6,6 @@ parameters, its extensions and the setup administrator.
 ## The instance
 
 - **Engine:** PostgreSQL 18.
-  - The system uses `uuidv7()`, which PostgreSQL 18 adds.
   - The system is tested on PostgreSQL 18.6.
 - **Platform:** a PostgreSQL instance with the version, server parameters and extensions
   of this chapter.

@@ -20,9 +20,9 @@ BEGIN
   FROM
     log AS published
   WHERE
-    scheduled.schedule_event_id = (recorded.event_body ->> 'schedule_event_id')::UUID
+    scheduled.schedule_event_id = (recorded.event_body ->> 'schedule_event_id')::NUMERIC
     AND scheduled.schedule_next_due_at = (recorded.event_body ->> 'due_at')::TIMESTAMPTZ
-    AND published.event_id = (recorded.event_body ->> 'event_id')::UUID
+    AND published.event_id = (recorded.event_body ->> 'event_id')::NUMERIC
     AND published.aggregate = scheduled.aggregate
     AND published.root = scheduled.root
     AND published.event = scheduled.event

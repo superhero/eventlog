@@ -20,24 +20,24 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000c2'])
+  pg_catalog.unnest(ARRAY['1000000000193', '1000000000194'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-session","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-session-group', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-session-group","aggregate":"qa-session","event":"created","version":"1.0"}'::JSONB);
-CALL log_insert ('system consumer coordination', 'qa-session-group', 'consumer registered', '1.0', '{"consumer_group_name":"qa-session-group","consumer_id":"00000000-0000-0000-0000-0000000000c1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000c1');
+CALL log_insert ('system consumer coordination', 'qa-session-group', 'consumer registered', '1.0', '{"consumer_group_name":"qa-session-group","consumer_id":"1000000000193"}'::JSONB, NULL, '1000000000193');
 CREATE SCHEMA caller_workspace;
 CREATE TABLE caller_workspace.consumer_queues
 (
   consumer_group_name TEXT,
-  event_id UUID,
+  event_id NUMERIC,
   aggregate TEXT,
-  consumer_id UUID
+  consumer_id NUMERIC
 );
 GRANT USAGE ON SCHEMA caller_workspace TO qa_session;
 GRANT ALL ON caller_workspace.consumer_queues TO qa_session;
@@ -45,21 +45,21 @@ SET LOCAL ROLE qa_session;
 CREATE TEMPORARY TABLE consumer_queues
 (
   consumer_group_name TEXT,
-  event_id UUID,
+  event_id NUMERIC,
   aggregate TEXT,
-  consumer_id UUID
+  consumer_id NUMERIC
 ) ON COMMIT DROP;
 CREATE TEMPORARY TABLE consumers
 (
   consumer_group_name TEXT,
-  consumer_id UUID,
+  consumer_id NUMERIC,
   consumer_online TIMESTAMPTZ,
   consumer_offline TIMESTAMPTZ,
   consumer_draining BOOLEAN,
   pg_session_user NAME
 ) ON COMMIT DROP;
 INSERT INTO consumers
-  VALUES ('qa-session-group', '00000000-0000-0000-0000-0000000000c2', pg_catalog.now(), NULL, FALSE, SESSION_USER);
+  VALUES ('qa-session-group', '1000000000194', pg_catalog.now(), NULL, FALSE, SESSION_USER);
 CREATE TEMPORARY TABLE contract
 (
   aggregate TEXT,
@@ -72,7 +72,7 @@ SELECT
   lives_ok ($$
     DO $do$
     DECLARE
-      appended UUID;
+      appended NUMERIC;
     BEGIN
       CALL log_insert_and_queue_with_retry('qa-session', '1', 'created', '1.0', '{}'::JSONB, appended);
       PERFORM pg_catalog.set_config('qa.temporary', appended::TEXT, TRUE);
@@ -88,7 +88,7 @@ SELECT
   lives_ok ($$
     DO $do$
     DECLARE
-      appended UUID;
+      appended NUMERIC;
     BEGIN
       CALL log_insert_and_queue_with_retry('qa-session', '2', 'created', '1.0', '{}'::JSONB, appended);
       PERFORM pg_catalog.set_config('qa.workspace', appended::TEXT, TRUE);
@@ -101,11 +101,11 @@ RESET search_path;
 SELECT
   results_eq ($$SELECT pg_catalog.count(*) FROM caller_workspace.consumer_queues$$, ARRAY[0::BIGINT], 'caller_workspace.consumer_queues is empty');
 SELECT
-  results_eq ($$SELECT q.consumer_id FROM public.consumer_queues AS q WHERE q.event_id = pg_catalog.current_setting('qa.temporary')::UUID$$, ARRAY['00000000-0000-0000-0000-0000000000c1'::UUID], 'the permanent queue reference is assigned to the permanent consumer');
+  results_eq ($$SELECT q.consumer_id FROM public.consumer_queues AS q WHERE q.event_id = pg_catalog.current_setting('qa.temporary')::NUMERIC$$, ARRAY['1000000000193'::NUMERIC], 'the permanent queue reference is assigned to the permanent consumer');
 SELECT
-  results_eq ($$SELECT pg_catalog.count(*) FROM public.consumer_queues AS q WHERE q.event_id = pg_catalog.current_setting('qa.workspace')::UUID$$, ARRAY[1::BIGINT], 'the queue reference of the second publication is in the permanent consumer_queues');
+  results_eq ($$SELECT pg_catalog.count(*) FROM public.consumer_queues AS q WHERE q.event_id = pg_catalog.current_setting('qa.workspace')::NUMERIC$$, ARRAY[1::BIGINT], 'the queue reference of the second publication is in the permanent consumer_queues');
 SELECT
-  results_eq ($$SELECT (SELECT pg_catalog.count(*) FROM public.contract WHERE aggregate = 'qa-session' AND event = 'registered'), (SELECT pg_catalog.count(*) FROM public.log WHERE event_id = pg_catalog.current_setting('qa.registered')::UUID)$$, $$VALUES (1::BIGINT, 1::BIGINT)$$, 'the contract and the event are in the permanent tables');
+  results_eq ($$SELECT (SELECT pg_catalog.count(*) FROM public.contract WHERE aggregate = 'qa-session' AND event = 'registered'), (SELECT pg_catalog.count(*) FROM public.log WHERE event_id = pg_catalog.current_setting('qa.registered')::NUMERIC)$$, $$VALUES (1::BIGINT, 1::BIGINT)$$, 'the contract and the event are in the permanent tables');
 SELECT
   finish ();
 ROLLBACK;

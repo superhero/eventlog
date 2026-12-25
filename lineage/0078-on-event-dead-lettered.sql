@@ -12,11 +12,11 @@ BEGIN
   UPDATE
     consumer_queues AS queued
   SET
-    consumer_dead_lettered_queued_event = pg_catalog.uuid_extract_timestamp (NEW.event_id)
+    consumer_dead_lettered_queued_event = NEW.recorded_at
   WHERE
     queued.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
-    AND queued.event_id = (NEW.event_body ->> 'event_id')::UUID
-    AND queued.consumer_id = (NEW.event_body ->> 'consumer_id')::UUID
+    AND queued.event_id = (NEW.event_body ->> 'event_id')::NUMERIC
+    AND queued.consumer_id = (NEW.event_body ->> 'consumer_id')::NUMERIC
     AND queued.consumer_finalized_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;
   IF NOT FOUND THEN
@@ -30,7 +30,7 @@ BEGIN
     consumer_draining = FALSE
   WHERE
     registered.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')
-    AND registered.consumer_id = (NEW.event_body ->> 'consumer_id')::UUID
+    AND registered.consumer_id = (NEW.event_body ->> 'consumer_id')::NUMERIC
     AND registered.consumer_draining
     AND NOT EXISTS
     (

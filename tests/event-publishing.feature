@@ -227,7 +227,7 @@ Feature: Publish stored events to consumer groups
     When a publisher queues an event assigned to that consumer inside a transaction
     Then no notification is delivered before the publisher commits
     When the publisher commits
-    Then the notification channel matches the assigned consumer UUID with prefix "consumer_"
+    Then the notification channel matches the assigned consumer ID with prefix "consumer_"
     And its JSON payload is [event_id, aggregate, root, event, version, event_body, false, groups, 1]
     And groups lists the consumer's groups for that event, in name order
     And the attempt number of a first assignment is 1 (RFC 0057)
@@ -299,7 +299,7 @@ Feature: Publish stored events to consumer groups
 
   @qa:queue-notifications
   Scenario: A consumer in several matching groups receives one notification
-    Given the same consumer UUID is online in multiple matching groups
+    Given the same consumer ID is online in multiple matching groups
     When one event is published
     Then each group receives a queue row assigned to that consumer
     And the consumer receives exactly one notification, whose groups list every one of those groups
@@ -420,9 +420,9 @@ Feature: Publish stored events to consumer groups
       Then the waiting events keep no consumer
 
     @pgtap:queue-events
-    Scenario: Reject a progress event without a consumer UUID
+    Scenario: Reject a progress event without a consumer ID
       Given an event is assigned to a consumer in group "billing"
-      When that consumer appends "event finalized" with consumer_id "not-a-uuid"
+      When that consumer appends "event finalized" with consumer_id "not-an-id"
       Then the call raises an error: invalid contract
       And the queue entry is unchanged
 

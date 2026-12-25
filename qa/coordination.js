@@ -155,7 +155,7 @@ export async function validateCoordination(client, connectionUri)
       await register(c, 'qa-co-unrelated');
       await a.query('COMMIT');
       const id = await second;
-      assert.ok((await client.query("SELECT\n  $1::UUID < $2::UUID AS sorted;", [first, id])).rows[0].sorted, 'the waiting event sorts after the first event');
+      assert.ok((await client.query("SELECT\n  $1::NUMERIC < $2::NUMERIC AS sorted;", [first, id])).rows[0].sorted, 'the waiting event sorts after the first event');
     }
     console.log('Coordination passed: consumers, rollbacks, closed connections, routes and group order');
   }

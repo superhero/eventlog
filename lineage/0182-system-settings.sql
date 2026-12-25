@@ -8,7 +8,7 @@ CREATE TABLE system_settings
 (
   setting TEXT NOT NULL,
   value JSONB NOT NULL,
-  event_id UUID NOT NULL,
+  event_id NUMERIC NOT NULL,
   CONSTRAINT system_settings_setting_not_empty CHECK (setting <> ''),
   PRIMARY KEY (setting)
 );

@@ -5,7 +5,7 @@
 -- deadlocks.
 -- Without a connection, a trigger records the caller's (ADR B05). Only the private consumer
 -- routines pass one: the consumer's, which the public entry points take from the caller.
-CREATE OR REPLACE PROCEDURE log_insert (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id UUID DEFAULT NULL, connection_id UUID DEFAULT NULL)
+CREATE OR REPLACE PROCEDURE log_insert (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id NUMERIC DEFAULT NULL, connection_id NUMERIC DEFAULT NULL)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
@@ -37,7 +37,7 @@ BEGIN
       pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(aggregate, 0));
   END IF;
   INSERT INTO log (event_id, aggregate, root, event, version, event_body, connection_id)
-    VALUES (pg_catalog.uuidv7 (), aggregate, root, event, version, event_body, log_insert.connection_id)
+    VALUES (pg_catalog.nextval('log_event_id')::NUMERIC, aggregate, root, event, version, event_body, log_insert.connection_id)
   RETURNING
     log.event_id INTO event_id;
 END;

@@ -15,10 +15,8 @@ then 102.3 ms. The event statistics at 10 million events gave 1.16 and then 1.01
 - **Done when:** RFC 0070 gives, for each of the three comparisons, a valid control from a run
   on reserved CPUs, or the reason that the comparison cannot have one with this method.
 - **Estimate:**
-  - Process time: about 2.5 hours, and runs that are unknown.
+  - Process time: about 30 minutes, and runs that are unknown.
     - `make bench-micro STEP=pace-window` on sds-01: 6 minutes (RFC 0070), 1 to 2 runs.
-    - `make bench-micro STEP=event-id` on sds-01: 22 minutes (RFC 0070), 1 to 2 runs.
-    - `make bench-micro STEP=event-id-reads` on sds-01: 59 to 71 minutes (RFC 0070), 1 run.
     - `make check`: about 12 minutes (2026-12-22), 1 run if the method changes.
   - AI work: 200k to 400k tokens.
 
@@ -27,5 +25,8 @@ then 102.3 ms. The event statistics at 10 million events gave 1.16 and then 1.01
 | CPU      | `4,12`, no quota | 2 logical CPUs | unknown      |
 | RAM      | 1 GiB            | 1 GiB          | unknown      |
 | Storage  | none             | 6 GiB          | unknown      |
-| Time     | 150 minutes      | 71 minutes     | unknown      |
+| Time     | 150 minutes      | 6 minutes      | unknown      |
 | I/O      | none             | unknown        | unknown      |
+
+The `NUMERIC` key retires the steps `event-id` and `event-id-reads` (RFC 0056). After its merge,
+only `pace-window` can run, and RFC 0070 records that reason for the other two comparisons.

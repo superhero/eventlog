@@ -17,7 +17,7 @@ BEGIN
   FROM
     log AS stored
   WHERE
-    stored.event_id = (NEW.event_body ->> 'scheduled_event_id')::UUID
+    stored.event_id = (NEW.event_body ->> 'scheduled_event_id')::NUMERIC
     AND stored.aggregate = 'system derived behavior'
     AND stored.event = 'concurrent index scheduled'
     AND stored.event_body ->> 'name' = NEW.event_body ->> 'name';

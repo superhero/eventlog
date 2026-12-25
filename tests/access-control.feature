@@ -134,10 +134,10 @@ Feature: Access control through permission roles
   Scenario: A writer can append domain and system events but cannot publish or read
     Given I connect as acl_writer
     When I append a "contract registered" event to aggregate "system contract" for "order", "amended" with {"type":"integer"}
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     And the test observer confirms the contract "order", "amended", version 1.0 was stored
     When I call log_insert_with_retry for "order", root "123", "amended", version 1.0 with 123
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     When I call log_insert_and_queue_with_retry for "order", root "123", "amended", version 1.0 with 123
     Then permission is denied
     When I call event_read with the returned identifier
@@ -147,12 +147,12 @@ Feature: Access control through permission roles
   Scenario: A publisher can publish and append system events but cannot append domain events
     Given I connect as acl_publisher
     When I append a "contract registered" event to aggregate "system contract" for "order", "amended" with {"type":"integer"}
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     When I call log_insert_with_retry for "order", root "123", "created", version 1.0 with 123
     Then the call raises SQLSTATE 42501
     And no event row is added
     When I call log_insert_and_queue_with_retry for "order", root "123", "created", version 1.0 with 123
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     When I call event_read with the returned identifier
     Then permission is denied
 
@@ -207,13 +207,13 @@ Feature: Access control through permission roles
   Scenario: A user with all three roles combines their capabilities
     Given I connect as acl_combined
     When I append a "contract registered" event to aggregate "system contract" for "order", "amended" with {"type":"string"}
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     When I call event_read with that identifier
     Then the returned event body contains "version": "1.0"
     When I call log_insert_with_retry for "order", root "123", "amended", version 1.0 with "changed"
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     When I call log_insert_and_queue_with_retry for "order", root "123", "amended", version 1.0 with "published"
-    Then the call succeeds and returns a UUIDv7 identifier
+    Then the call succeeds and returns an event ID
     And no operation requires SET ROLE or a direct grant to acl_combined
 
   @pgtap:role-capabilities

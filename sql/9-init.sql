@@ -91,7 +91,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "required": ["consumer_group_name", "consumer_id"],
       "properties": {
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -106,7 +106,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "required": ["consumer_group_name", "consumer_id"],
       "properties": {
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -120,10 +120,10 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "aggregate", "consumer_group_names"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "aggregate": {"type": "string", "minLength": 1},
         "consumer_group_names": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "consumer_ids": {"type": "array", "minItems": 1, "items": {"anyOf": [{"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}, {"type": "null"}]}},
+        "consumer_ids": {"type": "array", "minItems": 1, "items": {"anyOf": [{"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}, {"type": "null"}]}},
         "due_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"},
         "deadline_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"}
       },
@@ -139,9 +139,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_names", "consumer_ids"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_names": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
-        "consumer_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}}
+        "consumer_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}}
       },
       "additionalProperties": false
     }
@@ -155,9 +155,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name", "consumer_id"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -171,9 +171,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name", "consumer_id"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -187,9 +187,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name", "consumer_id"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -203,7 +203,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1}
       },
       "additionalProperties": false
@@ -218,9 +218,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name", "consumer_id"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -234,9 +234,9 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name", "consumer_id"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1},
-        "consumer_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "consumer_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -250,7 +250,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["event_id", "consumer_group_name"],
       "properties": {
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "consumer_group_name": {"type": "string", "minLength": 1}
       },
       "additionalProperties": false
@@ -331,8 +331,8 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["schedule_event_id", "event_id", "due_at"],
       "properties": {
-        "schedule_event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
-        "event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "schedule_event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
+        "event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "due_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"},
         "skipped": {"type": "boolean"}
       },
@@ -378,7 +378,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "type": "object",
       "required": ["connection_id"],
       "properties": {
-        "connection_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "connection_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -439,7 +439,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "required": ["name", "scheduled_event_id"],
       "properties": {
         "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$"},
-        "scheduled_event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        "scheduled_event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"}
       },
       "additionalProperties": false
     }
@@ -454,7 +454,7 @@ INSERT INTO log (aggregate, root, event, version, event_body)
       "required": ["name", "scheduled_event_id", "message"],
       "properties": {
         "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$"},
-        "scheduled_event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+        "scheduled_event_id": {"type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"},
         "message": {"type": "string"}
       },
       "additionalProperties": false

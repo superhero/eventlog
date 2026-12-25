@@ -34,7 +34,7 @@ WHERE
 SET LOCAL session_replication_role = ORIGIN;
 DO $$
 DECLARE
-  id UUID;
+  id NUMERIC;
 BEGIN
   CALL log_insert ('qa-probe', 'hit', 'plain', '1.0', '{}'::JSONB, id);
   CALL log_insert ('qa-probe', 'hit', 'once', '1.0', '{}'::JSONB, id);

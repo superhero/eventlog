@@ -16,10 +16,11 @@ retries transient failures and stays private to its role. A new entry point must
    point (RFC 0037).
 3. **Write the private helper** as a SECURITY DEFINER procedure (ADR C03) that does the
    work and nothing else: no COMMIT, no retry. It returns its result through a
-   final `INOUT` parameter, for example `INOUT event_id UUID DEFAULT NULL`. When it appends,
-   it CALLs `log_insert`. That procedure takes the lock before it generates
-   `uuidv7()`, so `event_id` order is commit order within an aggregate, or within a consumer
-   group on `system consumer coordination`. Do not insert into `log` directly.
+   final `INOUT` parameter, for example `INOUT event_id NUMERIC DEFAULT NULL`. When it
+   appends, it CALLs `log_insert`. That procedure takes the lock before it takes the next
+   value of the sequence `log_event_id` (cache 1), so `event_id` order is commit order within
+   an aggregate, or within a consumer group on `system consumer coordination` (RFC 0056).
+   Do not insert into `log` directly.
 4. **Write the public wrapper**, named `<table>_<verb>_with_retry`, as a SECURITY
    DEFINER procedure with the same inputs and the result as an `OUT` parameter. Copy
    `log_insert_with_retry` in

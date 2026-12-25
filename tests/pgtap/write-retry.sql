@@ -68,13 +68,13 @@ SELECT
 -- An append that fails two times succeeds on attempt 3, and stores one event.
 CREATE TEMPORARY TABLE qa_appended
 (
-  event_id UUID
+  event_id NUMERIC
 );
 SELECT
   setval('qa_attempts', 1, FALSE);
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   CALL log_insert_with_retry ('qa-retries', 'attempt-3', 'created', '1.0', '{"sqlstate":"55P03","failures":2}'::JSONB, appended);
   INSERT INTO qa_appended
@@ -100,8 +100,8 @@ DECLARE
   raised_schema TEXT;
   raised_column TEXT;
   raised_datatype TEXT;
-  appended UUID;
-  appended_ids UUID[];
+  appended NUMERIC;
+  appended_ids NUMERIC[];
 BEGIN
   IF ROUTINE = 'log_insert_with_retry' THEN
     CALL log_insert_with_retry ('qa-retries', '1', 'created', '1.0', body, appended);
@@ -206,7 +206,7 @@ SELECT
 SELECT
   setval('qa_attempts', 1, FALSE);
 SELECT
-  throws_ok ($$CALL consumers_confirm_with_retry ('qa-retry-group', '00000000-0000-0000-0000-000000000000', NULL)$$, '55P03', 'qa forced failure', 'a confirmation raises a lock timeout after the retries');
+  throws_ok ($$CALL consumers_confirm_with_retry ('qa-retry-group', '1000000000000', NULL)$$, '55P03', 'qa forced failure', 'a confirmation raises a lock timeout after the retries');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a confirmation is attempted three times');
 SELECT
@@ -218,7 +218,7 @@ SELECT
 SELECT
   setval('qa_attempts', 1, FALSE);
 SELECT
-  throws_ok ($$CALL consumers_handle_dead_letter_with_retry ('qa-retry-group', '00000000-0000-0000-0000-000000000000', NULL)$$, '55P03', 'qa forced failure', 'the handling of a dead letter raises a lock timeout after the retries');
+  throws_ok ($$CALL consumers_handle_dead_letter_with_retry ('qa-retry-group', '1000000000000', NULL)$$, '55P03', 'qa forced failure', 'the handling of a dead letter raises a lock timeout after the retries');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'the handling of a dead letter is attempted three times');
 SELECT

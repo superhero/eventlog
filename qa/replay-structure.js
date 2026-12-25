@@ -129,7 +129,8 @@ export async function validateStructureReplay(source)
   version,
   event_body,
   pg_session_user,
-  connection_id
+  connection_id,
+  recorded_at
 FROM
   log
 WHERE
@@ -178,8 +179,8 @@ ORDER BY
         await replayer.query(validation);
         validating = true;
       }
-      await replayer.query(`INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user${event.connection_id ? ', connection_id' : ''})
-  VALUES ($1, $2, $3, $4, $5, $6, $7${event.connection_id ? ', $8' : ''});`, [event.event_id, event.aggregate, event.root, event.event, event.version, event.event_body, event.pg_session_user, ...(event.connection_id ? [event.connection_id] : [])]);
+      await replayer.query(`INSERT INTO log (event_id, aggregate, root, event, version, event_body, pg_session_user, recorded_at${event.connection_id ? ', connection_id' : ''})
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8${event.connection_id ? ', $9' : ''});`, [event.event_id, event.aggregate, event.root, event.event, event.version, event.event_body, event.pg_session_user, event.recorded_at, ...(event.connection_id ? [event.connection_id] : [])]);
     }
     await replayer.query('COMMIT');
     // The triggers may set a root, as for contract and connection events (RFC 0044). A replay
@@ -195,8 +196,11 @@ ORDER BY
     assert.ok(expectedJobs.length > 0, 'the source has pg_cron jobs from job scheduled events');
     assert.deepEqual(actualJobs, expectedJobs, 'the replay schedules the same pg_cron jobs as the source, in the same database');
     const first = events.find(event => event.aggregate === 'system contract');
+    // The replay inserts stored IDs, so the sequence of the target is still at its start. The
+    // next ID goes above the highest one, so the insert below fails on the version of the contract, not on the key.
+    await replayer.query("SELECT\n  pg_catalog.setval('log_event_id', (SELECT pg_catalog.max(event_id) FROM log)::BIGINT);");
     await assert.rejects(replayer.query(`INSERT INTO log (aggregate, root, event, version, event_body)
-  VALUES ($1, $2, $3, $4, $5);`, [first.aggregate, first.root, first.event, first.version, first.event_body]), { code: '23505' }, 'a replay onto a state that records the event fails');
+  VALUES ($1, $2, $3, $4, $5);`, [first.aggregate, first.root, first.event, first.version, first.event_body]), { code: '23505', message: /is already allocated/u }, 'a replay onto a state that records the event fails on the contract version, not on the event key');
     console.log(`Structure replay passed: ${events.length} events, ${expected.length} catalog and contract items and ${expectedJobs.length} pg_cron jobs match`);
   }
   finally

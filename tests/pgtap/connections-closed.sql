@@ -17,15 +17,15 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000d0', '00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2', '00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000f4'])
+  pg_catalog.unnest(ARRAY['1000000000208', '1000000000225', '1000000000226', '1000000000241', '1000000000242', '1000000000243', '1000000000244'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
-CREATE FUNCTION pg_temp.qa_close (connection_id UUID)
+CREATE FUNCTION pg_temp.qa_close (connection_id NUMERIC)
   RETURNS VOID
   LANGUAGE sql
   AS $$
@@ -37,8 +37,8 @@ CREATE FUNCTION pg_temp.qa_close (connection_id UUID)
   WHERE
     connections.connection_id = $1;
 $$;
-CREATE FUNCTION pg_temp.qa_owner (group_name TEXT, event_id UUID)
-  RETURNS UUID
+CREATE FUNCTION pg_temp.qa_owner (group_name TEXT, event_id NUMERIC)
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -49,7 +49,7 @@ CREATE FUNCTION pg_temp.qa_owner (group_name TEXT, event_id UUID)
     q.consumer_group_name = $1
     AND q.event_id = $2;
 $$;
-CREATE FUNCTION pg_temp.qa_closures (connection_id UUID)
+CREATE FUNCTION pg_temp.qa_closures (connection_id NUMERIC)
   RETURNS BIGINT
   LANGUAGE sql
   AS $$
@@ -65,13 +65,13 @@ $$;
 CREATE TEMPORARY TABLE qa_closed
 (
   n SERIAL,
-  event_id UUID
+  event_id NUMERIC
 );
 CREATE PROCEDURE pg_temp.qa_publish (event TEXT)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   CALL log_insert_and_queue ('qa-closed', '1', event, '1.0', '{}'::JSONB, published);
   INSERT INTO qa_closed (event_id)
@@ -79,7 +79,7 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION pg_temp.qa_event (n INTEGER)
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   AS $$
   SELECT
@@ -95,33 +95,33 @@ CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggre
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-closed","event":"only-b","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-closed-a","aggregate":"qa-closed","event":"created|only-a","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-closed-b","aggregate":"qa-closed","event":"created|only-b","version":"1.0"}'::JSONB);
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000d0"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000d0');
-CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"00000000-0000-0000-0000-0000000000d0"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000d0');
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000e1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e1');
-CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"00000000-0000-0000-0000-0000000000e2"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e2');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000208"}'::JSONB, NULL, '1000000000208');
+CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"1000000000208"}'::JSONB, NULL, '1000000000208');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000225"}'::JSONB, NULL, '1000000000225');
+CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"1000000000226"}'::JSONB, NULL, '1000000000226');
 -- 1: d0 gets the first event in both groups, confirms it in group a, and closes. e1 and e2
 -- get the second event.
 CALL pg_temp.qa_publish ('created');
-CALL consumers_confirm ('qa-closed-a', '00000000-0000-0000-0000-0000000000d0', pg_temp.qa_event (1));
+CALL consumers_confirm ('qa-closed-a', '1000000000208', pg_temp.qa_event (1));
 CALL pg_temp.qa_publish ('created');
-CALL consumers_confirm ('qa-closed-a', '00000000-0000-0000-0000-0000000000e1', pg_temp.qa_event (2));
+CALL consumers_confirm ('qa-closed-a', '1000000000225', pg_temp.qa_event (2));
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000d0');
+  pg_temp.qa_close ('1000000000208');
 CALL pg_temp.qa_publish ('only-a');
 SELECT
-  IS (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000d0'), 1::BIGINT, 'a publication records a closed connection once');
+  IS (pg_temp.qa_closures ('1000000000208'), 1::BIGINT, 'a publication records a closed connection once');
 SELECT
-  results_eq ($$SELECT consumer_group_name, consumer_offline = (SELECT c.connection_closed FROM connections_closed c WHERE c.connection_id = '00000000-0000-0000-0000-0000000000d0') FROM consumers WHERE consumer_id = '00000000-0000-0000-0000-0000000000d0' ORDER BY 1$$, $$VALUES ('qa-closed-a', TRUE), ('qa-closed-b', TRUE)$$, 'the closed consumer is offline in all its groups, at the closing time');
+  results_eq ($$SELECT consumer_group_name, consumer_offline = (SELECT c.connection_closed FROM connections_closed c WHERE c.connection_id = '1000000000208') FROM consumers WHERE consumer_id = '1000000000208' ORDER BY 1$$, $$VALUES ('qa-closed-a', TRUE), ('qa-closed-b', TRUE)$$, 'the closed consumer is offline in all its groups, at the closing time');
 SELECT
   IS (pg_temp.qa_owner ('qa-closed-a', pg_temp.qa_event (3)),
-    '00000000-0000-0000-0000-0000000000e1'::UUID,
+    '1000000000225'::NUMERIC,
     'the event goes to an open consumer, not to the free closed one');
 SELECT
   ok
   (
     (
       SELECT
-        q.consumer_id = '00000000-0000-0000-0000-0000000000d0'
+        q.consumer_id = '1000000000208'
         AND q.consumer_confirmed_queued_event IS NOT NULL
       FROM
         consumer_queues q
@@ -133,7 +133,7 @@ SELECT
   );
 SELECT
   IS (pg_temp.qa_owner ('qa-closed-b', pg_temp.qa_event (1)),
-    NULL::UUID,
+    NULL::NUMERIC,
     'the closure also releases the unconfirmed work in the other groups of the consumer');
 SELECT
   ok
@@ -163,7 +163,7 @@ SELECT
 CALL pg_temp.qa_publish ('only-b');
 SELECT
   IS (pg_temp.qa_owner ('qa-closed-b', pg_temp.qa_event (1)),
-    NULL::UUID,
+    NULL::NUMERIC,
     'the released work waits, while no consumer of the other group is free');
 SELECT
   IS
@@ -175,48 +175,48 @@ SELECT
         log e
       WHERE
         e.event = 'event recovered'
-        AND e.event_body ->> 'consumer_id' = '00000000-0000-0000-0000-0000000000d0'
+        AND e.event_body ->> 'consumer_id' = '1000000000208'
     ),
       1::BIGINT,
       'the release is an event recovered (RFC 0057)'
   );
 SELECT
-  IS (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000d0'), 1::BIGINT, 'a connection is closed once, across groups');
-CALL consumers_confirm ('qa-closed-b', '00000000-0000-0000-0000-0000000000e2', pg_temp.qa_event (2));
+  IS (pg_temp.qa_closures ('1000000000208'), 1::BIGINT, 'a connection is closed once, across groups');
+CALL consumers_confirm ('qa-closed-b', '1000000000226', pg_temp.qa_event (2));
 SELECT
   IS (pg_temp.qa_owner ('qa-closed-b', pg_temp.qa_event (1)),
-    '00000000-0000-0000-0000-0000000000e2'::UUID,
+    '1000000000226'::NUMERIC,
     'the released work goes to an open consumer');
 SELECT
-  throws_ok ($$CALL log_insert ('system connection', '00000000-0000-0000-0000-0000000000d0', 'connection closed', '1.0', '{"connection_id":"00000000-0000-0000-0000-0000000000d0"}'::JSONB)$$, '23505', NULL, 'a second connection closed for one connection is rejected');
+  throws_ok ($$CALL log_insert ('system connection', '1000000000208', 'connection closed', '1.0', '{"connection_id":"1000000000208"}'::JSONB)$$, '23505', NULL, 'a second connection closed for one connection is rejected');
 -- 3: an unregister time in one group stays when the connection closes later.
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000f1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000f1');
-CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"00000000-0000-0000-0000-0000000000f1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000f1');
-CALL consumers_unregister ('qa-closed-a', '00000000-0000-0000-0000-0000000000f1');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000241"}'::JSONB, NULL, '1000000000241');
+CALL log_insert ('system consumer coordination', 'qa-closed-b', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-b","consumer_id":"1000000000241"}'::JSONB, NULL, '1000000000241');
+CALL consumers_unregister ('qa-closed-a', '1000000000241');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000f1');
+  pg_temp.qa_close ('1000000000241');
 CALL pg_temp.qa_publish ('only-b');
 SELECT
-  results_eq ($$SELECT c.consumer_group_name, c.consumer_offline = pg_catalog.uuid_extract_timestamp(e.event_id) FROM consumers c JOIN log e ON e.event_body ->> 'consumer_id' = c.consumer_id::TEXT AND e.event = CASE c.consumer_group_name WHEN 'qa-closed-a' THEN 'consumer unregistered' ELSE 'consumer registered' END AND e.event_body ->> 'consumer_group_name' = c.consumer_group_name WHERE c.consumer_id = '00000000-0000-0000-0000-0000000000f1' ORDER BY 1$$, $$VALUES ('qa-closed-a', TRUE), ('qa-closed-b', FALSE)$$, 'an earlier unregister time stays, and the open group gets the closing time');
+  results_eq ($$SELECT c.consumer_group_name, c.consumer_offline = e.recorded_at FROM consumers c JOIN log e ON e.event_body ->> 'consumer_id' = c.consumer_id::TEXT AND e.event = CASE c.consumer_group_name WHEN 'qa-closed-a' THEN 'consumer unregistered' ELSE 'consumer registered' END AND e.event_body ->> 'consumer_group_name' = c.consumer_group_name WHERE c.consumer_id = '1000000000241' ORDER BY 1$$, $$VALUES ('qa-closed-a', TRUE), ('qa-closed-b', FALSE)$$, 'an earlier unregister time stays, and the open group gets the closing time');
 -- 4: a registration, a confirmation and an unregister each check the group.
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000f2"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000f2');
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000f3"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000f3');
-CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"00000000-0000-0000-0000-0000000000f4"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000f4');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000242"}'::JSONB, NULL, '1000000000242');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000243"}'::JSONB, NULL, '1000000000243');
+CALL log_insert ('system consumer coordination', 'qa-closed-a', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-a","consumer_id":"1000000000244"}'::JSONB, NULL, '1000000000244');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000f2');
+  pg_temp.qa_close ('1000000000242');
 CALL consumers_register_with_retry ('qa-closed-a', NULL);
 SELECT
-  IS (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000f2'), 1::BIGINT, 'a registration closes the closed consumers of its group');
+  IS (pg_temp.qa_closures ('1000000000242'), 1::BIGINT, 'a registration closes the closed consumers of its group');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000f3');
-CALL consumers_confirm ('qa-closed-a', '00000000-0000-0000-0000-0000000000e1', pg_temp.qa_event (3));
+  pg_temp.qa_close ('1000000000243');
+CALL consumers_confirm ('qa-closed-a', '1000000000225', pg_temp.qa_event (3));
 SELECT
-  IS (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000f3'), 1::BIGINT, 'a confirmation closes the closed consumers of its group');
+  IS (pg_temp.qa_closures ('1000000000243'), 1::BIGINT, 'a confirmation closes the closed consumers of its group');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000f4');
+  pg_temp.qa_close ('1000000000244');
 CALL consumers_unregister_with_retry ('qa-closed-a', NULL);
 SELECT
-  IS (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000f4'), 1::BIGINT, 'an unregister closes the closed consumers of its group');
+  IS (pg_temp.qa_closures ('1000000000244'), 1::BIGINT, 'an unregister closes the closed consumers of its group');
 -- 5: open consumers and their connections are not touched.
 SELECT
   IS
@@ -227,14 +227,14 @@ SELECT
       FROM
         connections_closed c
       WHERE
-        c.connection_id IN ('00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2')
+        c.connection_id IN ('1000000000225', '1000000000226')
         OR c.connection_id = connections_current ()
     ),
       0::BIGINT,
       'open connections are not closed'
   );
 SELECT
-  results_eq ($$SELECT consumer_id, consumer_offline IS NULL FROM consumers WHERE consumer_id IN ('00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2') ORDER BY 1$$, $$VALUES ('00000000-0000-0000-0000-0000000000e1'::UUID, TRUE), ('00000000-0000-0000-0000-0000000000e2'::UUID, TRUE)$$, 'open consumers stay online');
+  results_eq ($$SELECT consumer_id, consumer_offline IS NULL FROM consumers WHERE consumer_id IN ('1000000000225', '1000000000226') ORDER BY 1$$, $$VALUES ('1000000000225'::NUMERIC, TRUE), ('1000000000226'::NUMERIC, TRUE)$$, 'open consumers stay online');
 SELECT
   IS
   (
@@ -260,7 +260,7 @@ SELECT
     ), 'the connection that found the closure is recorded on its event'
   );
 SELECT
-  throws_ok ($$CALL log_insert_with_retry ('system connection', '00000000-0000-0000-0000-0000000000e1', 'connection closed', '1.0', '{"connection_id":"00000000-0000-0000-0000-0000000000e1"}'::JSONB, NULL)$$, '42501', NULL, 'a client cannot append connection closed');
+  throws_ok ($$CALL log_insert_with_retry ('system connection', '1000000000225', 'connection closed', '1.0', '{"connection_id":"1000000000225"}'::JSONB, NULL)$$, '42501', NULL, 'a client cannot append connection closed');
 SELECT
   throws_like ($$CALL log_insert ('system connection', 'qa', 'connection closed', '1.0', '{}'::JSONB)$$, '%invalid contract%', 'connection closed names the connection');
 SELECT
@@ -294,26 +294,26 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000a3'])
+  pg_catalog.unnest(ARRAY['1000000000161', '1000000000162', '1000000000163'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
-CALL log_insert ('system consumer coordination', 'qa-closed-c', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-c","consumer_id":"00000000-0000-0000-0000-0000000000a1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000a1');
-CALL log_insert ('system consumer coordination', 'qa-closed-d', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-d","consumer_id":"00000000-0000-0000-0000-0000000000a1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000a1');
-CALL log_insert ('system consumer coordination', 'qa-closed-c', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-c","consumer_id":"00000000-0000-0000-0000-0000000000a2"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000a2');
-CALL log_insert ('system consumer coordination', 'qa-closed-d', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-d","consumer_id":"00000000-0000-0000-0000-0000000000a3"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000a3');
+CALL log_insert ('system consumer coordination', 'qa-closed-c', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-c","consumer_id":"1000000000161"}'::JSONB, NULL, '1000000000161');
+CALL log_insert ('system consumer coordination', 'qa-closed-d', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-d","consumer_id":"1000000000161"}'::JSONB, NULL, '1000000000161');
+CALL log_insert ('system consumer coordination', 'qa-closed-c', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-c","consumer_id":"1000000000162"}'::JSONB, NULL, '1000000000162');
+CALL log_insert ('system consumer coordination', 'qa-closed-d', 'consumer registered', '1.0', '{"consumer_group_name":"qa-closed-d","consumer_id":"1000000000163"}'::JSONB, NULL, '1000000000163');
 CALL pg_temp.qa_publish ('both');
 SELECT
-  results_eq ($$SELECT q.consumer_group_name, q.consumer_id FROM consumer_queues q WHERE q.event_id = pg_temp.qa_event (6) ORDER BY 1$$, $$VALUES ('qa-closed-c', '00000000-0000-0000-0000-0000000000a1'::UUID), ('qa-closed-d', '00000000-0000-0000-0000-0000000000a1'::UUID)$$, 'the consumer in both groups gets the event in both');
+  results_eq ($$SELECT q.consumer_group_name, q.consumer_id FROM consumer_queues q WHERE q.event_id = pg_temp.qa_event (6) ORDER BY 1$$, $$VALUES ('qa-closed-c', '1000000000161'::NUMERIC), ('qa-closed-d', '1000000000161'::NUMERIC)$$, 'the consumer in both groups gets the event in both');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000a1');
+  pg_temp.qa_close ('1000000000161');
 CALL pg_temp.qa_publish ('both');
 SELECT
-  results_eq ($$SELECT q.consumer_group_name, q.consumer_id FROM consumer_queues q WHERE q.event_id = pg_temp.qa_event (6) ORDER BY 1$$, $$VALUES ('qa-closed-c', '00000000-0000-0000-0000-0000000000a2'::UUID), ('qa-closed-d', '00000000-0000-0000-0000-0000000000a3'::UUID)$$, 'one publication releases the work in both groups, and gives it to their open consumers');
+  results_eq ($$SELECT q.consumer_group_name, q.consumer_id FROM consumer_queues q WHERE q.event_id = pg_temp.qa_event (6) ORDER BY 1$$, $$VALUES ('qa-closed-c', '1000000000162'::NUMERIC), ('qa-closed-d', '1000000000163'::NUMERIC)$$, 'one publication releases the work in both groups, and gives it to their open consumers');
 SELECT
   IS
   (
@@ -324,7 +324,7 @@ SELECT
         log e
       WHERE
         e.event = 'event recovered'
-        AND e.event_body ->> 'consumer_id' = '00000000-0000-0000-0000-0000000000a1'
+        AND e.event_body ->> 'consumer_id' = '1000000000161'
     ),
       2::BIGINT,
       'each group releases the work once'
@@ -371,15 +371,15 @@ SELECT
 -- 7: a3 is a consumer only in group d, and closes while it holds work there. A publication
 -- in another group does not find the closure. The next assignment in group d does.
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000a3');
+  pg_temp.qa_close ('1000000000163');
 CALL pg_temp.qa_publish ('only-a');
 SELECT
-  ok (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000a3') = 0
-    AND pg_temp.qa_owner ('qa-closed-d', pg_temp.qa_event (6)) = '00000000-0000-0000-0000-0000000000a3',
+  ok (pg_temp.qa_closures ('1000000000163') = 0
+    AND pg_temp.qa_owner ('qa-closed-d', pg_temp.qa_event (6)) = '1000000000163',
     'a closed consumer in one quiet group keeps its work while other groups assign');
 CALL pg_temp.qa_publish ('both');
 SELECT
-  ok (pg_temp.qa_closures ('00000000-0000-0000-0000-0000000000a3') = 1
+  ok (pg_temp.qa_closures ('1000000000163') = 1
     AND pg_temp.qa_owner ('qa-closed-d', pg_temp.qa_event (6)) IS NULL,
     'the next assignment in that group releases the work');
 -- A group collects the offline rows of restarted consumers (RFC 0027). The closure update
@@ -388,7 +388,7 @@ SELECT
 SET LOCAL session_replication_role = REPLICA;
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  pg_catalog.gen_random_uuid (),
+  pg_catalog.nextval('log_event_id')::NUMERIC,
   0,
   'epoch'::TIMESTAMPTZ + n * INTERVAL '1 microsecond',
   SESSION_USER
@@ -422,7 +422,7 @@ BEGIN
 END;
 $$;
 SELECT
-  matches (pg_temp.qa_plan ($$UPDATE consumers AS registered SET consumer_offline = pg_catalog.now() WHERE registered.consumer_id = '00000000-0000-0000-0000-0000000000a2'::UUID AND registered.consumer_offline IS NULL$$), '"Index Name": "consumers_(online|consumer)"', 'the closure update reads only the rows of the closed connection, so it does not grow with offline rows');
+  matches (pg_temp.qa_plan ($$UPDATE consumers AS registered SET consumer_offline = pg_catalog.now() WHERE registered.consumer_id = '1000000000162'::NUMERIC AND registered.consumer_offline IS NULL$$), '"Index Name": "consumers_(online|consumer)"', 'the closure update reads only the rows of the closed connection, so it does not grow with offline rows');
 SELECT
   ok
   (

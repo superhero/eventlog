@@ -22,12 +22,12 @@ export async function validateQueueAssignment(client, connectionUri)
     await writerA.connect();
     await writerB.connect();
     const pid = (await writerB.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    const consumers = ['00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002'];
+    const consumers = ['1000000000001', '1000000000002'];
     await standInConnections(client, consumers);
     for (const end of ['COMMIT', 'ROLLBACK'])
     {
       const group = `qa-assignment-${end.toLowerCase()}`;
-      for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::UUID);", [group, consumer]);
+      for (const consumer of consumers) await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::NUMERIC);", [group, consumer]);
       await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ($1, 'qa-assignment-a', 'created', '1.0'),\n  ($1, 'qa-assignment-b', 'created', '1.0');", [group]);
       await writerA.query('BEGIN');
       const first = (await writerA.query("CALL log_insert_and_queue_with_retry('qa-assignment-a', '1', 'created', '1.0', '{}'::JSONB, NULL)")).rows[0];
@@ -63,7 +63,7 @@ export async function validateQueueAssignment(client, connectionUri)
     // Publications to unrelated groups do not wait for each other (RFC 0019, alternative 2).
     for (const [group, aggregate] of [['qa-assignment-left', 'qa-assignment-a'], ['qa-assignment-right', 'qa-assignment-c']])
     {
-      await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::UUID);", [group, consumers[0]]);
+      await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT), NULL, $2::NUMERIC);", [group, consumers[0]]);
       await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ($1, $2, 'created', '1.0');", [group, aggregate]);
     }
     await client.query("DELETE FROM consumer_groups\nWHERE consumer_group_name IN ('qa-assignment-commit', 'qa-assignment-rollback');");

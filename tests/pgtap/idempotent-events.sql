@@ -15,10 +15,10 @@ INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_patte
 CREATE TEMPORARY TABLE qa_ids
 (
   name TEXT NOT NULL,
-  ids UUID[]
+  ids NUMERIC[]
 );
 CREATE FUNCTION pg_temp.qa_ids (wanted TEXT)
-  RETURNS UUID[]
+  RETURNS NUMERIC[]
   LANGUAGE sql
   AS $$
   SELECT
@@ -43,9 +43,9 @@ CREATE FUNCTION pg_temp.qa_count (wanted_root TEXT, wanted_event TEXT)
 $$;
 DO $$
 DECLARE
-  first_id UUID;
-  second_id UUID;
-  ids UUID[];
+  first_id NUMERIC;
+  second_id NUMERIC;
+  ids NUMERIC[];
 BEGIN
   -- A single append, twice.
   CALL log_insert_with_retry ('qa-idem', 'single', 'requested', '1.0', '{"n":1}'::JSONB, first_id);
@@ -177,7 +177,7 @@ SELECT
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-idem","event":"requested","change":"major","idempotent":true,"schema":{"type":"object"}}'::JSONB);
 DO $$
 DECLARE
-  appended UUID;
+  appended NUMERIC;
 BEGIN
   CALL log_insert_with_retry ('qa-idem', 'single', 'requested', '2.0', '{}'::JSONB, appended);
   INSERT INTO qa_ids
@@ -251,8 +251,8 @@ LANGUAGE plv8;
 CALL log_insert ('system consumer coordination', 'qa-idem-schedule', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-idem-schedule', 'aggregate', 'qa-idem', 'root', 'single', 'event', 'requested', 'version', '2.1', 'body', '{"n":99}'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() - INTERVAL '90 minutes'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'interval_seconds', 3600));
 DO $$
 DECLARE
-  first_id UUID;
-  second_id UUID;
+  first_id NUMERIC;
+  second_id NUMERIC;
 BEGIN
   CALL schedules_run ('qa-idem-schedule', pg_catalog.now(), first_id);
   CALL schedules_run ('qa-idem-schedule', pg_catalog.now(), second_id);
@@ -286,8 +286,8 @@ CALL log_insert ('system consumer coordination', 'qa-idem-schedule-new', 'schedu
 CALL log_insert ('system consumer coordination', 'qa-idem-schedule-plain', 'schedule registered', '1.0', pg_catalog.jsonb_build_object('schedule_name', 'qa-idem-schedule-plain', 'aggregate', 'qa-idem', 'root', 'scheduled', 'event', 'noted', 'version', '1.0', 'body', '{}'::JSONB, 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', pg_catalog.now() - INTERVAL '90 minutes'), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'interval_seconds', 3600));
 DO $$
 DECLARE
-  first_id UUID;
-  second_id UUID;
+  first_id NUMERIC;
+  second_id NUMERIC;
 BEGIN
   CALL schedules_run ('qa-idem-schedule-new', pg_catalog.now(), first_id);
   CALL schedules_run ('qa-idem-schedule-new', pg_catalog.now(), second_id);
@@ -305,7 +305,7 @@ SELECT
     AND pg_temp.qa_count ('scheduled', 'requested') = 1,
     'run 1 of a schedule of an idempotent event on a new root appends the event, and run 2 gives that event');
 SELECT
-  results_eq ($$SELECT (e.event_body ->> 'event_id')::UUID, e.event_body -> 'skipped' FROM log AS e WHERE e.event = 'schedule run' AND e.event_body ->> 'schedule_event_id' = (SELECT s.schedule_event_id::TEXT FROM schedules AS s WHERE s.schedule_name = 'qa-idem-schedule-new') ORDER BY e.event_id$$, $$VALUES ((pg_temp.qa_ids ('schedule new'))[1], NULL::JSONB), ((pg_temp.qa_ids ('schedule new'))[1], 'true'::JSONB)$$, 'schedule run of an append has no skipped key, and the next run records the skip with the ID of the append');
+  results_eq ($$SELECT (e.event_body ->> 'event_id')::NUMERIC, e.event_body -> 'skipped' FROM log AS e WHERE e.event = 'schedule run' AND e.event_body ->> 'schedule_event_id' = (SELECT s.schedule_event_id::TEXT FROM schedules AS s WHERE s.schedule_name = 'qa-idem-schedule-new') ORDER BY e.event_id$$, $$VALUES ((pg_temp.qa_ids ('schedule new'))[1], NULL::JSONB), ((pg_temp.qa_ids ('schedule new'))[1], 'true'::JSONB)$$, 'schedule run of an append has no skipped key, and the next run records the skip with the ID of the append');
 SELECT
   ok
   (

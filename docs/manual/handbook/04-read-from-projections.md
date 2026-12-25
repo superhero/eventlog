@@ -70,8 +70,8 @@ The system updates the projections when an event is appended:
 A projection reads only the events. It does not read the clock or the live state of the
 server:
 
-- **Time of a state:** the time of each state of a queued event comes from an event ID.
-  It is the event ID of the system event that recorded the state.
+- **Time of a state:** the time of each state of a queued event comes from an event. It is
+  the recorded time of the system event that recorded the state.
 - **Assignment due time:** the earliest time that the system can assign the queued event
   to a consumer. It comes from the body of the `event queued` event.
 - **Assignment deadline:** the time at which an unassigned queued event expires. It
@@ -108,6 +108,8 @@ The row has these columns:
   the event.
 - **`connection_id`:** the connection ID of the connection that appended the event. It is
   `NULL` for the first events of the setup and for `connection registered` events.
+- **`recorded_at`:** the recorded time of the event: the time of the append, after the lock
+  of the append.
 
 A client gets an event ID from one of these sources:
 
@@ -172,8 +174,8 @@ an assignment deadline.
   group (see chapter 5, "Recovery modes"). An unconfirmed dead letter has a NULL
   `consumer_confirmed_queued_event`.
   - Order: the oldest dead letter comes first.
-  - Columns: the shared columns, `root`, `event`, `consumer_id`,
-    `consumer_assigned_queued_event`, `consumer_confirmed_queued_event`,
+  - Columns: the shared columns, `root`, `event`, `recorded` (the time of the event),
+    `consumer_id`, `consumer_assigned_queued_event`, `consumer_confirmed_queued_event`,
     `consumer_dead_lettered_queued_event` and `consumer_handled_queued_event`.
   - `handled_filter => TRUE`: the list returns only the handled dead letters. A handled
     dead letter is a dead letter that a consumer marked as handled.

@@ -10,11 +10,11 @@ SELECT
 CALL log_insert_with_retry ('system consumer coordination', 'qa-avro-group', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-avro-group","aggregate":"qa avro","event":"created","version":"1.0"}'::JSONB, NULL);
 CREATE TEMPORARY TABLE qa_published
 (
-  event_id UUID
+  event_id NUMERIC
 ) ON COMMIT DROP;
 DO $$
 DECLARE
-  published UUID;
+  published NUMERIC;
 BEGIN
   CALL log_insert_and_queue_with_retry ('qa avro', 'order-1', 'created', '1.0', '{"id":"order-1","count":42}'::JSONB, published);
   INSERT INTO qa_published

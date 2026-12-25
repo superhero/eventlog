@@ -13,7 +13,7 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
 -- references it, and a structure event cannot alter the event table that it is inserted in.
 CREATE TABLE connections
 (
-  connection_id UUID NOT NULL,
+  connection_id NUMERIC NOT NULL,
   pg_backend_pid INTEGER NOT NULL,
   pg_backend_start TIMESTAMPTZ NOT NULL,
   pg_session_user pg_catalog.NAME NOT NULL,
@@ -63,9 +63,15 @@ CREATE TABLE contract
 -- for example '123' (RFC 0044). The connection ID is filled by a lineage
 -- trigger, which is deferred for the bootstrap: the first contract event references the
 -- contract that its own projection creates (ADR B04). Normal appends check it immediately.
+-- The event IDs: integers in the order of the appends (RFC 0056). The append takes its ID after
+-- the lock of its aggregate, and only a cache of 1 then keeps the ID order equal to the commit
+-- order in one aggregate: a cache gives each session its own range of IDs.
+CREATE SEQUENCE log_event_id
+  CACHE 1;
+
 CREATE TABLE log
 (
-  event_id UUID DEFAULT uuidv7 (),
+  event_id NUMERIC DEFAULT pg_catalog.nextval('log_event_id'),
   aggregate TEXT NOT NULL,
   root TEXT NOT NULL,
   event TEXT NOT NULL,
@@ -74,8 +80,13 @@ CREATE TABLE log
   pg_session_user pg_catalog.NAME NOT NULL DEFAULT SESSION_USER,
   -- The connection that appended the event, filled by a lineage trigger. Events before that
   -- trigger, and the "connection registered" events themselves, have none.
-  connection_id UUID,
+  connection_id NUMERIC,
+  -- The time of the append, after the lock of the append (RFC 0056). A replay inserts the
+  -- stored time.
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   CONSTRAINT log_root_not_empty CHECK (root <> ''),
+  -- One text form for each ID: positive, finite, and no trailing zero (RFC 0056).
+  CONSTRAINT log_event_id_canonical CHECK (event_id > 0 AND event_id < 'Infinity' AND pg_catalog.scale (event_id) = pg_catalog.min_scale (event_id)),
   -- Deferrable only for the bootstrap: the first contract event references the contract
   -- that its own projection creates (ADR B04). Normal appends check it immediately.
   FOREIGN KEY (aggregate, event, version) REFERENCES contract (aggregate, event, version) DEFERRABLE,
@@ -101,7 +112,7 @@ CREATE TABLE aggregates
 (
   aggregate TEXT NOT NULL,
   root TEXT NOT NULL,
-  event_id UUID NOT NULL,
+  event_id NUMERIC NOT NULL,
   PRIMARY KEY (aggregate, root, event_id)
 )
 PARTITION BY LIST (aggregate);

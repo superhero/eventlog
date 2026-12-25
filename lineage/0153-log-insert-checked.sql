@@ -6,7 +6,7 @@
 -- each item of a batch gets the checks of a single append. The schedule guard calls
 -- the schedule lock of a later layer, which exists before any schedule event can be
 -- appended. In the same way, an unpace calls the assignment of a later layer.
-CREATE PROCEDURE log_insert_checked (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id UUID DEFAULT NULL)
+CREATE PROCEDURE log_insert_checked (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, INOUT event_id NUMERIC DEFAULT NULL)
 LANGUAGE plpgsql
 AS $$
 DECLARE

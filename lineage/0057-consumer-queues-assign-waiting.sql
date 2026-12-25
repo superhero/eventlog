@@ -25,34 +25,36 @@
 -- A paced group gets at most its pace of assignments in any window (RFC 0035). The clock is
 -- clock_timestamp(), or the step's clock, which a test sets. Only the step passes a clock, and
 -- only the step assigns due work.
-CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id UUID DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
+CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id NUMERIC DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
   RETURNS JSONB
   LANGUAGE plpgsql
   AS $$
 DECLARE
+  waiting_at TIMESTAMPTZ;
+  waiting_at_of NUMERIC;
   group_name TEXT;
   worklist TEXT[] := group_names;
   position INTEGER := 0;
   added BOOLEAN;
   other TEXT;
-  waiting UUID;
+  waiting NUMERIC;
   -- The step's due work whose time has passed, in the order of the due times, from a batch
   -- of the oldest, read once for each visit of a group.
-  due UUID;
+  due NUMERIC;
   due_at TIMESTAMPTZ;
-  due_batch UUID[];
+  due_batch NUMERIC[];
   due_batch_at TIMESTAMPTZ[];
   due_batch_size CONSTANT INTEGER := 100;
   due_position INTEGER;
   -- The due time and the event ID of the last row of the previous batch: the next batch
   -- starts after them.
   due_after_at TIMESTAMPTZ;
-  due_after UUID;
-  selected UUID;
-  appended UUID;
+  due_after NUMERIC;
+  selected NUMERIC;
+  appended NUMERIC;
   consumer_first BOOLEAN;
-  chosen_events UUID[];
-  chosen_consumers UUID[];
+  chosen_events NUMERIC[];
+  chosen_consumers NUMERIC[];
   -- For each event, the consumer of each group: {event_id: {group: consumer_id}}.
   assigned JSONB := '{}'::JSONB;
   listed RECORD;
@@ -85,7 +87,7 @@ BEGIN
     due_batch_at := NULL;
     due_position := 1;
     due_after_at := '-infinity';
-    due_after := '00000000-0000-0000-0000-000000000000';
+    due_after := 0;
     -- Consumers whose connection closed get no work (RFC 0026).
     chosen_consumers := consumer_queues_release_closed (group_name);
     FOR other IN
@@ -117,9 +119,9 @@ BEGIN
     END LOOP;
     -- The pace row is updated before it is read, so under REPEATABLE READ an old snapshot
     -- fails with 40001 and never counts old times (ADR C02). The group lock is held, so the
-    -- times are the latest. They are UUIDv7 times, so they are compared with the clock, not
-    -- the transaction start. A stored time is cut to the millisecond, so it counts 1 ms
-    -- longer. A group without a row is not paced, and the update changes nothing.
+    -- times are the latest. They are the times of the events, so they are compared with the
+    -- clock, not the transaction start. A group without a row is not paced, and the update
+    -- changes nothing.
     allowance := NULL;
     UPDATE
       consumer_group_paces AS paced
@@ -135,7 +137,7 @@ BEGIN
         FROM
           pg_catalog.unnest(paced.pace_assigned) AS stored (assigned_at)
         WHERE
-          stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds) - INTERVAL '1 millisecond'
+          stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
       ) INTO allowance;
     LOOP
       -- The choices of this call count too, the published event's as well.
@@ -153,24 +155,24 @@ BEGIN
         -- The published event comes after the older waiting work, so the read stops at it.
         -- An added group does not hold the published event.
         waiting := consumer_queues_next_waiting (group_name, chosen_events, CASE WHEN added THEN
-          'ffffffff-ffff-ffff-ffff-ffffffffffff'
+          'Infinity'::NUMERIC
         ELSE
-          COALESCE(published_event_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff')
+          COALESCE(published_event_id, 'Infinity'::NUMERIC)
         END, pg_catalog.clock_timestamp());
       ELSE
         -- The step takes the work that became assignable first: work without a due time at
-        -- the time of its event ID, and due work whose time has passed at its due time. Each
+        -- the time of its event, and due work whose time has passed at its due time. Each
         -- part reads its own partial index. Work past its deadline is not assigned: the step
         -- expires it, also work released since. The first part reads the waiting index as the
         -- live path does.
-        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'ffffffff-ffff-ffff-ffff-ffffffffffff', clock);
+        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, clock);
         -- The due index is in the order of the due times, and the step assigns due work in
         -- that order (RFC 0062). So the read takes the first 100 rows of the index and stops:
         -- it does not grow with the due work, and it reads no work that is not due yet. It is
         -- read again only when a full batch is used up, after the last row of the batch.
         IF due_batch IS NULL OR (due_position > pg_catalog.cardinality(due_batch) AND pg_catalog.cardinality(due_batch) = due_batch_size) THEN
           SELECT
-            COALESCE(pg_catalog.array_agg(batch.due_event_id ORDER BY batch.due_at, batch.due_event_id), '{}'::UUID[]),
+            COALESCE(pg_catalog.array_agg(batch.due_event_id ORDER BY batch.due_at, batch.due_event_id), '{}'::NUMERIC[]),
             COALESCE(pg_catalog.array_agg(batch.due_at ORDER BY batch.due_at, batch.due_event_id), '{}'::TIMESTAMPTZ[]) INTO due_batch,
             due_batch_at
           FROM
@@ -184,9 +186,19 @@ BEGIN
         due := due_batch[due_position];
         due_at := due_batch_at[due_position];
         -- The work that became assignable first goes first: due work at its due time, and
-        -- work without a due time at the time of its event ID. On the same time, the lower
+        -- work without a due time at the time of its event. On the same time, the lower
         -- event ID goes first.
-        IF due IS NOT NULL AND (waiting IS NULL OR due_at < pg_catalog.uuid_extract_timestamp (waiting) OR (due_at = pg_catalog.uuid_extract_timestamp (waiting) AND due < waiting)) THEN
+        -- The time of the work that waits is read once for each work, from its log row.
+        IF due IS NOT NULL AND waiting IS NOT NULL AND waiting IS DISTINCT FROM waiting_at_of THEN
+          SELECT
+            l.recorded_at INTO waiting_at
+          FROM
+            log AS l
+          WHERE
+            l.event_id = waiting;
+          waiting_at_of := waiting;
+        END IF;
+        IF due IS NOT NULL AND (waiting IS NULL OR due_at < waiting_at OR (due_at = waiting_at AND due < waiting)) THEN
           waiting := due;
         END IF;
       END IF;
@@ -200,7 +212,7 @@ BEGIN
       END IF;
       allowance := allowance - 1;
       IF waiting = published_event_id THEN
-        published_consumers := published_consumers || pg_catalog.jsonb_build_object(group_name, selected);
+        published_consumers := published_consumers || pg_catalog.jsonb_build_object(group_name, event_id_text (selected));
         EXIT;
       END IF;
       -- The choice may have taken the last waiting row.
@@ -211,7 +223,7 @@ BEGIN
         due_position := due_position + 1;
       END IF;
       chosen_consumers := chosen_consumers || selected;
-      assigned := pg_catalog.jsonb_set(assigned, ARRAY[waiting::TEXT], COALESCE(assigned -> waiting::TEXT, '{}'::JSONB) || pg_catalog.jsonb_build_object(group_name, selected));
+      assigned := pg_catalog.jsonb_set(assigned, ARRAY[waiting::TEXT], COALESCE(assigned -> waiting::TEXT, '{}'::JSONB) || pg_catalog.jsonb_build_object(group_name, event_id_text (selected)));
     END LOOP;
   END LOOP;
   FOR listed IN
@@ -221,7 +233,7 @@ BEGIN
     FROM
       pg_catalog.jsonb_each(assigned) AS events
     ORDER BY
-      events.key
+      events.key::NUMERIC
   LOOP
     SELECT
       pg_catalog.jsonb_build_object('event_id', listed.key, 'consumer_group_names', pg_catalog.jsonb_agg(choices.key ORDER BY choices.key), 'consumer_ids', pg_catalog.jsonb_agg(choices.value ORDER BY choices.key)) INTO body
@@ -234,7 +246,7 @@ BEGIN
     FROM
       log AS e
     WHERE
-      e.event_id = listed.key::UUID;
+      e.event_id = listed.key::NUMERIC;
     -- Waiting work can be recovered work, so the notification gives its attempt number: one
     -- lookup of the key for each group (RFC 0057). A publication has no such lookup.
     SELECT
@@ -242,7 +254,7 @@ BEGIN
     FROM
       pg_catalog.jsonb_object_keys(listed.value) AS chosen (consumer_group_name)
       JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
-        AND q.event_id = listed.key::UUID
+        AND q.event_id = listed.key::NUMERIC
     WHERE
       q.consumer_recoveries > 0;
     CALL consumer_queues_notify (published.event_id, published.aggregate, published.root, published.event, published.version, published.event_body, listed.value, attempts);

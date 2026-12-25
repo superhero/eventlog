@@ -12,7 +12,7 @@ WITH seed AS
   SELECT
     'qa-plans-busy' AS consumer_group_name,
     n,
-    '00000000-0000-0000-0000-0000000000f1'::UUID AS consumer_id,
+    '1000000000241'::NUMERIC AS consumer_id,
     '2026-11-29 11:00Z'::TIMESTAMPTZ AS assigned,
     NULL::TIMESTAMPTZ AS due,
     NULL::TIMESTAMPTZ AS deadline
@@ -43,7 +43,7 @@ WITH seed AS
     'qa-plans-quiet-' || (n % 9),
     n,
     CASE WHEN n % 10 < 8 THEN
-      '00000000-0000-0000-0000-0000000000f2'::UUID
+      '1000000000242'::NUMERIC
     END,
     CASE WHEN n % 10 < 8 THEN
       '2026-11-29 11:00Z'::TIMESTAMPTZ
@@ -74,7 +74,7 @@ WITH seed AS
   INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_due_queued_event, consumer_deadline_queued_event)
   SELECT
     s.consumer_group_name,
-    ('00000000-0000-7000-8000-' || pg_catalog.lpad(pg_catalog.to_hex(s.n), 12, '0'))::UUID,
+    (s.n + 2000000000000)::NUMERIC,
     'qa-plans',
     s.consumer_id,
     s.assigned,
@@ -226,18 +226,18 @@ SELECT
   *
 FROM
 (
-  VALUES ('live waiting', pg_temp.qa_statement ('consumer_queues_next_waiting(TEXT,UUID[],UUID,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['group_name', 'chosen_events', 'before_event', 'clock']),
-      'TEXT, UUID[], UUID, TIMESTAMPTZ',
-      ', ''{}'', ''00000000-0000-7000-8000-ffffffffffff'', ''2026-11-29 12:00Z''',
-      pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,UUID[],UUID,TIMESTAMPTZ)')),
-    ('step waiting', pg_temp.qa_statement ('consumer_queues_next_waiting(TEXT,UUID[],UUID,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['group_name', 'chosen_events', 'before_event', 'clock']),
-      'TEXT, UUID[], UUID, TIMESTAMPTZ',
-      ', ''{}'', ''ffffffff-ffff-ffff-ffff-ffffffffffff'', ''2026-11-29 12:00Z''',
-      pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,UUID[],UUID,TIMESTAMPTZ)')),
-    ('step due', pg_temp.qa_statement ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,UUID,INTEGER)', 'consumer_queues AS q', ARRAY['group_name', 'clock', 'after_due', 'after_event', 'batch_size']),
-      'TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID, INTEGER',
-      ', ''2026-11-29 12:00Z'', ''-infinity'', ''00000000-0000-0000-0000-000000000000'', 100',
-      pg_temp.qa_settings ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,UUID,INTEGER)')),
+  VALUES ('live waiting', pg_temp.qa_statement ('consumer_queues_next_waiting(TEXT,NUMERIC[],NUMERIC,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['group_name', 'chosen_events', 'before_event', 'clock']),
+      'TEXT, NUMERIC[], NUMERIC, TIMESTAMPTZ',
+      ', ''{}'', ''528914269734912095420415'', ''2026-11-29 12:00Z''',
+      pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,NUMERIC[],NUMERIC,TIMESTAMPTZ)')),
+    ('step waiting', pg_temp.qa_statement ('consumer_queues_next_waiting(TEXT,NUMERIC[],NUMERIC,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['group_name', 'chosen_events', 'before_event', 'clock']),
+      'TEXT, NUMERIC[], NUMERIC, TIMESTAMPTZ',
+      ', ''{}'', ''Infinity'', ''2026-11-29 12:00Z''',
+      pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,NUMERIC[],NUMERIC,TIMESTAMPTZ)')),
+    ('step due', pg_temp.qa_statement ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,NUMERIC,INTEGER)', 'consumer_queues AS q', ARRAY['group_name', 'clock', 'after_due', 'after_event', 'batch_size']),
+      'TEXT, TIMESTAMPTZ, TIMESTAMPTZ, NUMERIC, INTEGER',
+      ', ''2026-11-29 12:00Z'', ''-infinity'', ''1000000000000'', 100',
+      pg_temp.qa_settings ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,NUMERIC,INTEGER)')),
     ('step expiry', pg_temp.qa_statement ('consumer_queues_step(TEXT,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['stepped', 'clock']),
       'TEXT, TIMESTAMPTZ',
       ', ''2026-11-29 12:00Z''',
@@ -321,7 +321,7 @@ SET LOCAL session_replication_role = REPLICA;
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event)
 SELECT
   'qa-plans-backlog',
-  ('00000000-0000-7000-8000-' || pg_catalog.lpad(pg_catalog.to_hex(n), 12, '0'))::UUID,
+  (n + 2000000000000)::NUMERIC,
   'qa-plans',
   CASE WHEN n <= 80000 THEN
     '2026-11-29 06:00Z'::TIMESTAMPTZ + (n - 60000) * INTERVAL '1 second'
@@ -433,16 +433,16 @@ SELECT
 -- may sort then reads the unassigned work of every group, and sorts it: the estimate shows
 -- almost none. Sorting is off in the function, so it reads the waiting index.
 SELECT
-  ok ('enable_sort=off' = ANY (pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,UUID[],UUID,TIMESTAMPTZ)')),
+  ok ('enable_sort=off' = ANY (pg_temp.qa_settings ('consumer_queues_next_waiting(TEXT,NUMERIC[],NUMERIC,TIMESTAMPTZ)')),
     'the waiting read turns sorting off');
 SELECT
-  ok ('enable_sort=off' = ANY (pg_temp.qa_settings ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,UUID,INTEGER)')),
+  ok ('enable_sort=off' = ANY (pg_temp.qa_settings ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,NUMERIC,INTEGER)')),
     'the due read turns sorting off');
 SET LOCAL session_replication_role = REPLICA;
 UPDATE
   consumer_queues
 SET
-  consumer_id = '00000000-0000-0000-0000-0000000000f3',
+  consumer_id = '1000000000243',
   consumer_assigned_queued_event = '2026-11-29 11:00Z'
 WHERE
   aggregate = 'qa-plans'
@@ -451,14 +451,14 @@ ANALYZE consumer_queues;
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate)
 SELECT
   'qa-plans-busy',
-  ('00000000-0000-7000-8000-' || pg_catalog.lpad(pg_catalog.to_hex(n), 12, '0'))::UUID,
+  (n + 2000000000000)::NUMERIC,
   'qa-plans'
 FROM
   pg_catalog.generate_series(50001, 50200) AS n;
 INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event)
 SELECT
   'qa-plans-busy',
-  ('00000000-0000-7000-8000-' || pg_catalog.lpad(pg_catalog.to_hex(n), 12, '0'))::UUID,
+  (n + 2000000000000)::NUMERIC,
   'qa-plans',
   '2026-11-29 11:30Z'
 FROM

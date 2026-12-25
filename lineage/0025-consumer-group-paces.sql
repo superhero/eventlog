@@ -2,7 +2,7 @@
 -- name: consumer_group_paces
 -- A paced group gets at most `pace_events` assignments in any `pace_seconds` (RFC 0035). The
 -- row keeps the times of the group's last `pace_events` assignments, oldest first, so the
--- window check reads one row and needs no queue index. The times come from the event IDs of
+-- window check reads one row and needs no queue index. The times come from the events of
 -- "event queued" and "event assigned", so a replay gives the same times (ADR B02). A group
 -- without a row is not paced.
 CREATE TABLE consumer_group_paces

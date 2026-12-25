@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { ClientBase } from 'pg';
 import { Given, Then, When } from 'quickpickle';
@@ -269,6 +268,41 @@ When('the connection of the consumer closes', async (world: SdkWorld) =>
   }
 });
 
+// The sequence of the event IDs moves above 2^53 one time, so this scenario and the next ones get
+// such IDs. Only the owner can move it.
+const aboveDoublePrecision = 2n ** 53n + 1000n;
+Given('the event IDs of the database are above 2^53', async (world: SdkWorld) =>
+{
+  const owner = await world.as('owner');
+  await owner.query("SELECT\n  pg_catalog.setval('log_event_id', GREATEST ($1::BIGINT, (SELECT s.last_value FROM log_event_id AS s)));", [aboveDoublePrecision.toString()]);
+});
+
+const aboveText = (id: unknown, label: string): void =>
+{
+  assert.equal(typeof id, 'string', `${label} is text`);
+  assert.ok(BigInt(id as string) > 2n ** 53n, `${label} ${String(id)} is above 2^53`);
+};
+
+Then('the event ID, the consumer ID, the notification, the read of the event and the unconfirmed list give each ID as the same text above 2^53', async (world: SdkWorld) =>
+{
+  aboveText(world.id, 'the event ID of the append');
+  aboveText(world.consumerId, 'the consumer ID');
+  const notification = await world.notification(world.id);
+  assert.equal(notification.eventId, world.id, 'the notification gives the ID of the append');
+  const read = await sdk.eventRead(await world.as('reader'), world.id);
+  assert.equal(read?.eventId, world.id, 'the read gives the ID of the append');
+  const list = await sdk.consumerQueueReadUnconfirmed(await world.as('reader'), { groupFilter: world.name('billing'), consumerFilter: world.consumerId });
+  assert.deepEqual(list.map(work => [work.eventId, work.consumerId]), [[world.id, world.consumerId]], 'the unconfirmed list gives the IDs of the append and the consumer');
+});
+
+Then('a batch of the publisher gives its event IDs as text above 2^53', async (world: SdkWorld) =>
+{
+  const ids = await sdk.logInsertAndQueueBatchWithRetry(await world.as('publisher'), { aggregate: world.name('order'), event: 'placed', version: '1.0', items: [{ root: 'big-1', eventBody: {} }, { root: 'big-2', eventBody: {} }] });
+  assert.equal(ids.length, 2);
+  for (const id of ids) aboveText(id, 'an event ID of the batch');
+  assert.equal(BigInt(ids[1] as string) - BigInt(ids[0] as string) > 0n, true, 'the IDs keep their order');
+});
+
 // A new connection is a new consumer (ADR B05).
 When('the consumer connects again, listens, and registers in group {string}', async (world: SdkWorld, group: string) =>
 {
@@ -358,7 +392,7 @@ When('the publisher publishes {int} events {string} to aggregate {string}, {int}
   try
   {
     const others = Promise.all(Array.from({ length: count }, () => sdk.connectionsCurrent(consumer)));
-    const failed = sdk.consumersConfirmWithRetry(consumer, world.name('billing'), randomUUID()).then(() => undefined, (error: unknown) => error);
+    const failed = sdk.consumersConfirmWithRetry(consumer, world.name('billing'), '999999999999999999').then(() => undefined, (error: unknown) => error);
     for (let index = 0; index < count; index += 1) state.published.push(await sdk.logInsertAndQueueWithRetry(publisher, { aggregate: world.name(aggregate), root: `root-${index}`, event, version: '1.0', eventBody: index < large ? largeBody(9000) : { index } }));
     [state.current, state.failed] = await Promise.all([others, failed]);
     const deadline = Date.now() + 20_000;
@@ -379,8 +413,8 @@ Then('each call gives its own result, and the failed call gives its own error', 
   for (const result of state.results)
   {
     assert.deepEqual(result.groups, [world.name('billing')]);
-    assert.match(result.confirmed, /^[0-9a-f-]{36}$/u);
-    assert.match(result.finalized, /^[0-9a-f-]{36}$/u);
+    assert.match(result.confirmed, /^[1-9][0-9]*$/u);
+    assert.match(result.finalized, /^[1-9][0-9]*$/u);
   }
   assert.equal(new Set(state.results.flatMap(result => [result.confirmed, result.finalized])).size, state.results.length * 2);
   assert.deepEqual(state.current, state.current.map(() => consumerId(world)));

@@ -10,8 +10,8 @@
 -- the sort then looks free, but reads all waiting work for each choice (RFC 0036, OL1). The
 -- setting is on this function, not on the assignment, so it does not apply to the appends,
 -- projections and due query that the assignment runs.
-CREATE FUNCTION consumer_queues_next_waiting (group_name TEXT, chosen_events UUID[], before_event UUID, clock TIMESTAMPTZ)
-  RETURNS UUID
+CREATE FUNCTION consumer_queues_next_waiting (group_name TEXT, chosen_events NUMERIC[], before_event NUMERIC, clock TIMESTAMPTZ)
+  RETURNS NUMERIC
   LANGUAGE sql
   STABLE
   SET enable_sort = OFF

@@ -8,12 +8,12 @@
 -- passes no event to the assignment, and "event queued" lists no consumer.
 -- `skipped` is true when the event is idempotent and its root has it already, so nothing is
 -- appended, and false otherwise. A schedule run records the skip from it (RFC 0057).
-CREATE PROCEDURE log_insert_and_queue_due (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, due_at TIMESTAMPTZ, deadline_at TIMESTAMPTZ, INOUT event_id UUID DEFAULT NULL, group_names TEXT[] DEFAULT NULL, INOUT skipped BOOLEAN DEFAULT NULL)
+CREATE PROCEDURE log_insert_and_queue_due (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, due_at TIMESTAMPTZ, deadline_at TIMESTAMPTZ, INOUT event_id NUMERIC DEFAULT NULL, group_names TEXT[] DEFAULT NULL, INOUT skipped BOOLEAN DEFAULT NULL)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  coordination_event_id UUID;
+  coordination_event_id NUMERIC;
   queued JSONB;
 BEGIN
   IF due_at IS NULL OR NOT pg_catalog.isfinite(due_at) THEN
@@ -41,7 +41,7 @@ BEGIN
   IF group_names = '{}' THEN
     RETURN;
   END IF;
-  queued := pg_catalog.jsonb_build_object('event_id', event_id, 'aggregate', aggregate, 'consumer_group_names', pg_catalog.to_jsonb (group_names), 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', due_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+  queued := pg_catalog.jsonb_build_object('event_id', event_id_text (event_id), 'aggregate', aggregate, 'consumer_group_names', pg_catalog.to_jsonb (group_names), 'due_at', pg_catalog.to_char(pg_catalog.timezone('UTC', due_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
   IF deadline_at IS NOT NULL THEN
     queued := queued || pg_catalog.jsonb_build_object('deadline_at', pg_catalog.to_char(pg_catalog.timezone('UTC', deadline_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
   END IF;

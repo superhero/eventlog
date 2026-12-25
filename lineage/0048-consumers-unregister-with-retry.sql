@@ -4,12 +4,12 @@
 -- Raises every failure to the caller (ADR B03), and retries a deadlock or lock timeout, as
 -- the other entry points do. The consumer is the caller's connection: its ID
 -- is the connection ID (ADR B05).
-CREATE PROCEDURE consumers_unregister_with_retry (consumer_group_name TEXT, OUT event_id UUID)
+CREATE PROCEDURE consumers_unregister_with_retry (consumer_group_name TEXT, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-  consumer_id UUID;
+  consumer_id NUMERIC;
   attempt INTEGER := 1;
 BEGIN
   CALL connections_identify (consumer_id);

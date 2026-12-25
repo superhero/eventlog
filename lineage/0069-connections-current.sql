@@ -5,7 +5,7 @@
 -- connection's first append records it. The function runs as the owner, so the function of the
 -- administrator gives the start time (RFC 0049).
 CREATE FUNCTION connections_current ()
-  RETURNS UUID
+  RETURNS NUMERIC
   LANGUAGE sql
   STABLE
   SECURITY DEFINER

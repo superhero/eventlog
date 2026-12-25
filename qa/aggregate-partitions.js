@@ -17,7 +17,7 @@ BEGIN
   LOOP
     partition_name := aggregate_partition_name (seeded);
     CONTINUE WHEN EXISTS (SELECT FROM pg_catalog.pg_class AS c WHERE c.relnamespace = 'aggregate_partitions'::REGNAMESPACE AND c.relname = partition_name);
-    EXECUTE pg_catalog.format('CREATE TABLE aggregate_partitions.%I (aggregate TEXT NOT NULL, root TEXT NOT NULL, event_id UUID NOT NULL)', partition_name);
+    EXECUTE pg_catalog.format('CREATE TABLE aggregate_partitions.%I (aggregate TEXT NOT NULL, root TEXT NOT NULL, event_id NUMERIC NOT NULL)', partition_name);
     EXECUTE pg_catalog.format('REVOKE ALL ON TABLE aggregate_partitions.%I FROM PUBLIC', partition_name);
     EXECUTE pg_catalog.format('ALTER TABLE aggregate_partitions.%I OWNER TO %I', partition_name, (SELECT pg_catalog.pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class AS c WHERE c.oid = 'aggregates'::REGCLASS));
     EXECUTE pg_catalog.format('ALTER TABLE aggregates ATTACH PARTITION aggregate_partitions.%I FOR VALUES IN (%L)', partition_name, seeded);

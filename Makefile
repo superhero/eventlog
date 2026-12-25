@@ -575,16 +575,6 @@ PERFORMANCE
                        the read of the dead letters by each sort column,
                        for the open and the handled list, at 1 and 10
                        million events (RFC 0053)
-        event-id       the sequential event ID: uuidv7 against nextval in 1
-                       and 8 sessions, and one append into copies of the
-                       log, the projection and the queues with a UUID, a
-                       BIGINT and a NUMERIC key, alone and in a batch of 100
-                       (RFC 0056)
-        event-id-reads the reads and the sizes of the sequential event ID:
-                       a UUID key against a BIGINT key with a BRIN index on
-                       the time or a search on the number, and a NUMERIC key
-                       with integers or fractional positions, at 1 and 10
-                       million events (RFC 0056)
         idempotent     the cost of an idempotent event: a hit, a miss on a
                        new root and a miss on a root of 15 events, against
                        an append that is not idempotent (RFC 0057)
@@ -654,7 +644,7 @@ PERFORMANCE
                        rounds (item 17, RFC 0061, a one-time probe); only
                        with STEP, and with CPUSET
       STEP runs only the named steps; an unknown name fails and lists the
-      valid ones. Without STEP, all steps take about 9.6 hours on reserved
+      valid ones. Without STEP, all steps take about 8.2 hours on reserved
       CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
       (RFC 0070, 2026-12-22): validation 0.6, closed-check 1.4, group-indexes
       11.5, live-waiting 3.1, pace-window 6, batch 21, recovery-notify 0.8,
@@ -663,7 +653,7 @@ PERFORMANCE
       4.6, watcher-lock 2.6, watcher-xact 0.8, watcher-loop 101,
       watcher-setting 2.4, setting-read 5.4, setting-cache 4.1, job-interval
       14, setting-retry 1.6, attempt-checkpoint 9.2, dead-letter-sort 57 with
-      SIZES=1 and 129 with SIZES=10, event-id 22 and event-id-reads 59 to 71.
+      SIZES=1 and 129 with SIZES=10.
       The on-demand steps: due-drain about 70 and due-drain-pacer about 70
       (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
       and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
@@ -673,7 +663,7 @@ PERFORMANCE
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
       ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
       SIZES sets the log sizes in millions of events (default 1,10): integers
-      from 1 to 10. For event-id-reads, SIZES is 1, 10 or 1,10 (default 1,10).
+      from 1 to 10.
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).

@@ -14,7 +14,7 @@ SELECT
   results_eq ($$SELECT COUNT(*) FROM consumer_queues WHERE consumer_group_name = 'qa-log-procedures'$$, ARRAY[0]::BIGINT[], 'plain insertion does not publish queue entries');
 DO $$
 DECLARE
-  inserted_id UUID;
+  inserted_id NUMERIC;
 BEGIN
   BEGIN
     CALL log_insert ('qa-log-procedures', '1', 'created', '1.0', '{"order_id":3}'::JSONB, inserted_id);
@@ -31,7 +31,7 @@ SELECT
 SELECT
   throws_like ($$CALL log_insert('qa-log-procedures', '1', 'created', '1.0', '{}'::JSONB)$$, '%invalid contract%', 'inner procedure rejects invalid payloads without committing');
 SELECT
-  ok (NOT has_function_privilege('publisher_log', 'log_insert(TEXT,TEXT,TEXT,TEXT,JSONB,UUID,UUID)', 'EXECUTE'),
+  ok (NOT has_function_privilege('publisher_log', 'log_insert(TEXT,TEXT,TEXT,TEXT,JSONB,NUMERIC,NUMERIC)', 'EXECUTE'),
     'publishers cannot call the private log insertion procedure');
 SELECT
   finish ();

@@ -19,15 +19,15 @@ WITH a AS
 )
 INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
 SELECT
-  t.id::UUID,
+  t.id::NUMERIC,
   a.pid,
   a.backend_start,
   SESSION_USER
 FROM
-  pg_catalog.unnest(ARRAY['00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2', '00000000-0000-0000-0000-0000000000e3', '00000000-0000-0000-0000-0000000000e4'])
+  pg_catalog.unnest(ARRAY['1000000000225', '1000000000226', '1000000000227', '1000000000228'])
   WITH ORDINALITY AS t (id, n)
     INNER JOIN a ON a.n = t.n;
-CREATE FUNCTION pg_temp.qa_close (connection_id UUID)
+CREATE FUNCTION pg_temp.qa_close (connection_id NUMERIC)
   RETURNS VOID
   LANGUAGE sql
   AS $$
@@ -128,10 +128,10 @@ INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_patte
 INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern, recovery_mode)
   VALUES ('qa-watch-none', 'qa-watch', 'created', '1.0', 'NO_RECOVERY');
 -- Group qa-watch: e1 gets the work, then e2 registers. Group qa-watch-none: e3 gets the work.
-CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"00000000-0000-0000-0000-0000000000e1"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e1');
-CALL log_insert ('system consumer coordination', 'qa-watch-none', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch-none","consumer_id":"00000000-0000-0000-0000-0000000000e3"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e3');
+CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"1000000000225"}'::JSONB, NULL, '1000000000225');
+CALL log_insert ('system consumer coordination', 'qa-watch-none', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch-none","consumer_id":"1000000000227"}'::JSONB, NULL, '1000000000227');
 CALL log_insert_and_queue ('qa-watch', '1', 'created', '1.0', '{"n":1}'::JSONB);
-CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"00000000-0000-0000-0000-0000000000e2"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e2');
+CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"1000000000226"}'::JSONB, NULL, '1000000000226');
 CREATE TEMPORARY TABLE qa_count AS
 SELECT
   pg_temp.qa_events () AS events;
@@ -160,11 +160,11 @@ SELECT
         consumer_queues AS q
       WHERE
         q.consumer_group_name = 'qa-watch'
-    ), '00000000-0000-0000-0000-0000000000e1'::UUID, 'the work stays with the open consumer'
+    ), '1000000000225'::NUMERIC, 'the work stays with the open consumer'
   );
 -- e1 closes. No event or registration follows in the group.
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000e1');
+  pg_temp.qa_close ('1000000000225');
 SELECT
   IS (consumers_closed_groups (), ARRAY['qa-watch'], 'the watcher finds the group of the closed consumer');
 CALL connections_watch (every => '1 second', run_for => '0');
@@ -178,7 +178,7 @@ SELECT
         log AS e
       WHERE
         e.event = 'connection closed'
-        AND e.event_body ->> 'connection_id' = '00000000-0000-0000-0000-0000000000e1'
+        AND e.event_body ->> 'connection_id' = '1000000000225'
     ),
       1::BIGINT,
       'a watcher run records the closure'
@@ -193,18 +193,18 @@ SELECT
         log AS e
       WHERE
         e.event = 'event recovered'
-        AND e.event_body ->> 'consumer_id' = '00000000-0000-0000-0000-0000000000e1'
+        AND e.event_body ->> 'consumer_id' = '1000000000225'
     ),
       1::BIGINT,
       'a watcher run recovers the work of the closed consumer in a quiet group (ACK_RECOVERY)'
   );
 SELECT
-  results_eq ($$SELECT q.consumer_id, q.consumer_recoveries FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-watch'$$, $$VALUES ('00000000-0000-0000-0000-0000000000e2'::UUID, 1)$$, 'the recovered work goes to the online consumer, as attempt 2');
+  results_eq ($$SELECT q.consumer_id, q.consumer_recoveries FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-watch'$$, $$VALUES ('1000000000226'::NUMERIC, 1)$$, 'the recovered work goes to the online consumer, as attempt 2');
 SELECT
   IS (consumers_closed_groups (), '{}'::TEXT[], 'after the run, the watcher finds no group');
 -- e3 closes in the group with NO_RECOVERY.
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000e3');
+  pg_temp.qa_close ('1000000000227');
 CALL connections_watch (every => '1 second', run_for => '0');
 SELECT
   ok
@@ -212,7 +212,7 @@ SELECT
     (
       SELECT
         q.consumer_dead_lettered_queued_event IS NOT NULL
-        AND q.consumer_id = '00000000-0000-0000-0000-0000000000e3'
+        AND q.consumer_id = '1000000000227'
       FROM
         consumer_queues AS q
       WHERE
@@ -221,10 +221,10 @@ SELECT
   );
 -- Two groups with a closed consumer: the run commits before the second group, so it runs only
 -- as the job, and not in a transaction block.
-CALL log_insert ('system consumer coordination', 'qa-watch-none', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch-none","consumer_id":"00000000-0000-0000-0000-0000000000e4"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e4');
-CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"00000000-0000-0000-0000-0000000000e4"}'::JSONB, NULL, '00000000-0000-0000-0000-0000000000e4');
+CALL log_insert ('system consumer coordination', 'qa-watch-none', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch-none","consumer_id":"1000000000228"}'::JSONB, NULL, '1000000000228');
+CALL log_insert ('system consumer coordination', 'qa-watch', 'consumer registered', '1.0', '{"consumer_group_name":"qa-watch","consumer_id":"1000000000228"}'::JSONB, NULL, '1000000000228');
 SELECT
-  pg_temp.qa_close ('00000000-0000-0000-0000-0000000000e4');
+  pg_temp.qa_close ('1000000000228');
 SELECT
   IS (consumers_closed_groups (),
     ARRAY['qa-watch', 'qa-watch-none'],
