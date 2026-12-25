@@ -21,7 +21,7 @@ interface Fixture
 
 const fixtures = new WeakMap<ConfigWorld, Fixture>();
 
-function fixture(world: ConfigWorld): Fixture
+export function fixture(world: ConfigWorld): Fixture
 {
   const known = fixtures.get(world) ?? { builds: [] };
   fixtures.set(world, known);
@@ -30,7 +30,7 @@ function fixture(world: ConfigWorld): Fixture
 
 // The build of make all, in the temporary root of the scenario. It reads sql/, lineage/ and the
 // config files there, and writes build/ there, so build/ of the repository does not change.
-function runBuild(world: ConfigWorld, env: string): void
+export function runBuild(world: ConfigWorld, env: string): void
 {
   for (const directory of ['sql', 'lineage']) cpSync(join(repository, directory), join(world.root, directory), { recursive: true });
   if (!existsSync(join(world.root, 'src'))) symlinkSync(join(repository, 'src'), join(world.root, 'src'));
@@ -47,7 +47,7 @@ function buildFiles(world: ConfigWorld): Map<string, string>
   return files;
 }
 
-function client(world: ConfigWorld): pg.Client
+export function client(world: ConfigWorld): pg.Client
 {
   const { client } = fixture(world);
   assert.ok(client, 'the scenario has no fixture database');
@@ -90,7 +90,7 @@ When('a fixture database starts from the build of the environment {string}', asy
 });
 
 // The definitions of the routines, without those of an extension.
-async function definitions(database: pg.Client): Promise<Map<string, string>>
+export async function definitions(database: pg.Client): Promise<Map<string, string>>
 {
   const { rows } = await database.query("SELECT\n  p.proname AS name,\n  pg_catalog.pg_get_functiondef(p.oid) AS definition\nFROM\n  pg_catalog.pg_proc AS p\n  JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace\nWHERE\n  n.nspname = 'public'\n  AND p.prokind IN ('f', 'p')\n  AND NOT EXISTS\n  (\n    SELECT\n    FROM\n      pg_catalog.pg_depend AS d\n    WHERE\n      d.objid = p.oid\n      AND d.classid = 'pg_catalog.pg_proc'::REGCLASS\n      AND d.deptype = 'e'\n  );");
   return new Map(rows.map(row => [row.name, row.definition]));
@@ -111,6 +111,33 @@ Then('only these definitions are different from the default database:', async (w
   finally
   {
     await defaults.end();
+  }
+});
+
+// The pause of the pacer is a pure function, so its values need no clock (SOP 0021).
+Then('the pauses of the pacer after failures 1 to {int} are {string} seconds', async (world: ConfigWorld, failures: number, seconds: string) =>
+{
+  const { rows } = await client(world).query("SELECT\n  EXTRACT(EPOCH FROM consumer_queues_pace_pause (n))::DOUBLE PRECISION AS seconds\nFROM\n  pg_catalog.generate_series(1, $1::INTEGER) AS n\nORDER BY\n  n;", [failures]);
+  assert.deepEqual(rows.map(row => row.seconds), seconds.split(',').map(Number));
+});
+
+const reads = {
+  consumer_queue_read_ongoing: 'SELECT FROM consumer_queue_read_ongoing (row_limit => $1);',
+  consumer_queue_read_unconfirmed: 'SELECT FROM consumer_queue_read_unconfirmed (row_limit => $1);',
+  consumer_queue_read_unassigned: 'SELECT FROM consumer_queue_read_unassigned (row_limit => $1);',
+  consumer_queue_read_dead_letters: 'SELECT FROM consumer_queue_read_dead_letters (row_limit => $1);',
+  consumer_queue_read_expired: 'SELECT FROM consumer_queue_read_expired (row_limit => $1);',
+  consumer_queue_read_consumers: 'SELECT FROM consumer_queue_read_consumers (row_limit => $1);',
+  aggregate_read_roots: "SELECT FROM aggregate_read_roots (aggregate => 'qa build', row_limit => $1);",
+  aggregate_read_events: "SELECT FROM aggregate_read_events (aggregate => 'qa build', root => '1', row_limit => $1);",
+};
+
+Then('each list read accepts a row limit of {int}, and refuses {int} with the message {string}', async (world: ConfigWorld, accepted: number, refused: number, message: string) =>
+{
+  for (const [name, read] of Object.entries(reads))
+  {
+    await client(world).query(read, [accepted]);
+    await assert.rejects(client(world).query(read, [refused]), { code: '22023', message }, name);
   }
 });
 

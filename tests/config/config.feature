@@ -202,7 +202,7 @@ Feature: The config commands
       | key                | answer |
       | limits.batch_items | 500    |
     Then the file "config.qa.json" now sets "limits.batch_items" to 500
-    And the wizard printed "A build setting: a new build and a new database apply it." 4 times
+    And the wizard printed "A build setting: the setup of a new database or make upgrade applies it." 16 times
 
   Scenario: The wizard asks again after an incorrect value
     When the operator answers the wizard for the environment "qa":
@@ -255,7 +255,7 @@ Feature: The config commands
 
   Scenario: apply appends one event for each changed setting, and none for the same values
     Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50
-    Then the command prints "config: changed 1 settings"
+    Then the command prints "config: applied 1 runtime setting"
     And the database has 1 more event for setting "pacer.run_length_seconds"
     And the database holds 50 for setting "pacer.run_length_seconds"
     When the configurator applies again
@@ -266,7 +266,7 @@ Feature: The config commands
     Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50
     When the key "pacer.run_length_seconds" is removed from "config.qa.json"
     And the configurator applies again
-    Then the command prints "config: changed 1 settings"
+    Then the command prints "config: applied 1 runtime setting"
     And the database holds 55 for setting "pacer.run_length_seconds"
 
   Scenario: apply succeeds for a login that is not a superuser, after its report of the parameters
@@ -274,15 +274,35 @@ Feature: The config commands
     Then the command succeeds
     And the command does not print "cannot read the server parameters"
 
-  Scenario: apply reports a build setting that waits for a new build, and changes nothing for it
+  Scenario: apply reports a build setting that waits for an upgrade, and changes nothing for it
     Given the configurator applies with the file "config.qa.json" that sets "limits.batch_items" to 500
     Then the command succeeds
-    And the command prints "limits.batch_items: the config has 500, the database has 1000. The change is pending until a new build"
+    And the command prints "limits.batch_items: the config has 500, the database has 1000. The change is pending until make upgrade"
     And the command prints "config: the database has each runtime value already"
     And the database has 0 more events for setting "limits.batch_items"
     When the key "limits.batch_items" is removed from "config.qa.json"
     And the configurator applies again
-    Then the command does not print "pending until a new build"
+    Then the command does not print "is pending until"
+
+  Scenario: apply tells the applied change from the pending change
+    Given the file "config.qa.json" sets "limits.batch_items" to 500
+    And the configurator applies with the file "config.qa.json" that sets "connection_watcher.interval_ms" to 2000
+    Then the command prints "config: applied 1 runtime setting"
+    And the command prints "connection_watcher.interval_ms = 2000"
+    And the command prints "limits.batch_items: the config has 500, the database has 1000. The change is pending until make upgrade"
+    And the database holds 2000 for setting "connection_watcher.interval_ms"
+    And the database holds 55 for setting "pacer.run_length_seconds"
+
+  Scenario: apply changes nothing when one of two values is not valid
+    Given the file "config.qa.json" sets "pacer.run_length_seconds" to 60
+    And the configurator applies with the file "config.qa.json" that sets "connection_watcher.interval_ms" to 2000
+    Then the command fails with a message that contains "pacer.run_length_seconds: 60 is more than 59"
+    And the database has 0 more events for setting "connection_watcher.interval_ms"
+    And the database holds 1000 for setting "connection_watcher.interval_ms"
+
+  Scenario: The entry point changes nothing when one of two values in a transaction is not valid
+    When the configurator changes "connection_watcher.interval_ms" to 2000 and "pacer.run_length_seconds" to 60 in one transaction
+    Then the transaction fails, and the database holds 1000 for "connection_watcher.interval_ms" and 55 for "pacer.run_length_seconds"
 
   Scenario: apply refuses a login without writer_setting
     Given the writer applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50

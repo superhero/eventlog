@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { readFile, readdir, rm, cp, copyFile, writeFile, chmod } from "node:fs/promises";
-import { renderBuildSettings } from "./src/config/render.js";
+import { readLineage } from "./src/config/lineage.js";
 import { eventKinds, eventName, loadSettings, settingBody, settingContract, settingKeys, settingObjects } from "./src/config/settings.js";
 
 const outfile = "build/ajv.sql";
@@ -63,30 +63,12 @@ await copyFile("build/avro.sql", "build/init/2-avro.sql");
 // needed, because pg_cron runs its jobs only in the database that it names.
 const { values: settings } = loadSettings({ select: ({ key, spec }) => !spec["x-secret"] && (spec["x-kind"] !== "PROCESS" || key === "pg.database") });
 
-// Each lineage file becomes one derived behavior event, in file name order (ADR B04,
-// RFC 0020). The header lines give the event, the object name and the grants. The render step
-// first writes each build setting into the source (RFC 0058, R1), so the event holds the value.
-const header = /^-- (event|name|granted_to): (.+)\n/;
-const events = [];
-for (const file of (await readdir("lineage")).filter(name => name.endsWith(".sql")).sort())
-{
-  let source = renderBuildSettings(await readFile(`lineage/${file}`, "utf8"), settings, `lineage/${file}`);
-  const fields = {};
-  for (let match; (match = source.match(header)); source = source.slice(match[0].length))
-  {
-    fields[match[1]] = match[2].trim();
-  }
-  if (!/^[a-z]+ [a-z]+$/.test(fields.event ?? "") || !fields.name)
-  {
-    throw new Error(`lineage/${file} must start with an "-- event:" line and a "-- name:" line`);
-  }
-  const body = { name: fields.name, definition: source.trim() };
-  if (fields.granted_to) body.granted_to = fields.granted_to.split(",").map(role => role.trim());
+// Each lineage file becomes one derived behavior event (src/config/lineage.js).
+const events = readLineage("lineage", settings).map(({ event, body }) =>
   // A plain insert by the owner: the append entry point is itself a lineage event, and the
   // setup has no other writer, so it needs no append lock (RFC 0037).
   // The root of a structure event is the name of its object (RFC 0044).
-  events.push(`INSERT INTO log (aggregate, root, event, version, event_body)\n  VALUES ('system derived behavior', '${fields.name.replaceAll("'", "''")}', '${fields.event}', '1.0', '${JSON.stringify(body).replaceAll("'", "''")}'::JSONB);`);
-}
+  `INSERT INTO log (aggregate, root, event, version, event_body)\n  VALUES ('system derived behavior', '${body.name.replaceAll("'", "''")}', '${event}', '1.0', '${JSON.stringify(body).replaceAll("'", "''")}'::JSONB);`);
 
 // The image build reads these resolved values, not the config files: thus the variables apply
 // to the image too, and no secret of a config file enters the build context (RFC 0058). It is

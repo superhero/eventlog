@@ -12,6 +12,7 @@
   let subscriptions = $state<Subscription[]>([]);
   let paces = $state<Pace[]>([]);
   let consumers = $state<Consumer[]>([]);
+  let moreConsumers = $state(false);
   let contracts = $state<Contract[]>([]);
   let errors = $state<string[]>([]);
   let search = $state('');
@@ -44,11 +45,12 @@
   {
     try
     {
-      const result = await get<{ subscriptions: Part<Subscription[]>; paces: Part<Pace[]>; consumers: Part<Consumer[]> }>('/api/consumer-groups');
+      const result = await get<{ subscriptions: Part<Subscription[]>; paces: Part<Pace[]>; consumers: Part<Consumer[]>; moreConsumers: boolean }>('/api/consumer-groups');
       errors = [];
       subscriptions = take(result.subscriptions, []);
       paces = take(result.paces, []);
       consumers = take(result.consumers, []);
+      moreConsumers = result.moreConsumers;
     }
     catch (failure)
     {
@@ -127,6 +129,7 @@
     <ConsumerGroupRow {group} subscriptions={subscriptions.filter(row => row.consumerGroupName === group)} pace={paces.find(row => row.consumerGroupName === group) ?? null}
       consumers={consumers.filter(row => row.consumerGroupName === group)} onchange={load} />
   {/each}
+  {#if moreConsumers}<p class="empty">The groups show the first {consumers.length.toLocaleString('en-US')} online consumers.</p>{/if}
   {#if !errors.length && !shown.length}<p class="empty">No consumer groups.</p>{/if}
 </div>
 

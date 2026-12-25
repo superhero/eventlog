@@ -135,7 +135,8 @@ The kernel creates thirteen permission roles. A permission role cannot log in:
   of the login, for the admin portal (RFC 0051). The profiles are private: no other login
   reads them.
 - **`writer_setting`:** change and read the settings that the database holds, with
-  `make config` (RFC 0058).
+  `make config` (RFC 0058). `make upgrade` needs it too, together with `deriver_log` and
+  `reader_aggregate`.
 - **`scheduler_log`:** register and remove publication schedules, together with
   `publisher_log`. A publication schedule publishes an event at a set time, and again
   after each schedule run interval.
@@ -242,9 +243,30 @@ holds each other setting:
   4194304.
 - **`limits.batch_items`:** the largest number of events in a batch, `1000`. The range is 1 to
   10000.
+- **`limits.read_rows`:** the highest row limit of a list read, `10000`. The range is 10000 to
+  100000. A lower value is not possible, because the admin portal asks for 10000 rows.
 - **`writes.retry_attempts`:** the number of attempts of a write, `3`. The range is 1 to 10.
 - **`writes.retry_pause_ms`:** the base of the pause between two attempts, `10` milliseconds.
   The range is 1 to 1000. The pause before attempt n is n times this value.
+- **`recovery.default_mode`** and **`recovery.default_limit`:** the recovery mode and the
+  recovery limit of a subscription that gives none, `ACK_RECOVERY` and `3` (see chapter 5,
+  "Consume events"). The limit is 1 to 1000. A change does not change the subscriptions that
+  are registered.
+- **`connection_watcher.end_second`:** the second of the minute at which a run of the
+  connection watcher ends, `59`. The range is 1 to 59.
+- **`pacer.failure_pause_ms`** and **`pacer.failure_pause_max_ms`:** the pause of the pacer
+  after failure n is the first value times 2 to the power of n, and at most the second value.
+  They are `100` and `10000` milliseconds, so the pauses are 0.2 s, 0.4 s and so on, up to 10 s.
+  The ranges are 10 to 1000 and 1000 to 60000.
+- **`pacer.round_schedules`:** the largest number of schedule runs in a pacer round, `100`. The
+  range is 1 to 1000.
+- **`index_builder.build_interval_seconds`:** the time between two tries of an index build, `10`
+  seconds. The range is 1 to 59.
+- **`index_builder.wait_poll_ms`:** the time between two checks while the index builder waits
+  for a build, `2000` milliseconds. The range is 100 to 60000.
+- **`connection_watcher.run_log_seconds`**, **`pacer.run_log_seconds`** and
+  **`index_builder.run_log_seconds`:** the time that pg_cron keeps the records of the job runs,
+  `600`, `3600` and `60` seconds. The range is 60 to 86400.
 
 To change a build setting before the setup:
 
@@ -259,8 +281,37 @@ To change a build setting before the setup:
 3. Run the setup on a new event database.
 
 After the setup, `make config` does not change a build setting. It reports each build setting
-whose value in the database is different from the config. To change one in an event database
-that has data, replace each routine that holds it (see "Change the structure").
+whose value in the database is different from the config.
+
+### Change a build setting after the setup
+
+`make upgrade` replaces each routine of the event database whose definition is different from
+the build:
+
+1. Create a login with `deriver_log`, `reader_aggregate` and `writer_setting`. Set `pg.login`
+   or `pg.url` in the config to this login. The environment `local` uses the login of the local
+   setup.
+2. Set each build setting that must not have its default in the config of the environment. Set
+   also the values that you do not change.
+3. Run `make upgrade ENV=staging`.
+
+The upgrade appends one structure event `routine replaced` for each routine, all in one
+transaction. It does not change the stored events, the subscriptions, the jobs or the runtime
+settings. A second upgrade with the same config appends nothing.
+
+The upgrade stops, and changes nothing, in these conditions:
+
+- **The config does not set a value of the database.** The event database has a build value that
+  is not the default, and the config does not set the key. The message gives the value.
+- **A runtime setting is a build setting now.** The event database has a value from an earlier
+  release, for example of `recovery.default_mode`, and the build has another value. Set the
+  value of the event database in the object `build`, then upgrade.
+- **The change is not only in routines.** For example, the release has a new table or a changed
+  index.
+
+> [!WARNING]
+> The upgrade compares only the lineage. It does not find a change of the kernel. If the message
+> says that a value is not known, compare the value with the earlier release.
 
 > [!NOTE]
 > The build and `make config` refuse a config file with the sections at the top level, for

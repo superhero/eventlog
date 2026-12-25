@@ -11,8 +11,8 @@ in the wizard, its contract and its first event from the build, with no hand-wri
 ## Steps
 
 1. **Select the object** (RFC 0058, "Build settings and runtime settings"):
-   - `build`, the default: the build writes the value into the definitions. A change needs a new
-     build. No call reads it, so it costs nothing in a call.
+   - `build`, the default: the build writes the value into the definitions. A change needs a
+     new database or `make upgrade`. No call reads it, so it costs nothing in a call.
    - `runtime`: only when a change at run time is worth its cost. An owner reads the value at an
      effective time.
 
@@ -33,18 +33,26 @@ in the wizard, its contract and its first event from the build, with no hand-wri
    key. Add `x-secret` for a `PROCESS` key that holds a password or a token. Add
    `x-local-default` only for a `PROCESS` key that needs another default when the environment is
    named `local`, such as `pg.sslmode`. Give a unit in the name, for example `_ms` or
-   `_seconds`.
+   `_seconds`. The range of a build setting must be safe with each routine and with each caller
+   of the repository, for example the portal: a value that is not safe must fail in the build.
 4. **Add the default to `config.default.json`,** in the same object. Use the value of the
    constant that the key replaces, so the behavior does not change.
 5. **Write the placeholder of a build setting** in place of the constant, in a file of
    `lineage/`:
    - `build_setting ('<key>')`: the value;
-   - `build_setting_seconds ('<key>')`: the value of a key in `_ms`, in seconds.
+   - `build_setting_seconds ('<key>')`: the value of a key in `_ms`, in seconds;
+   - `runtime_setting_keys ()`: the keys that the database holds. Only the entry point of the
+     settings uses it.
 
    `build.js` replaces it with a literal (`src/config/render.js`). In a `RAISE`, give the value
    as an argument of `%`. Do not write the value in a comment, because it can change. Compare
    the definitions at the defaults with the definitions before the change. A write path must get
    no new work.
+
+   **A key that moves from `runtime` to `build`** keeps its name. Remove each read with
+   `system_setting_value` in the same change. `make upgrade` finds such a read in the database,
+   and stops when the stored value is different from the build. A new runtime setting needs a
+   contract, so `make upgrade` stops until RFC 0030 has a step for it.
 6. **Read a runtime setting.** For `CALL` and `RUN`, replace the constant in the routine with
    `system_setting_value ('<key>')`, cast to its type. Read it once in a run, not in each
    round. A SQL function checks its body when the lineage creates it, so a routine that

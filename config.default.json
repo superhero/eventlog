@@ -3,18 +3,34 @@
   "build": {
     "limits": {
       "event_body_bytes": 1048576,
-      "batch_items": 1000
+      "batch_items": 1000,
+      "read_rows": 10000
     },
     "writes": {
       "retry_attempts": 3,
       "retry_pause_ms": 10
-    }
-  },
-  "runtime": {
+    },
     "recovery": {
       "default_mode": "ACK_RECOVERY",
       "default_limit": 3
     },
+    "connection_watcher": {
+      "end_second": 59,
+      "run_log_seconds": 600
+    },
+    "pacer": {
+      "failure_pause_ms": 100,
+      "failure_pause_max_ms": 10000,
+      "round_schedules": 100,
+      "run_log_seconds": 3600
+    },
+    "index_builder": {
+      "build_interval_seconds": 10,
+      "wait_poll_ms": 2000,
+      "run_log_seconds": 60
+    }
+  },
+  "runtime": {
     "connection_watcher": {
       "interval_ms": 1000
     },

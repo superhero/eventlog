@@ -94,6 +94,7 @@ Feature: The plan of each make target
       | all               | EVENTLOG_ENV=staging                    | EVENTLOG_ENV=staging npm run build           |
       | config            | ENV=staging                             | npm run --silent config -- apply --env staging |
       | config-init       | ENV=staging                             | npm run --silent config -- init --env staging  |
+      | upgrade           | ENV=staging                             | npm run --silent config -- upgrade --env staging |
       | up                | ENV=staging                             | EVENTLOG_ENV=staging npm run --silent config -- env |
       | psql              | ENV=staging                             | EVENTLOG_ENV=staging npm run --silent config -- env |
       | portal-up         | ENV=staging                             | EVENTLOG_ENV=staging EVENTLOG_PORTAL_HOST=127.0.0.1 |
@@ -160,6 +161,7 @@ Feature: The plan of each make target
       | bench       |           | npm run qa:capacity -- --profile smoke                    |
       | all         |           | EVENTLOG_ENV=local npm run build                          |
       | config      |           | npm run --silent config -- apply --env local              |
+      | upgrade     |           | npm run --silent config -- upgrade --env local            |
       | qa-build    |           | EVENTLOG_ENV=defaults npm run build                       |
       | portal-up   |           | EVENTLOG_ENV=local EVENTLOG_PORTAL_HOST=127.0.0.1 EVENTLOG_PORTAL_INSECURE_COOKIE=true npm run portal:start |
       | bench-clean |           | docker volume ls -q --filter name=eventlog-bench-         |

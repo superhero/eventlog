@@ -63,8 +63,8 @@ export function settingsDiagnostics({ keys, defaultValues, sources })
   }
   for (const { file, source } of sources)
   {
-    // The build renders only the lineage. The kernel has no build setting.
-    if (!file.startsWith('lineage/') && /\bbuild_setting/u.test(source)) diagnostics.push(`${file}: has a build setting, but the build renders only the files of lineage/`);
+    // The build renders only the lineage. The kernel has no placeholder.
+    if (!file.startsWith('lineage/') && /\b(?:build_setting|runtime_setting_keys)/u.test(source)) diagnostics.push(`${file}: has a build setting, but the build renders only the files of lineage/`);
     else if (placeholderProblem(source)) diagnostics.push(`${file}: ${placeholderProblem(source)}`);
     for (const match of source.matchAll(/system_setting_value \('([^']*)'\)/gu))
     {

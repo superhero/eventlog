@@ -225,7 +225,8 @@ Rules for the filters:
 Each list has the optional parameter `row_limit`. A list returns at most this number of
 rows, from the start of its order.
 
-- **Range:** a whole number from 1 to 10000.
+- **Range:** a whole number from 1 to 10000. The build setting `limits.read_rows` gives the
+  highest value (see chapter 2, "Setup").
 - **Default:** 100.
 - **Other values:** a `row_limit` outside the range, or of `NULL`, fails.
 

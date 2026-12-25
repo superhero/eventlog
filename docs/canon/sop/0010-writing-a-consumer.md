@@ -90,9 +90,11 @@ every payload form it can be sent.
    | `ACK_RECOVERY` (default) | Back to the group | Dead letter                                      |
    | `DLQ_RECOVERY`           | Back to the group | Back to the group (with a deadline: dead letter) |
 
-   `recovery_limit` is 1 to 1000, default 3. It is the number of times that work goes back to
-   the group. After the last time, the next closure makes it a dead letter. Use
-   `DLQ_RECOVERY` only if your consumer can find out whether a side effect started (step 8).
+   `recovery_limit` is 1 to 1000, default 3. The build settings `recovery.default_mode` and
+   `recovery.default_limit` can change the defaults (RFC 0058). The limit is the number of
+   times that work goes back to the group. After the last time, the next closure makes it a
+   dead letter. Use `DLQ_RECOVERY` only if your consumer can find out whether a side effect
+   started (step 8).
    When several subscriptions of a group select one event, the lowest mode and the lowest
    limit apply. To change them, remove the subscription and register it again. Between the
    removal and the new registration, a closure applies the defaults. When the patterns can

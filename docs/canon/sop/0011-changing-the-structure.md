@@ -60,6 +60,10 @@ replay rebuilds the structure. A change must keep that replay exact.
    - A value that an operator can change is a placeholder, for example
      `build_setting ('limits.batch_items')`. The build writes the literal into the definition
      (SOP 0016, RFC 0058). The kernel has no placeholder.
+   - After a deployment, `make upgrade` replaces each routine whose definition in the database is
+     different from the lineage, with one `routine replaced` event for each. It stops when a
+     table, an index, a trigger, a job, a grant or a runtime setting is new or different: such a
+     change waits for RFC 0030. It does not compare the kernel.
 4. **Keep the order valid.** A table comes before an SQL-language function that reads it.
    A function comes before its trigger.
 5. **Do not add grants, revokes or search paths.** The projection revokes PUBLIC, sets

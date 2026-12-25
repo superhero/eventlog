@@ -95,13 +95,13 @@ SELECT
   (
     (
       SELECT
-        p.prosrc LIKE '%COALESCE(started + run_for, pg_catalog.date_trunc(''minute'', started) + INTERVAL ''59 seconds'')%'
+        p.prosrc LIKE '%COALESCE(started + run_for, pg_catalog.date_trunc(''minute'', started) + 59 * INTERVAL ''1 second'')%'
         AND p.prosrc LIKE '%pg_catalog.pg_sleep(EXTRACT(EPOCH FROM LEAST (every, ending - pg_catalog.clock_timestamp())))%'
       FROM
         pg_catalog.pg_proc AS p
       WHERE
         p.proname = 'connections_watch'
-    ), 'without run_for, a run ends at second 59 of the minute in which it started, and its last sleep ends then'
+    ), 'without run_for, a run ends at connection_watcher.end_second, 59 by default, of the minute in which it started, and its last sleep ends then'
   );
 SELECT
   throws_ok ($$CALL connections_watch (every => '0', run_for => '0')$$, '22023', NULL, 'an interval of zero is refused, so a run cannot loop without a sleep');

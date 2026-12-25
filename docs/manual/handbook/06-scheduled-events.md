@@ -57,7 +57,8 @@ A pacer round has two parts, in this order:
 1. The pacer makes the schedule runs whose run due time has passed, earliest run due time
    first. The run due time is the earliest time of a schedule run.
    - Each publication schedule gets at most one schedule run in a pacer round.
-   - A pacer round makes at most 100 schedule runs.
+   - A pacer round makes at most 100 schedule runs. The build setting `pacer.round_schedules`
+     can change this number.
 2. The pacer does one pacer step for each consumer group that has a task for it, in the
    order of the names of the consumer groups. A pacer step is the work of the pacer for
    one consumer group.
@@ -88,7 +89,9 @@ A pacer step has two parts, in this order:
 - **Failures:** a failure of one publication schedule or of one consumer group does not
   stop the others.
 - **New attempts:** the pacer tries a failed publication schedule or consumer group again
-  after a pause. The pause becomes longer after each failure.
+  after a pause. The pause becomes two times as long after each failure: 0.2 s, 0.4 s and so on, up
+  to 10 s. The build settings `pacer.failure_pause_ms` and `pacer.failure_pause_max_ms` can
+  change it.
 - **Server log:** the server log records the failure as a warning, one time in each job
   run of the pacer.
 

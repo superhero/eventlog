@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (19);
+  plan (21);
 -- RFC 0058: the settings that the database holds are events of the aggregate "system setting",
 -- one contract for each key. The setup appends the value of each key, and make config appends a
 -- change through system_settings_change_with_retry, which needs writer_setting.
@@ -25,9 +25,9 @@ EXCEPTION
 END;
 $$;
 SELECT
-  results_eq ($$SELECT setting FROM system_settings ORDER BY setting$$, $$VALUES ('connection_watcher.interval_ms'::TEXT), ('index_builder.interval_seconds'), ('pacer.run_length_seconds'), ('recovery.default_limit'), ('recovery.default_mode')$$, 'the setup gives each setting of the kinds CALL, RUN and SCHEDULE its value');
+  results_eq ($$SELECT setting FROM system_settings ORDER BY setting$$, $$VALUES ('connection_watcher.interval_ms'::TEXT), ('index_builder.interval_seconds'), ('pacer.run_length_seconds')$$, 'the setup gives each setting of the kinds CALL, RUN and SCHEDULE its value');
 SELECT
-  results_eq ($$SELECT event FROM contract WHERE aggregate = 'system setting' ORDER BY event$$, $$VALUES ('connection watcher interval changed'::TEXT), ('index builder interval changed'), ('pacer run length changed'), ('recovery default limit changed'), ('recovery default mode changed')$$, 'each setting has a contract of its own');
+  results_eq ($$SELECT event FROM contract WHERE aggregate = 'system setting' ORDER BY event$$, $$VALUES ('connection watcher interval changed'::TEXT), ('index builder interval changed'), ('pacer run length changed')$$, 'each setting has a contract of its own');
 SELECT
   is_empty ($$SELECT s.setting FROM system_settings AS s JOIN log AS e ON e.event_id = s.event_id WHERE e.aggregate <> 'system setting' OR e.root <> s.setting OR e.event_body -> 'value' <> s.value$$, 'the row of each setting is the value of its last event, which has the key as its root');
 SELECT
@@ -50,20 +50,29 @@ SELECT
   IS (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('index builder interval changed', '{"setting":"index_builder.interval_seconds","value":20,"job":"index builder"}'::JSONB, NULL)$$), NULL, 'a login with writer_setting changes the interval of the index builder');
 SELECT
   results_eq ($$SELECT schedule FROM cron.job WHERE jobname = 'index builder'$$, $$VALUES ('20 seconds'::TEXT)$$, 'the projection reschedules the job of a schedule key');
+-- recovery.default_mode was a runtime setting before 2026-12-25. A database of that time keeps the
+-- contract of its event, but nothing reads the value, so a change is refused (RFC 0058).
+CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"system setting","event":"recovery default mode changed","schema":{"type":"object"}}'::JSONB);
 SELECT
-  IS (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('recovery default mode changed', '{"setting":"recovery.default_mode","value":"DLQ_RECOVERY"}'::JSONB, NULL)$$), NULL, 'a login with writer_setting changes the default recovery mode');
--- The index builder keeps ACK_RECOVERY with no limit, also after a change of the default mode
--- (RFC 0031, review round 7).
+  IS (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('recovery default mode changed', '{"setting":"recovery.default_mode","value":"DLQ_RECOVERY"}'::JSONB, NULL)$$),
+    '22023',
+    'a key that is a build setting now is refused, also with the contract of its event');
 SELECT
-  results_eq ($$SELECT r.recovery_mode, r.recovery_limit FROM consumer_group_recovery ('index builder', '528914269453437118709760'::NUMERIC) AS r$$, $$VALUES ('ACK_RECOVERY'::TEXT, NULL::INTEGER)$$, 'a change of recovery.default_mode does not change the recovery of the index builder');
+  is_empty ($$SELECT FROM log WHERE aggregate = 'system setting' AND root LIKE 'recovery.%'$$, 'a refused change stores no event');
+-- The index builder has no subscription. It has ACK_RECOVERY with no limit, and no setting changes
+-- it (RFC 0031, review round 7). Another group with no match gets the build settings.
+SELECT
+  results_eq ($$SELECT r.recovery_mode, r.recovery_limit FROM consumer_group_recovery ('index builder', '528914269453437118709760'::NUMERIC) AS r$$, $$VALUES ('ACK_RECOVERY'::TEXT, NULL::INTEGER)$$, 'the index builder has its own recovery, with no limit');
+SELECT
+  results_eq ($$SELECT r.recovery_mode, r.recovery_limit FROM consumer_group_recovery ('qa-setting-no-match', '528914269453437118709760'::NUMERIC) AS r$$, $$VALUES ('ACK_RECOVERY'::TEXT, 3)$$, 'a group with no matching subscription gets the default mode and limit of the build');
 -- The append writes the defaults into the body, so the projection reads only the body, and a
 -- replay gives the subscription the values of its registration (ADR B02, RFC 0058, review
 -- round 6).
 CALL log_insert_with_retry ('system consumer coordination', 'qa-setting-group', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-setting-group","aggregate":"qa-setting","event":"created","version":"1.0"}'::JSONB, NULL);
 SELECT
-  results_eq ($$SELECT event_body ->> 'recovery_mode', (event_body -> 'recovery_limit')::INTEGER FROM log WHERE aggregate = 'system consumer coordination' AND root = 'qa-setting-group' AND event = 'consumer group subscription registered'$$, $$SELECT 'DLQ_RECOVERY'::TEXT, (system_setting_value ('recovery.default_limit'))::INTEGER$$, 'a registration without a mode stores the current default mode and limit in its event body');
+  results_eq ($$SELECT event_body ->> 'recovery_mode', (event_body -> 'recovery_limit')::INTEGER FROM log WHERE aggregate = 'system consumer coordination' AND root = 'qa-setting-group' AND event = 'consumer group subscription registered'$$, $$VALUES ('ACK_RECOVERY'::TEXT, 3)$$, 'a registration without a mode stores the default mode and limit of the build in its event body');
 SELECT
-  results_eq ($$SELECT recovery_mode, recovery_limit FROM consumer_groups WHERE consumer_group_name = 'qa-setting-group'$$, $$SELECT 'DLQ_RECOVERY'::TEXT, (system_setting_value ('recovery.default_limit'))::INTEGER$$, 'a new subscription without a mode gets the default settings of that time');
+  results_eq ($$SELECT recovery_mode, recovery_limit FROM consumer_groups WHERE consumer_group_name = 'qa-setting-group'$$, $$VALUES ('ACK_RECOVERY'::TEXT, 3)$$, 'a new subscription without a mode gets the default mode and limit of the build');
 SELECT
   IS (pg_temp.qa_as ('qa_setting_log_writer', $$CALL log_insert_with_retry ('system setting', 'pacer.run_length_seconds', 'pacer run length changed', '1.0', '{"setting":"pacer.run_length_seconds","value":20}'::JSONB, NULL)$$),
     '42501',

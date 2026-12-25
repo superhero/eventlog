@@ -1,7 +1,8 @@
 -- event: procedure created
 -- name: connections_watch
--- The connection watcher: the system job starts it each minute, and it loops until second 59 of
--- that minute, as the pacer does (lineage 0181, RFC 0057, question 7). Without it, a group with
+-- The connection watcher: the system job starts it each minute, and it loops until a second of
+-- that minute, as the pacer does: the build setting connection_watcher.end_second, 59 by default
+-- (lineage 0181, RFC 0057, question 7, RFC 0058). Without it, a group with
 -- no new events or registrations keeps the work of a closed consumer until its next one (RFC
 -- 0027). Each round calls the assignment of waiting work for each group of
 -- consumers_closed_groups, in name order. The assignment runs the closure. The closure
@@ -11,9 +12,9 @@
 -- reads the setting connection_watcher.interval_ms at its start (RFC 0058). A test gives it.
 -- - One process each minute, not one each round: the start of a process of pg_cron costs
 --   about 10 ms of CPU, and an idle round about 0.1 to 1 ms (RFC 0057, run d).
--- - The run ends at second 59 of the minute in which it started, so it ends before the next
---   run starts. The last round runs at the end, so the gap between two runs is about 1 second
---   and the start of the next run. A test gives `run_for`: then the run ends after that time,
+-- - The run ends at that second of the minute in which it started, at most 59, so it ends before
+--   the next run starts. The last round runs at the end, so by default the gap between two runs is
+--   about 1 second and the start of the next run. A test gives `run_for`: then the run ends after that time,
 --   and with zero it runs one round.
 -- - The interval must be at least 100 ms, so a wrong value cannot make the loop use much CPU.
 -- - An idle round appends nothing, so its connection is not recorded (ADR B05).
@@ -45,7 +46,7 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
   started TIMESTAMPTZ := pg_catalog.clock_timestamp();
-  ending TIMESTAMPTZ := COALESCE(started + run_for, pg_catalog.date_trunc('minute', started) + INTERVAL '59 seconds');
+  ending TIMESTAMPTZ := COALESCE(started + run_for, pg_catalog.date_trunc('minute', started) + build_setting ('connection_watcher.end_second') * INTERVAL '1 second');
   watched TEXT;
   closed_groups TEXT[];
   position INTEGER;
@@ -74,7 +75,7 @@ BEGIN
         WHERE
           j.jobname = 'connection watcher'
     )
-      AND d.end_time < pg_catalog.now() - INTERVAL '10 minutes';
+      AND d.end_time < pg_catalog.now() - build_setting ('connection_watcher.run_log_seconds') * INTERVAL '1 second';
   EXCEPTION
     WHEN OTHERS THEN
       RAISE WARNING 'the connection watcher could not delete its old run rows: % (SQLSTATE %)', SQLERRM, SQLSTATE
