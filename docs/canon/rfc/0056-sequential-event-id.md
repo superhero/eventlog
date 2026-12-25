@@ -1187,6 +1187,12 @@ load of about 8 on 4 CPUs, 40 rounds of 500 calls for one consumer:
 The lookup added 19 to 31 µs, which was 0.1 to 0.2 % of a publication in this database. This is
 an indication, not a benchmark: the host was busy, and no A-B run was made.
 
+**Cost in the full profile (2026-12-25).** The pilot and the reference with the token
+(`main-2026-12-25b`) against those before it (`main-2026-12-25`), alone on sds-01, one after the
+other. The CPU for each event in the publications with a stable median: 1 to 2 % more at 1 writer
+(`publish-single-group`, `publish-history-*`), and 1 % or less at 2 and 4 writers.
+`publish-fanout` was 0 to 2 % cheaper, so the difference is near the noise.
+
 **Other places that can show a channel:**
 
 | Place                                                         | Who can read it                                                | State                                         |

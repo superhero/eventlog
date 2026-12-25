@@ -1253,8 +1253,12 @@ measured other seeds.
 
 - `main-2026-12-25` (`b36805e`, seeds `a6e6e1bc`, class A, 44.7 minutes) is the reference for that
   commit only. The token of the notification channel changed the text of the seeds in
-  `qa/capacity.js`, so `make bench-compare` refuses it for a later `main`. A new pilot and a new
-  reference of `fd79b95` started on 2026-12-25.
+  `qa/capacity.js`, so `make bench-compare` refuses it for a later `main`.
+- **`main-2026-12-25b` is the reference of `make bench-compare` now:** `fd79b95` (tag
+  `run/channel-token-reference`), seeds `1b76426e`, class A, 378 measurements, no environment
+  problem, no template built, 44.6 minutes, receipt `c6aa53bb`. The receipt of its pilot
+  `main-pilot-2026-12-25b` is `fba50484`. Against the pilot: 136 cells, 1 flagged (the timeouts of the
+  statistics read), 7 with no verdict.
 - The order was a mistake: the reference must come after the last planned change of the seeds.
 - Against its pilot: 136 cells, 2 flagged. `publish-unassigned` at 1 writer moves between two levels
   (1,213 to 1,735 µs of CPU for each event), also with the UUID key. The statistics read at 4 writers
