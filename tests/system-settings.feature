@@ -39,10 +39,11 @@ Feature: Settings
       Then the change fails
 
     @pgtap:system-settings
-    Scenario: A new subscription without a recovery mode gets the default settings of that time
-      Given the setting "recovery.default_mode" is "DLQ_RECOVERY"
-      When a subscription without a recovery mode or limit is registered
-      Then it has the mode DLQ_RECOVERY and the limit of "recovery.default_limit"
+    Scenario: The entry point refuses a key that is a build setting now
+      Given the contract of the event "recovery default mode changed" is in the database
+      When the login "qa_setting_writer" changes "recovery.default_mode"
+      Then the change fails with SQLSTATE 22023
+      And no event is stored
 
     @pgtap:system-settings
     Scenario: Only writer_setting changes and reads the settings
@@ -52,6 +53,21 @@ Feature: Settings
       And a setting without a value is an error, not a silent default
 
   Rule: The build writes each build setting into the definitions
+
+    @pgtap:system-settings
+    Scenario: A new subscription without a recovery mode gets the default mode and limit of the build
+      When a subscription without a recovery mode or limit is registered
+      Then its event and its row have the values of "recovery.default_mode" and "recovery.default_limit"
+      And the work of a consumer group with no matching subscription has the same mode and limit
+      And the consumer group "index builder" has the mode ACK_RECOVERY with no limit
+
+    @qa:settings
+    Scenario: Each value of the highest row limit is enough for the reads and for the portal
+      Given the lowest value of "limits.read_rows" is 10000
+      Then the default row limit of each list read is not above it
+      And no request of the portal asks for more rows
+      When the config sets a lower value
+      Then the build stops with an error that names the key
 
     @qa:settings
     Scenario: Each build setting is a literal in the lineage files that read it
@@ -68,12 +84,43 @@ Feature: Settings
       And a text never becomes SQL
 
     @qa:settings
-    Scenario: The definitions of a database show the build settings that wait for a new build
+    Scenario: The definitions of a database show the build settings that wait for an upgrade
       Given a database from a build with the defaults
       When the config has another batch limit
-      Then the report gives both values, and says that the change is pending until a new build
+      Then the report gives both values, and says that the change is pending until make upgrade
       When a routine is not the one of the lineage
       Then the report says that it cannot find the value
+
+  Rule: An upgrade replaces the routines that differ from the build
+
+    tests/config/upgrade.feature specifies the upgrade of a database.
+
+    @qa:settings
+    Scenario: The plan of an upgrade has only the routines that differ
+      Given a database from a build with the defaults
+      When the config sets another batch limit
+      Then the plan replaces only the routines that read it
+      And a second plan replaces none
+
+    @qa:settings
+    Scenario: The plan stops when a value of the database would be lost
+      When the database has another build value, and the config does not set the key
+      Or a routine still reads a moved key at run time, and its value is not the one of the build
+      Then the plan has no change, and gives both values
+
+    @qa:settings
+    Scenario: The plan stops when it does not know a value of the database
+      Given a routine of an earlier release has no line that gives the value of a build setting
+      When the config does not set the key
+      Then the plan has no change, and gives each such key with its default
+      When the config sets the key
+      Then the plan replaces the routine, with a note
+
+    @qa:settings
+    Scenario: The plan stops at a change that is not a routine
+      When a table, an index, a trigger, a job, a grant or a runtime setting is new or different
+      Then the plan names it
+      And an object that is only in the database stays, with a note
 
   Rule: The loader takes each value from the first source that has it
 

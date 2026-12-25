@@ -8,8 +8,9 @@
 -- not a syntax error, so its constraint names the problem.
 -- The recovery mode and limit tell what a closed connection does with the work of this
 -- subscription (RFC 0057). The projection gives each row the values of the event body. The
--- append writes the default settings into a body that does not give them (RFC 0058). The
--- defaults of the columns are only for a direct insert by a test.
+-- append writes the build settings recovery.default_mode and recovery.default_limit into a body
+-- that does not give them (RFC 0058). The defaults of the columns are not a setting: only a
+-- direct insert by a test or a benchmark uses them, never an event.
 CREATE TABLE consumer_groups
 (
   consumer_group_name TEXT NOT NULL,

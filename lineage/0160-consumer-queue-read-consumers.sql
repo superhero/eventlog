@@ -20,8 +20,8 @@ CREATE FUNCTION consumer_queue_read_consumers (group_filter TEXT DEFAULT NULL, r
   SECURITY DEFINER
   AS $$
 BEGIN
-  IF row_limit IS NULL OR row_limit < 1 OR row_limit > 10000 THEN
-    RAISE EXCEPTION 'row limit % is not between 1 and 10000', row_limit
+  IF row_limit IS NULL OR row_limit < 1 OR row_limit > build_setting ('limits.read_rows') THEN
+    RAISE EXCEPTION 'row limit % is not between 1 and %', row_limit, build_setting ('limits.read_rows')
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   RETURN QUERY

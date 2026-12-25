@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { inject } from 'vitest';
-import { settingKeys } from '../../src/config/settings.js';
+import { eventName, settingKeys } from '../../src/config/settings.js';
 import { After, Given, QuickPickleWorld, Then, When, setWorldConstructor, type DataTable, type DocString } from 'quickpickle';
 
 const repository = resolve(import.meta.dirname, '../..');
@@ -354,4 +354,37 @@ Then('the database holds {int} for setting {string}', async (world: ConfigWorld,
 {
   const [row] = await owner(async client => (await client.query('SELECT\n  value\nFROM\n  system_settings\nWHERE\n  setting = $1;', [setting])).rows);
   assert.equal(row?.value, value);
+});
+
+// Two changes of runtime settings through the entry point, as make config does, in one transaction.
+When('the configurator changes {string} to {int} and {string} to {int} in one transaction', async (world: ConfigWorld, first: string, one: number, second: string, two: number) =>
+{
+  const client = new pg.Client({ connectionString: loginUrl('configurator') });
+  await client.connect();
+  const change = (key: string, value: number) => client.query('CALL system_settings_change_with_retry (event => $1, event_body => $2::JSONB, event_id => NULL);', [eventName(key), JSON.stringify({ setting: key, value })]);
+  try
+  {
+    await client.query('BEGIN;');
+    await change(first, one);
+    await change(second, two);
+    await client.query('COMMIT;');
+    world.outcome = { status: 0, stdout: '', stderr: '' };
+  }
+  catch (error)
+  {
+    await client.query('ROLLBACK;');
+    world.outcome = { status: 1, stdout: '', stderr: String(error) };
+  }
+  finally
+  {
+    await client.end();
+  }
+});
+
+Then('the transaction fails, and the database holds {int} for {string} and {int} for {string}', async (world: ConfigWorld, one: number, first: string, two: number, second: string) =>
+{
+  assert.equal(world.outcome?.status, 1, 'the transaction succeeded');
+  assert.match(world.output, /does not match|validation|valid|maximum|59/u);
+  const { rows } = await owner(client => client.query('SELECT\n  setting,\n  value\nFROM\n  system_settings\nWHERE\n  setting = ANY ($1::TEXT[]);', [[first, second]]));
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.setting, row.value])), { [first]: one, [second]: two });
 });

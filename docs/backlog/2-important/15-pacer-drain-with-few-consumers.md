@@ -19,5 +19,13 @@ or rejected.
   - Process time: the subtasks.
   - AI work: the subtasks.
 
-The item `remaining-settings` also lists the sleep of the pacer round. Decide the design
-first, so that a setting does not get a value that the design removes.
+Three values of the pacer wait for this decision, so that a setting does not get a value that
+the design removes (RFC 0058, "Built: the remaining settings (2026-12-25)", "What waits"). When
+the design is decided, give each value that stays its class of RFC 0058, by SOP 0016:
+
+- **The round sleep,** `pg_sleep(0.1)` in `lineage/0142`: a build setting.
+- **The run length,** `pacer.run_length_seconds`: it stays a runtime setting of the kind `RUN`
+  (option B1).
+- **The job schedule,** `* * * * *` in `lineage/0143`: a runtime setting in integer minutes that
+  divide 60 (option (a)). It needs a new contract and a change of the job, which `make upgrade`
+  does not do (RFC 0030).

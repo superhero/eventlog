@@ -66,7 +66,7 @@ BEGIN
         cron.unschedule (leftover.jobid);
     END IF;
   END LOOP;
-  -- pg_cron never removes run rows, and this job adds one every 10 seconds.
+  -- pg_cron never removes run rows, and this job adds one in each interval.
   DELETE FROM cron.job_run_details AS d
   WHERE d.jobid IN
   (
@@ -77,7 +77,7 @@ BEGIN
       WHERE
         j.jobname = 'index builder'
   )
-    AND d.end_time < pg_catalog.now() - INTERVAL '1 minute';
+    AND d.end_time < pg_catalog.now() - build_setting ('index_builder.run_log_seconds') * INTERVAL '1 second';
   -- Work of a run that crashed before it confirmed is still assigned to it, so the check
   -- counts each row that is not done, not only the waiting ones (G2). Each test matches a
   -- partial index that leads with the group, because the queue is never emptied. A dead
@@ -157,15 +157,15 @@ BEGIN
   END IF;
   CALL consumers_confirm ('index builder', builder, work_event_id, appended);
   job_name := 'index build ' || work_event_id;
-  build_job := cron.schedule (job_name, '10 seconds', scheduled ->> 'definition');
+  build_job := cron.schedule (job_name, pg_catalog.format('%s seconds', build_setting ('index_builder.build_interval_seconds')), scheduled ->> 'definition');
   COMMIT;
-  -- The build job runs every 10 seconds until it is removed, so a later run can retry a run
+  -- The build job runs in each interval until it is removed, so a later run can retry a run
   -- that failed. The wait ends when a run has ended, no run is active, and no run process is
   -- alive. pg_cron records the end of a run before the run commits (F3). A process started
   -- after the end of a run only reuses its pid. A job removed by hand also ends the wait.
   LOOP
     PERFORM
-      pg_catalog.pg_sleep(2);
+      pg_catalog.pg_sleep(build_setting_seconds ('index_builder.wait_poll_ms'));
     COMMIT;
     SELECT
       NOT EXISTS
@@ -239,7 +239,7 @@ BEGIN
           AND (d.end_time IS NULL OR activity.backend_start <= d.end_time)
     );
     PERFORM
-      pg_catalog.pg_sleep(2);
+      pg_catalog.pg_sleep(build_setting_seconds ('index_builder.wait_poll_ms'));
     COMMIT;
   END LOOP;
   SELECT

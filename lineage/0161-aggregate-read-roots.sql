@@ -34,8 +34,8 @@ BEGIN
     RAISE EXCEPTION 'descending must be true or false'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  IF row_limit IS NULL OR row_limit < 1 OR row_limit > 10000 THEN
-    RAISE EXCEPTION 'row limit % is not between 1 and 10000', row_limit
+  IF row_limit IS NULL OR row_limit < 1 OR row_limit > build_setting ('limits.read_rows') THEN
+    RAISE EXCEPTION 'row limit % is not between 1 and %', row_limit, build_setting ('limits.read_rows')
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- The first root of the page. Each case has its own statement, so each plan starts its

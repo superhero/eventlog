@@ -78,9 +78,11 @@ these values:
 - **`version`:** a pattern for the version of the contract.
 - **`recovery_mode`:** optional. What happens to the unfinished queued events of a consumer
   whose connection closes: `NO_RECOVERY`, `ACK_RECOVERY` or `DLQ_RECOVERY`. The default is
-  `ACK_RECOVERY` (see "Recovery modes").
+  `ACK_RECOVERY` (see "Recovery modes"). The build setting `recovery.default_mode` can change
+  the default (see chapter 2, "Setup").
 - **`recovery_limit`:** optional. How many times a queued event goes back to the consumer
-  group, from 1 to 1000. The default is 3.
+  group, from 1 to 1000. The default is 3. The build setting `recovery.default_limit` can change
+  it.
 
 This call subscribes the consumer group `billing` to each event of the aggregate `order`
 that has a 1.x version:
@@ -517,7 +519,7 @@ go to another consumer.
   events that have an assignment due time.
 - The connection watcher is a pg_cron job of the system (RFC 0057). The job starts a run
   each minute, and the run does one round each short interval, until second 59 of the
-  minute.
+  minute. The build setting `connection_watcher.end_second` can change this second.
 - In each round, the connection watcher finds the consumers that are online or draining,
   and whose connection is closed. It also finds the consumer groups that hold unconfirmed
   queued events of a closed connection. Then it makes one assignment pass in each of their

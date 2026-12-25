@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readLineage } from '../src/config/lineage.js';
 import { buildSettingReads, buildSettingsInDatabase, pendingBuildSettings, renderBuildSettings } from '../src/config/render.js';
 import { convertText, defaults, eventName, findConfigFile, loadSettings, parseIni, settingBody, settingContract, settingKeys, variableName } from '../src/config/settings.js';
+import { planUpgrade, significant, structureOf } from '../src/config/upgrade.js';
 import { lockDiagnostics, settingsDiagnostics } from './settings.js';
 
 // The loader of the settings (RFC 0058): the order of the sources, the formats, the error on two
@@ -106,7 +108,7 @@ test('the names, the contract and the body of a setting', () =>
   assert.equal(variableName('connection_watcher.interval_ms'), 'EVENTLOG_CONNECTION_WATCHER_INTERVAL_MS');
   assert.equal(variableName('pg.setup_login'), 'EVENTLOG_PG_SETUP_LOGIN');
   assert.equal(eventName('connection_watcher.interval_ms'), 'connection watcher interval changed');
-  assert.equal(eventName('recovery.default_mode'), 'recovery default mode changed');
+  assert.equal(eventName('pacer.run_length_seconds'), 'pacer run length changed');
   const contract = settingContract('index_builder.interval_seconds', spec('index_builder.interval_seconds'));
   assert.deepEqual(contract.properties, { setting: { const: 'index_builder.interval_seconds' }, value: { type: 'integer', minimum: 1, maximum: 59 }, job: { const: 'index builder' } });
   assert.deepEqual(contract.required, ['setting', 'value', 'job']);
@@ -191,21 +193,52 @@ test('the render step writes each build setting as a literal, and only its own',
   const render = values => new Map(lineage.map(({ file, source }) => [file, renderBuildSettings(source, values, file)]));
   const defaultsRendered = render(fixture());
   const readers = key => lineage.filter(({ source }) => buildSettingReads(source).some(read => read.key === key)).map(({ file }) => file);
-  const expected = { 'limits.event_body_bytes': 1, 'limits.batch_items': 3, 'writes.retry_attempts': 14, 'writes.retry_pause_ms': 14 };
+  const expected = { 'limits.event_body_bytes': 1, 'limits.batch_items': 3, 'limits.read_rows': 8, 'writes.retry_attempts': 14, 'writes.retry_pause_ms': 14,
+    'recovery.default_mode': 4, 'recovery.default_limit': 4, 'connection_watcher.end_second': 1, 'connection_watcher.run_log_seconds': 1,
+    'pacer.failure_pause_ms': 1, 'pacer.failure_pause_max_ms': 1, 'pacer.round_schedules': 1, 'pacer.run_log_seconds': 1,
+    'index_builder.build_interval_seconds': 1, 'index_builder.wait_poll_ms': 1, 'index_builder.run_log_seconds': 1 };
+  assert.deepEqual(Object.keys(expected).sort(), settingKeys().filter(({ object }) => object === 'build').map(({ key }) => key).sort(), 'each build setting has its count of files');
   for (const [key, count] of Object.entries(expected))
   {
     const [section, name] = key.split('.');
     const files = readers(key);
     assert.equal(files.length, count, `${key} is in ${files.join(', ')}`);
-    const changed = render(fixture({ [section]: { [name]: 7777 % (spec(key).maximum - 1) + spec(key).minimum } }));
+    const { minimum, maximum, enum: list } = spec(key);
+    const other = list ? list.find(value => value !== defaults.build[section][name]) : defaults.build[section][name] === maximum ? minimum : maximum;
+    const changed = render(fixture({ [section]: { [name]: other } }));
     assert.deepEqual(lineage.map(({ file }) => file).filter(file => changed.get(file) !== defaultsRendered.get(file)), files, `${key} changes only the files that read it`);
   }
   for (const [file, source] of defaultsRendered)
   {
     assert.ok(!source.includes('build_setting'), `${file} has no placeholder after the render step`);
   }
-  // A constant of the write retry that is not a build setting would keep its value in each build.
-  for (const { file, source } of lineage) assert.ok(!/attempt >= \d|pg_sleep\([\d.]+ \* attempt|item_count > \d/u.test(source), `${file} has a constant in place of a build setting`);
+  // A constant that is not a build setting would keep its value in each build. The round sleep of
+  // the pacer, pg_sleep(0.1), waits for a decision of its design (RFC 0035).
+  const constants = /attempt >= \d|pg_sleep\([\d.]+ \* attempt|item_count > \d|row_limit > \d|end_time < pg_catalog\.now\(\) - INTERVAL|INTERVAL '59 seconds'|LEAST \(\d|cron\.schedule \(job_name, '|pg_sleep\(2\)|LIMIT 100\b|'recovery_(?:mode|limit)', (?!build_setting)|recovery_mode', '/u;
+  for (const { file, source } of lineage) assert.doesNotMatch(source, constants, `${file} has a constant in place of a build setting`);
+});
+
+test('the build writes the keys that the database holds into the entry point of the settings', () =>
+{
+  const source = lineage.find(({ file }) => file.includes('system-settings-change.sql')).source;
+  assert.match(renderBuildSettings(source, fixture()), /<> ALL \(ARRAY\['connection_watcher\.interval_ms', 'pacer\.run_length_seconds', 'index_builder\.interval_seconds'\]\)/u);
+  assert.throws(() => renderBuildSettings('SELECT runtime_setting_keys (1);', fixture()), /"runtime_setting_keys" in a form/u);
+});
+
+// Each list read must accept its own default, and each request of the portal, with each value of
+// limits.read_rows. A lower limit would make the portal fail after the deployment (RFC 0058).
+test('the lowest value of limits.read_rows is enough for the defaults of the reads and for the portal', () =>
+{
+  const { minimum } = spec('limits.read_rows');
+  const reads = lineage.flatMap(({ source }) => [...source.matchAll(/row_limit INTEGER DEFAULT (\d+)/gu)].map(match => Number(match[1])));
+  assert.equal(reads.length, 8);
+  assert.ok(Math.max(...reads) <= minimum, `a read has the default ${Math.max(...reads)}`);
+  const portal = readFileSync('src/portal/server/api.ts', 'utf8');
+  const constant = name => Number(new RegExp(`^const ${name} = (\\d+);$`, 'mu').exec(portal)?.[1]);
+  const limits = [...portal.matchAll(/rowLimit: ([^,}]+?) *[,}]/gu)].map(match => match[1]);
+  assert.deepEqual([...new Set(limits)].sort(), ['consumerLimit + 1', 'limit + 1', 'listLimit + 1'], 'each request has one of the known limits');
+  assert.ok(constant('listLimit') + 1 <= minimum && constant('consumerLimit') + 1 <= minimum, 'the portal asks for more rows than each build permits');
+  assert.throws(() => fixture({ limits: { read_rows: minimum - 1 } }), /limits\.read_rows: 9999 is less than 10000/u);
 });
 
 test('the render step stops at a placeholder that it cannot replace', () =>
@@ -234,20 +267,120 @@ test('the lint check keeps the build settings, the lineage and the kernel in agr
 
 test('the build settings of a database come from its definitions, and a difference is pending', () =>
 {
-  const definitions = values => new Map(lineage.map(({ source }) =>
+  // A trigger can have the name of its function, and has no body.
+  const definitions = values => new Map(lineage.filter(({ source }) => source.includes('$$')).map(({ source }) =>
   {
     const rendered = renderBuildSettings(source, values);
     return [/^-- name: (.+)$/mu.exec(rendered)[1], rendered.slice(rendered.indexOf('$$') + 2, rendered.lastIndexOf('$$'))];
   }));
   const changed = fixture({ limits: { batch_items: 5 }, writes: { retry_pause_ms: 29 } });
   assert.deepEqual([...buildSettingsInDatabase(definitions(changed))].map(([key, values]) => [key, [...values]]),
-    [['limits.event_body_bytes', [1048576]], ['limits.batch_items', [5]], ['writes.retry_attempts', [3]], ['writes.retry_pause_ms', [29]]]);
+    settingKeys().filter(({ object }) => object === 'build').map(({ key }) => [key, [changed[key]]]));
+  assert.deepEqual([changed['limits.batch_items'], changed['writes.retry_pause_ms'], changed['recovery.default_mode']], [5, 29, 'ACK_RECOVERY']);
   assert.deepEqual(pendingBuildSettings(definitions(changed), changed), []);
   const pending = pendingBuildSettings(definitions(fixture()), changed);
   assert.equal(pending.length, 2, pending.join('\n'));
-  assert.match(pending[0], /^limits\.batch_items: the config has 5, the database has 1000\. The change is pending until a new build/u);
+  assert.match(pending[0], /^limits\.batch_items: the config has 5, the database has 1000\. The change is pending until make upgrade/u);
   assert.match(pending[1], /^writes\.retry_pause_ms: the config has 29, the database has 10\./u);
   const other = definitions(fixture());
   other.set('event_body_limit', '\n  SELECT\n    1\n  + 1\n');
   assert.deepEqual(pendingBuildSettings(other, fixture()), ['limits.event_body_bytes: cannot find the value in the database, because a routine is not the one of this lineage']);
+});
+
+// The plan of make upgrade on synthetic structure events. tests/config/upgrade.feature proves the
+// step on a database.
+const directory = new URL('../lineage/', import.meta.url).pathname;
+const runtimeValues = () => new Map(settingKeys().filter(({ spec }) => ['CALL', 'RUN', 'SCHEDULE'].includes(spec['x-kind'])).map(({ key, object, section, name }) => [key, defaults[object][section][name]]));
+const bodiesOf = events => new Map([...structureOf(events).values()].filter(({ routine }) => routine).map(({ name, definition }) => [name, definition.slice(definition.indexOf('$$') + 2, definition.lastIndexOf('$$'))]));
+
+// A plan for a database with the events `stored`, and a config that sets the values of `build`.
+function plan(stored, build = {}, values = runtimeValues())
+{
+  const settings = fixture(build);
+  const sources = Object.fromEntries(Object.keys(settings).map(key => [key, 'config.default.json']));
+  for (const [section, block] of Object.entries(build)) for (const name of Object.keys(block)) sources[`${section}.${name}`] = 'config.qa.json';
+  return planUpgrade({ lineage: readLineage(directory, settings), stored, bodies: bodiesOf(stored), runtimeValues: values, settings, sources });
+}
+
+const setup = (build = {}) => readLineage(directory, fixture(build));
+const edit = (events, name, change) => events.map(entry => entry.body.name === name ? { ...entry, body: change(entry.body) } : entry);
+
+test('an upgrade replaces only the routines that a build setting changes, and none a second time', () =>
+{
+  assert.deepEqual(plan(setup()), { problems: [], routines: [], changes: [], notes: [] });
+  const changed = plan(setup(), { limits: { batch_items: 5 } });
+  assert.deepEqual([changed.problems, changed.changes], [[], ['limits.batch_items: from 1000 to 5']]);
+  assert.deepEqual(changed.routines.map(({ name }) => name), ['log_insert_batch_with_retry', 'log_insert_and_queue_batch_with_retry', 'log_insert_and_queue_due_batch_with_retry']);
+  for (const { definition } of changed.routines) assert.match(definition, /^CREATE OR REPLACE PROCEDURE /mu);
+  const after = [...setup(), ...changed.routines.map(body => ({ event: 'routine replaced', body }))];
+  assert.deepEqual(plan(after, { limits: { batch_items: 5 } }), { problems: [], routines: [], changes: [], notes: [] });
+});
+
+test('an upgrade stops before it replaces a value that the config does not set', () =>
+{
+  const { problems } = plan(setup({ limits: { batch_items: 500 } }));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^limits\.batch_items: the database has 500, and the config sets no value, so the build has the default 1000\. .*EVENTLOG_LIMITS_BATCH_ITEMS$/u);
+  assert.deepEqual(plan(setup({ limits: { batch_items: 500 } }), { limits: { batch_items: 1000 } }).problems, [], 'a config that sets the default is a decision');
+});
+
+test('an upgrade finds a value of the operator also in a routine of an earlier release', () =>
+{
+  // The change of another line of the only routine that reads the key.
+  const old = edit(setup({ limits: { event_body_bytes: 2048 } }), 'event_body_limit', body => ({ ...body, definition: body.definition.replace('  SELECT\n', '  -- An earlier release.\n  SELECT\n') }));
+  assert.match(old.find(({ body }) => body.name === 'event_body_limit').body.definition, /earlier release/u);
+  assert.match(plan(old).problems[0], /^limits\.event_body_bytes: the database has 2048, and the config sets no value/u);
+  const lost = edit(setup(), 'event_body_limit', body => ({ ...body, definition: body.definition.replace('1048576', '1048576 + 0') }));
+  assert.match(plan(lost).problems[0], /^limits\.event_body_bytes: the value of the database is not known/u);
+});
+
+test('an upgrade stops for each value that it does not know, until the config confirms it', () =>
+{
+  const old = edit(setup(), 'connections_watch', body => ({ ...body, definition: body.definition.replace("59 * INTERVAL '1 second'", "INTERVAL '59 seconds'").replace("600 * INTERVAL '1 second'", "INTERVAL '10 minutes'") }));
+  const { problems, notes } = plan(old);
+  assert.deepEqual([problems, notes], [[
+    'connection_watcher.end_second: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is 59. To confirm it, set the value in the config, or in EVENTLOG_CONNECTION_WATCHER_END_SECOND',
+    'connection_watcher.run_log_seconds: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is 600. To confirm it, set the value in the config, or in EVENTLOG_CONNECTION_WATCHER_RUN_LOG_SECONDS',
+  ], []]);
+  assert.equal(plan(old, { connection_watcher: { end_second: 59 } }).problems.length, 1, 'each key needs its own value');
+  const confirmed = plan(old, { connection_watcher: { end_second: 59, run_log_seconds: 600 } });
+  assert.deepEqual([confirmed.problems, confirmed.routines.map(({ name }) => name), confirmed.notes.length], [[], ['connections_watch'], 2]);
+});
+
+test('an upgrade stops when a value of a moved key would be lost, until the routines no longer read it', () =>
+{
+  const old = edit(setup(), 'consumer_group_recovery', body => ({ ...body, definition: body.definition.replace("'ACK_RECOVERY')", "system_setting_value ('recovery.default_mode') #>> '{}')") }));
+  const values = mode => new Map([...runtimeValues(), ['recovery.default_mode', mode]]);
+  const { problems } = plan(old, {}, values('DLQ_RECOVERY'));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^recovery\.default_mode: the database has DLQ_RECOVERY, .* the build has ACK_RECOVERY\. /u);
+  assert.match(plan(old, { recovery: { default_mode: 'NO_RECOVERY' } }, values('DLQ_RECOVERY')).problems[0], /has DLQ_RECOVERY, .* the build has NO_RECOVERY/u, 'also when the config sets another value');
+  assert.deepEqual(plan(old, { recovery: { default_mode: 'DLQ_RECOVERY' } }, values('DLQ_RECOVERY')).problems, []);
+  assert.deepEqual(plan(old, {}, values('ACK_RECOVERY')).routines.map(({ name }) => name), ['consumer_group_recovery']);
+  assert.deepEqual(plan(setup(), { recovery: { default_mode: 'NO_RECOVERY' } }, values('DLQ_RECOVERY')).problems, [], 'after the move, the old value has no effect');
+});
+
+test('an upgrade stops at a change that is not a routine', () =>
+{
+  const without = name => setup().filter(({ body }) => body.name !== name);
+  assert.match(plan(without('consumer_queue_read_expired')).problems[0], /^the routine consumer_queue_read_expired is not in the database/u);
+  assert.match(plan(without('system_settings')).problems[0], /^the table system_settings is not in the database/u);
+  assert.match(plan(edit(setup(), 'pacer', body => ({ ...body, definition: body.definition.replace('* * * * *', '*/2 * * * *') }))).problems[0], /^the job pacer has another definition/u);
+  assert.match(plan(edit(setup(), 'event_read', ({ granted_to, ...body }) => body)).problems[0], /^the routine event_read is not granted to reader_log/u);
+  const values = runtimeValues();
+  values.delete('pacer.run_length_seconds');
+  assert.match(plan(setup(), {}, values).problems[0], /^pacer\.run_length_seconds: the database does not hold this runtime setting/u);
+  const extra = plan([...setup(), { event: 'table created', body: { name: 'orders', definition: 'CREATE TABLE orders ();' } }]);
+  assert.deepEqual([extra.problems, extra.routines, extra.notes], [[], [], ['the table orders is not in the lineage, and stays']]);
+});
+
+test('only a difference that PostgreSQL keeps is a change of a routine', () =>
+{
+  const text = (definition, routine = true) => significant({ routine, definition });
+  const base = 'CREATE FUNCTION a ()\nAS $$\n  -- one\n  SELECT 1\n$$;';
+  assert.equal(text(`-- a comment\n${base}`), text(base));
+  assert.equal(text(base.replace('CREATE', 'CREATE OR REPLACE').replace('\nAS', '\n  AS')), text(base));
+  assert.notEqual(text(base.replace('-- one', '-- two')), text(base), 'the body keeps its comments');
+  assert.notEqual(text(base.replace('a ()', 'a (b INTEGER)')), text(base));
+  assert.equal(text('CREATE TABLE t\n(\n  -- a comment\n  a TEXT\n);', false), text('CREATE TABLE t ( a TEXT );', false));
 });

@@ -3,15 +3,20 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { readLineage } from './lineage.js';
 import { pendingBuildSettings } from './render.js';
 import { connectionOptions, convertText, defaultsEnv, defaultValue, eventKinds, eventName, findConfigFile, loadSettings, reportParameters, settingBody, settingKeys, valueProblem, variableName } from './settings.js';
+import { planUpgrade } from './upgrade.js';
 
 // The commands of make config and make config-init (RFC 0058). The Makefile runs them through
 // npm run config, and ./config runs the Makefile.
 // - apply: appends one event for each setting of an event kind whose value differs from the
 //   database, all in one transaction. Then it reports each build setting, and each server and
 //   database parameter, that differs from the config.
+// - upgrade: replaces each routine whose definition in the database is not the one that the build
+//   gives, all in one transaction (make upgrade).
 // - init: asks one question for each key, and writes config.<env>.json.
 // - get <key>: prints one value, for a make target.
 // - env: prints the PROCESS keys as shell variables, for the targets that run Docker Compose.
@@ -51,14 +56,14 @@ function localSetupPassword()
   return password;
 }
 
-// The connection of make config. In the local environment without pg.login, it is the setup
-// login of the local container. Elsewhere pg.login or pg.url must name a login with
-// writer_setting.
-function configConnection(env, values)
+// The connection of make config and make upgrade. In the local environment without pg.login, it is
+// the setup login of the local container. Elsewhere pg.login or pg.url must name a login with the
+// permission roles of the command.
+function configConnection(env, values, roles)
 {
   const options = connectionOptions(values);
   if (values['pg.url'] || values['pg.login'] !== null) return options;
-  if (env !== 'local') throw new Error('set pg.login, or pg.url, to a login with writer_setting');
+  if (env !== 'local') throw new Error(`set pg.login, or pg.url, to a login with ${roles}`);
   return { ...options, user: values['pg.setup_login'], password: values['pg.setup_password'] ?? localSetupPassword() };
 }
 
@@ -66,7 +71,7 @@ async function apply(env, named)
 {
   const { values, file } = loadSettings({ env: named });
   console.log(`config: environment ${env}, ${file ? `file ${file}` : 'no config file'}`);
-  const client = new pg.Client({ ...configConnection(env, values), application_name: 'eventlog-config' });
+  const client = new pg.Client({ ...configConnection(env, values, 'writer_setting'), application_name: 'eventlog-config' });
   await client.connect();
   try
   {
@@ -88,11 +93,10 @@ async function apply(env, named)
       await client.query("ROLLBACK;");
       throw error;
     }
-    console.log(changed.length ? `config: changed ${changed.length} settings:\n  ${changed.join('\n  ')}` : 'config: the database has each runtime value already');
+    console.log(changed.length ? `config: applied ${changed.length} runtime ${changed.length === 1 ? 'setting' : 'settings'}:\n  ${changed.join('\n  ')}` : 'config: the database has each runtime value already');
     // A build setting is a part of the definitions, so make config only reports a value that
-    // waits for a new build. Each login can read the definitions.
-    const routines = await client.query("SELECT\n  p.proname,\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.pronamespace = 'public'::REGNAMESPACE;");
-    pendingBuildSettings(new Map(routines.rows.map(row => [row.proname, row.prosrc])), values).forEach(line => console.log(`config: ${line}`));
+    // waits for an upgrade. Each login can read the definitions.
+    pendingBuildSettings(await routineBodies(client), values).forEach(line => console.log(`config: ${line}`));
     // The server and database parameters change only with the image, the RDS parameter group or
     // the setup administrator, so make config only reports them. The changes are committed, so
     // the report never fails the command. pg_settings has no row for a parameter that the login
@@ -105,6 +109,83 @@ async function apply(env, named)
     catch (error)
     {
       console.log(`config: cannot read the server parameters: ${error.message}`);
+    }
+  }
+  finally
+  {
+    await client.end();
+  }
+}
+
+// The body of each routine of the database. Each login can read them.
+async function routineBodies(client)
+{
+  const { rows } = await client.query("SELECT\n  p.proname,\n  p.prosrc\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.pronamespace = 'public'::REGNAMESPACE;");
+  return new Map(rows.map(row => [row.proname, row.prosrc]));
+}
+
+// The rows of one read of the structure events. The highest row limit is a build setting, and
+// this value is never above it.
+const pageRows = 1000;
+
+// The structure events of the database, in the order of their IDs, through the read entry points
+// of reader_aggregate. The root of a structure event is the name of its object (RFC 0044).
+async function structureEvents(client)
+{
+  const events = [];
+  for (let after = null, more = true; more;)
+  {
+    const roots = (await client.query("SELECT\n  r.root\nFROM\n  aggregate_read_roots (aggregate => 'system derived behavior', after_root => $1, row_limit => $2) AS r;", [after, pageRows])).rows;
+    for (const { root: name } of roots)
+    {
+      const { rows } = await client.query("SELECT\n  e.event_id,\n  e.event,\n  e.event_body AS body\nFROM\n  aggregate_read_events (aggregate => 'system derived behavior', root => $1, row_limit => $2) AS e;", [name, pageRows]);
+      if (rows.length === pageRows) throw new Error(`${name} has ${pageRows} structure events or more, so its last definition is not known`);
+      events.push(...rows);
+    }
+    more = roots.length === pageRows;
+    after = roots.at(-1)?.root ?? null;
+  }
+  return events.sort((a, b) => BigInt(a.event_id) < BigInt(b.event_id) ? -1 : 1);
+}
+
+// Replaces the routines that differ from the build, one "routine replaced" event for each, in one
+// transaction. Each reason to stop comes before the first event, so a refused upgrade changes
+// nothing (RFC 0058, "The upgrade step").
+async function upgrade(env, named)
+{
+  const { values, sources, file } = loadSettings({ env: named });
+  console.log(`upgrade: environment ${env}, ${file ? `file ${file}` : 'no config file'}`);
+  const client = new pg.Client({ ...configConnection(env, values, 'deriver_log, reader_aggregate and writer_setting'), application_name: 'eventlog-upgrade' });
+  await client.connect();
+  try
+  {
+    await client.query("BEGIN;");
+    try
+    {
+      // A second upgrade waits here, then reads the definitions that the first one wrote.
+      await client.query("SELECT\n  pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('eventlog:upgrade'), 0);");
+      const plan = planUpgrade({
+        lineage: readLineage(fileURLToPath(new URL('../../lineage/', import.meta.url)), values),
+        stored: await structureEvents(client),
+        bodies: await routineBodies(client),
+        runtimeValues: new Map((await client.query("SELECT\n  setting,\n  value\nFROM\n  system_settings_read ();")).rows.map(row => [row.setting, row.value])),
+        settings: values,
+        sources,
+      });
+      if (plan.problems.length) throw new Error(`the upgrade stops, and changes nothing:\n  ${plan.problems.join('\n  ')}`);
+      for (const body of plan.routines)
+      {
+        await client.query("CALL log_insert_with_retry ('system derived behavior', $1, 'routine replaced', '1.0', $2::JSONB, NULL);", [body.name, JSON.stringify(body)]);
+      }
+      await client.query("COMMIT;");
+      plan.notes.forEach(line => console.log(`upgrade: ${line}`));
+      plan.changes.forEach(line => console.log(`upgrade: ${line}`));
+      console.log(plan.routines.length ? `upgrade: replaced ${plan.routines.length} ${plan.routines.length === 1 ? 'routine' : 'routines'}:\n  ${plan.routines.map(({ name }) => name).join('\n  ')}` : 'upgrade: the database has each definition already');
+    }
+    catch (error)
+    {
+      await client.query("ROLLBACK;");
+      throw error;
     }
   }
   finally
@@ -203,7 +284,7 @@ async function init(env, named, terminal)
         from = 'the default';
       }
       const shown = fallback === null ? 'no value' : secret ? 'hidden' : JSON.stringify(fallback);
-      const timing = object === 'build' ? ' A build setting: a new build and a new database apply it.' : '';
+      const timing = object === 'build' ? ' A build setting: the setup of a new database or make upgrade applies it.' : '';
       console.log(`\n${key}: ${spec.description}${timing}\n  ${describeRange(spec)}. Empty input: ${shown}, from ${from}.`);
       let value;
       for (;;)
@@ -270,15 +351,16 @@ try
   const { command, env: named, positional, terminal } = parseArguments(process.argv.slice(2));
   const env = named || 'local';
   // The QA build uses this name for the defaults only, so no config file of it can exist.
-  if ((command === 'apply' || command === 'init') && env === defaultsEnv) throw new Error(`the environment ${defaultsEnv} holds only config.default.json. Use another name.`);
+  if (['apply', 'init', 'upgrade'].includes(command) && env === defaultsEnv) throw new Error(`the environment ${defaultsEnv} holds only config.default.json. Use another name.`);
   if (command === 'apply') await apply(env, named);
+  else if (command === 'upgrade') await upgrade(env, named);
   else if (command === 'init') await init(env, named, terminal);
   else if (command === 'get') get(named, positional[0] ?? '');
   else if (command === 'env') printEnvironment(named);
-  else throw new Error(`unknown command ${command}. Use apply, init, get <key> or env.`);
+  else throw new Error(`unknown command ${command}. Use apply, upgrade, init, get <key> or env.`);
 }
 catch (error)
 {
-  console.error(`config: ${error.message}`);
+  console.error(`${process.argv[2] === 'upgrade' ? 'upgrade' : 'config'}: ${error.message}`);
   process.exitCode = 1;
 }

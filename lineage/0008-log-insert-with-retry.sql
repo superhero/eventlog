@@ -127,11 +127,11 @@ BEGIN
               USING ERRCODE = 'insufficient_privilege', HINT = 'The index builder is the only consumer of this group. Use a different name.';
           END IF;
         END IF;
-        -- A subscription without a recovery mode or limit gets the current defaults in its body
+        -- A subscription without a recovery mode or limit gets the build settings of the defaults in its body
         -- before the insert. Thus the projection reads only the body, and a replay gives the
         -- subscription the values of its registration (ADR B02, RFC 0058, review round 6).
         IF aggregate = 'system consumer coordination' AND event = 'consumer group subscription registered' AND pg_catalog.jsonb_typeof(event_body) = 'object' THEN
-          event_body := pg_catalog.jsonb_build_object('recovery_mode', system_setting_value ('recovery.default_mode'), 'recovery_limit', system_setting_value ('recovery.default_limit')) || event_body;
+          event_body := pg_catalog.jsonb_build_object('recovery_mode', build_setting ('recovery.default_mode'), 'recovery_limit', build_setting ('recovery.default_limit')) || event_body;
         END IF;
         CALL event_body_check (aggregate, event_body);
         CALL contract_reject_supplied_version (aggregate, event, event_body);

@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { cpus, hostname, loadavg } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { renderBuildSettings } from '../src/config/render.js';
+import { defaultsEnv, loadSettings } from '../src/config/settings.js';
 import { sqlFiles } from './format.js';
 import { databaseLimits, planNumbers } from './capacity-core.js';
 import { crashLines, serverLog } from './server-log.js';
@@ -2680,7 +2682,8 @@ const deadLetterDesigns = { dead_lettered: ['dead lettered', false], control: ['
 // The copy of the lineage routine with no parallel workers. The rest of the routine is the same.
 const deadLetterSerialFunction = () =>
 {
-  const source = readFileSync(new URL('../lineage/0083-consumer-queue-read-dead-letters.sql', import.meta.url), 'utf8');
+  // The database of the run has the build of the defaults (make qa-build), so the copy has them too.
+  const source = renderBuildSettings(readFileSync(new URL('../lineage/0083-consumer-queue-read-dead-letters.sql', import.meta.url), 'utf8'), loadSettings({ env: defaultsEnv }).values);
   const body = source.slice(source.indexOf('CREATE FUNCTION consumer_queue_read_dead_letters'), source.lastIndexOf('$$;') + 3);
   if (!body.includes('  SET enable_incremental_sort = OFF\n')) throw new Error('dead-letter-sort: the lineage routine changed; update its serial copy');
   return body.replace('CREATE FUNCTION consumer_queue_read_dead_letters', 'CREATE OR REPLACE FUNCTION qa_micro_dead_letters_serial')

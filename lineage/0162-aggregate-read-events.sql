@@ -32,8 +32,8 @@ BEGIN
     RAISE EXCEPTION 'aggregate % holds the private profiles of the logins', aggregate
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF row_limit IS NULL OR row_limit < 1 OR row_limit > 10000 THEN
-    RAISE EXCEPTION 'row limit % is not between 1 and 10000', row_limit
+  IF row_limit IS NULL OR row_limit < 1 OR row_limit > build_setting ('limits.read_rows') THEN
+    RAISE EXCEPTION 'row limit % is not between 1 and %', row_limit, build_setting ('limits.read_rows')
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   RETURN QUERY

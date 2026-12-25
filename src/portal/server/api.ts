@@ -22,6 +22,10 @@ interface Context
 // The longest list that one answer holds.
 const listLimit = 1000;
 
+// The most online consumers that the portal shows. The read asks for one row more, 10000, which is
+// the lowest value of the build setting limits.read_rows, so each build permits it (RFC 0058).
+const consumerLimit = 9999;
+
 type Handler = (context: Context) => Promise<unknown>;
 
 // A gap of RFC 0054: the screen shows the control, but the database has no way to do it yet.
@@ -194,12 +198,15 @@ const get: Record<string, Handler> = {
   '/api/consumer-groups': async context =>
   {
     const db = eventSession(context);
+    // One row more than the page shows, so the browser part can tell that the list is cut.
+    const consumers = await partFor(context, 'reader_consumer_queue', () => sdk.consumerQueueReadConsumers(db, { rowLimit: consumerLimit + 1 }));
     return {
       // A part that the roles of the login do not allow is empty, not an error: the browser
       // part hides what the login cannot do (RFC 0051).
       subscriptions: await partFor(context, 'reader_structure', () => sdk.structureReadSubscriptions(db)),
       paces: await partFor(context, 'reader_structure', () => sdk.structureReadPaces(db)),
-      consumers: await partFor(context, 'reader_consumer_queue', () => sdk.consumerQueueReadConsumers(db, { rowLimit: 10000 })),
+      consumers: 'data' in consumers ? { data: consumers.data.slice(0, consumerLimit) } : consumers,
+      moreConsumers: 'data' in consumers && consumers.data.length > consumerLimit,
     };
   },
 

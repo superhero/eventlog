@@ -25,8 +25,8 @@ DECLARE
   started_at TIMESTAMPTZ;
   failed_at TIMESTAMPTZ;
   retry_at TIMESTAMPTZ;
-  -- A schedule or group that failed waits before it is tried again: 0.2 s after the first
-  -- failure, doubled after each next one, at most 10 s (consumer_queues_pace_pause). Each is
+  -- A schedule or group that failed waits before it is tried again. The pause doubles after
+  -- each next failure, up to a limit (consumer_queues_pace_pause). Each is
   -- logged once in a run, so a persistent failure logs about once a minute. Each failed try sends a DEBUG message with
   -- its number, its start, its failure and the earliest time of the next try, so a test counts
   -- the tries and checks each start (issues #21, #23). At the defaults no one gets it. Only in the run, so
@@ -45,10 +45,10 @@ BEGIN
       WHERE
         j.jobname = 'pacer'
   )
-    AND d.end_time < pg_catalog.now() - INTERVAL '1 hour';
+    AND d.end_time < pg_catalog.now() - build_setting ('pacer.run_log_seconds') * INTERVAL '1 second';
   COMMIT;
   WHILE pg_catalog.clock_timestamp() < ending LOOP
-    -- At most 100 schedules each round, so the steps keep their pace after downtime.
+    -- A limit of the schedules in each round, so the steps keep their pace after downtime.
     FOR running IN
       SELECT
         s.schedule_name
@@ -59,7 +59,7 @@ BEGIN
       ORDER BY
         s.schedule_next_due_at,
         s.schedule_name
-      LIMIT 100
+      LIMIT build_setting ('pacer.round_schedules')
     LOOP
       item := 'schedule ' || running;
       CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();

@@ -34,7 +34,20 @@ Feature: The build settings
     And an append of a body of 2049 bytes fails with the message "event body of 2049 bytes exceeds the limit of 2048 bytes"
     And an append that gets a lock timeout each time makes 2 attempts, with a pause of 400 ms or more
 
+  Scenario: The read limit and the pauses of the pacer have the values of the config
+    Given the file "config.qa.json" sets "limits.read_rows" to 20000
+    And the file "config.qa.json" sets "pacer.failure_pause_ms" to 50
+    And the file "config.qa.json" sets "pacer.failure_pause_max_ms" to 1000
+    When a fixture database starts from the build of the environment "qa"
+    Then each list read accepts a row limit of 20000, and refuses 20001 with the message "row limit 20001 is not between 1 and 20000"
+    And the pauses of the pacer after failures 1 to 6 are "0.1, 0.2, 0.4, 0.8, 1, 1" seconds
+
   Scenario: A value out of its range stops the build
     Given the file "config.qa.json" sets "limits.batch_items" to 0
     When the build of the environment "qa" runs in the fixture root
     Then the command fails with a message that contains "limits.batch_items: 0 is less than 1"
+
+  Scenario: A read limit below the largest request of the portal stops the build
+    Given the file "config.qa.json" sets "limits.read_rows" to 9999
+    When the build of the environment "qa" runs in the fixture root
+    Then the command fails with a message that contains "limits.read_rows: 9999 is less than 10000"

@@ -19,7 +19,7 @@ BENCH_VOLUMES ?= eventlog-bench-
 SETTINGS = settings="$$(EVENTLOG_ENV=$(ENV) npm run --silent config -- env)" && eval "$$settings" &&
 
 .PHONY: all build depend deps depend-update depend-audit sdk check check-deep test lint check-integration check-sdk check-config check-selftest check-make check-make-deep chaos \
-	config config-init qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
+	config config-init upgrade qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
 	reset psql logs backlog clean mostlyclean distclean cleandir realclean help
 
 all: node_modules/.package-lock.json
@@ -40,6 +40,11 @@ config: node_modules/.package-lock.json
 # runs it too.
 config-init: node_modules/.package-lock.json
 	npm run --silent config -- init --env $(ENV)
+
+# Replaces the routines of the database that differ from lineage/ with the build settings of ENV
+# (RFC 0058). The login of pg.login needs deriver_log, reader_aggregate and writer_setting.
+upgrade: node_modules/.package-lock.json
+	npm run --silent config -- upgrade --env $(ENV)
 
 node_modules/.package-lock.json: package.json package-lock.json
 	npm ci
@@ -286,14 +291,30 @@ CONFIG (RFC 0058)
       Applies the settings of ENV to the running database: one event for
       each runtime setting that differs, all in one transaction. Then it
       reports each build setting, and each server and database parameter,
-      that differs from the config. A build setting changes only with a new
-      build (make all) and the setup of a new database.
+      that differs from the config. A build setting changes only with the
+      setup of a new database or with make upgrade.
       A value comes from its variable EVENTLOG_<SECTION>_<NAME> first, then
       from config.<env>.json, .yaml or .ini in the root, then from
       config.default.json. The login of pg.login needs writer_setting.
       The environment local has no TLS to the database by default; set
       pg.sslmode to change it.
       When: after a change of a config file or a variable.
+  make upgrade [ENV=<env>]
+      Replaces each routine of the running database whose definition is not
+      the one of lineage/ with the build settings of ENV. It appends one
+      event for each, all in one transaction, and none when nothing differs.
+      It keeps the data, the subscriptions, the jobs and the values of the
+      runtime settings.
+      It changes only routines. When another object of the lineage is new or
+      different, it stops and changes nothing (RFC 0030). It also stops when
+      the database has a value that the config does not set, or a value that
+      it cannot find in a routine of an earlier release. The message gives
+      each such key: set it in the config, also when you want the default.
+      It does not compare sql/.
+      The login of pg.login needs deriver_log, reader_aggregate and
+      writer_setting.
+      When: after a change of a build setting, on a database with data. Make
+      a new database with make up or make reset instead during development.
   make config-init [ENV=<env>] | ./config init [--env=<env>]
       Asks one question for each setting, with its description and range,
       and writes config.<env>.json. Empty input takes the variable, or the

@@ -8,7 +8,7 @@
       "type": "string"
     },
     "build": {
-      "description": "The build settings: the build writes each value into the definitions of the lineage, and the setup of a new database registers them (RFC 0058). No call reads them.",
+      "description": "The build settings: the build writes each value into the definitions of the lineage, and the setup of a new database or make upgrade registers them (RFC 0058). No call reads them.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -27,6 +27,12 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 10000
+            },
+            "read_rows": {
+              "description": "The highest row limit that a caller can give to a list read (RFC 0036). The lowest value is 10000, because the admin portal reads the online consumers with that row limit (RFC 0058).",
+              "type": "integer",
+              "minimum": 10000,
+              "maximum": 100000
             }
           }
         },
@@ -47,6 +53,94 @@
               "maximum": 1000
             }
           }
+        },
+        "recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default_mode": {
+              "description": "The recovery mode of a new subscription that gives no mode (RFC 0057). An existing subscription keeps its mode. It also applies to the work of a group with no matching subscription.",
+              "enum": ["NO_RECOVERY", "ACK_RECOVERY", "DLQ_RECOVERY"]
+            },
+            "default_limit": {
+              "description": "The recovery limit of a new subscription that gives no limit (RFC 0057). An existing subscription keeps its limit. It also applies to the work of a group with no matching subscription.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        },
+        "connection_watcher": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "end_second": {
+              "description": "The second of the minute at which a run of the connection watcher ends (RFC 0057). The job starts a run each minute, so a lower value adds a time in which nothing looks for closed connections.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 59
+            },
+            "run_log_seconds": {
+              "description": "How long, in seconds, the connection watcher keeps the rows of its earlier runs in the run log of pg_cron. A higher value keeps more rows.",
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            }
+          }
+        },
+        "pacer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "failure_pause_ms": {
+              "description": "The base, in milliseconds, of the pause of the pacer after a failure of a schedule or a group (RFC 0035). The pause after failure n is this value times 2 to the power of n.",
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 1000
+            },
+            "failure_pause_max_ms": {
+              "description": "The longest pause, in milliseconds, of the pacer after a failure of a schedule or a group (RFC 0035).",
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 60000
+            },
+            "round_schedules": {
+              "description": "The largest number of publication schedules that the pacer runs in one round (RFC 0035). The groups wait for these runs.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "run_log_seconds": {
+              "description": "How long, in seconds, the pacer keeps the rows of its earlier runs in the run log of pg_cron. A higher value keeps more rows.",
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            }
+          }
+        },
+        "index_builder": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "build_interval_seconds": {
+              "description": "How often, in seconds, pg_cron starts the job of one concurrent index build until the index builder removes it (RFC 0031). A failed build runs again after this time.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 59
+            },
+            "wait_poll_ms": {
+              "description": "How often, in milliseconds, the index builder looks for the end of a build (RFC 0031).",
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 60000
+            },
+            "run_log_seconds": {
+              "description": "How long, in seconds, the index builder keeps the rows of its earlier runs in the run log of pg_cron. A higher value keeps more rows.",
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            }
+          }
         }
       }
     },
@@ -55,24 +149,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "recovery": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "default_mode": {
-              "description": "The recovery mode of a new subscription that gives no mode (RFC 0057). An existing subscription keeps its mode.",
-              "enum": ["NO_RECOVERY", "ACK_RECOVERY", "DLQ_RECOVERY"],
-              "x-kind": "CALL"
-            },
-            "default_limit": {
-              "description": "The recovery limit of a new subscription that gives no limit (RFC 0057). An existing subscription keeps its limit.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000,
-              "x-kind": "CALL"
-            }
-          }
-        },
         "connection_watcher": {
           "type": "object",
           "additionalProperties": false,

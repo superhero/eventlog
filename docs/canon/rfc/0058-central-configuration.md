@@ -3,7 +3,8 @@
 2026-12-09 to 2026-12-25 · Developer and Claude Code · Outcome: first version built
 (2026-12-09); benchmarks measured (2026-12-11); the local database reset (2026-12-16); build
 settings and runtime settings decided (2026-12-21, issue #22), the design decided by Claude Code
-(2026-12-24); the hot-path build settings built (2026-12-25), the other values not built
+(2026-12-24); the hot-path build settings, the other values and the upgrade step built
+(2026-12-25), three values of the pacer wait
 
 ## Proposal
 
@@ -1196,12 +1197,199 @@ files), and that no constant stays. Each mutation below made a test fail, and wa
 
 ### Open after this build
 
+"Built: the remaining settings (2026-12-25)" closes the first two points.
+
 - The item `remaining-settings` moves the other values. It also builds the upgrade step:
   `buildSettingsInDatabase` reads the values that the upgrade must compare. Until then, a
   change after the setup needs a `routine replaced` event for each routine.
 - `qa/microbench.js` reads `lineage/0083` as text. When the highest row limit becomes a build
   setting, that step must render the file.
 - Each config file of an environment on a machine must move to the new layout.
+
+## Built: the remaining settings (2026-12-25)
+
+Built by Claude Code from the item `remaining-settings` (issue #27), on the design of "Decisions
+of 2026-12-24 (Claude Code)". Claude Code made the decisions below. The developer did not review
+them, and can change each one.
+
+### Each value and its class
+
+| Value                       | Class   | Key                                    | Default      | Range           | Reason                                                                                     |
+| --------------------------- | ------- | -------------------------------------- | ------------ | --------------- | ------------------------------------------------------------------------------------------ |
+| Highest row limit of a read | build   | `limits.read_rows`                     | 10000        | 10000 to 100000 | Baseline. The portal asks for 10000 rows, so a lower value fails in the build (scenario 3) |
+| Default recovery mode       | build   | `recovery.default_mode` (moved)        | ACK_RECOVERY | the 3 modes     | Baseline                                                                                   |
+| Default recovery limit      | build   | `recovery.default_limit` (moved)       | 3            | 1 to 1000       | Baseline. The range of the contract                                                        |
+| End of the watcher run      | build   | `connection_watcher.end_second`        | 59           | 1 to 59         | Baseline. A run must end in the minute in which it starts                                  |
+| Run-log retention           | build   | `connection_watcher.run_log_seconds`   | 600          | 60 to 86400     | Baseline. One key for each job, because the jobs start at different rates                  |
+|                             | build   | `pacer.run_log_seconds`                | 3600         | 60 to 86400     | The same                                                                                   |
+|                             | build   | `index_builder.run_log_seconds`        | 60           | 60 to 86400     | The same                                                                                   |
+| Pacer back-off              | build   | `pacer.failure_pause_ms`               | 100          | 10 to 1000      | Baseline. The pause after failure n is this value times 2 to the power of n                |
+|                             | build   | `pacer.failure_pause_max_ms`           | 10000        | 1000 to 60000   | Baseline. The two ranges meet at 1000, so the limit is never below the base                |
+| Schedules in a pacer round  | build   | `pacer.round_schedules`                | 100          | 1 to 1000       | Baseline                                                                                   |
+| Interval of a build job     | build   | `index_builder.build_interval_seconds` | 10           | 1 to 59         | Not in the baseline. The decision of 2026-12-24 gives it its own key                       |
+| Wait poll of the builder    | build   | `index_builder.wait_poll_ms`           | 2000         | 100 to 60000    | Baseline                                                                                   |
+| Interval of the watcher     | runtime | `connection_watcher.interval_ms`       | 1000         | as before       | Baseline, no change. Its owner is the next run                                             |
+| Schedule of the builder     | runtime | `index_builder.interval_seconds`       | 10           | as before       | Baseline, no change. Its owner is the projection, which changes the job                    |
+| `pg.*` and `portal.*`       | runtime | as before                              | as before    | as before       | Baseline, no change                                                                        |
+| Job schedule of the watcher | none    | none                                   | each minute  | none            | An invariant (decision of 2026-12-24): a run ends at a second of its minute                |
+| Round sleep of the pacer    | waits   | none                                   | 0.1 s        | none            | "What waits"                                                                               |
+| Run length of the pacer     | waits   | `pacer.run_length_seconds`, runtime    | 55           | as before       | "What waits"                                                                               |
+| Job schedule of the pacer   | waits   | none                                   | each minute  | none            | "What waits"                                                                               |
+
+The kind `CALL` stays, with no key.
+
+### What waits
+
+The round sleep, the run length and the form of the job schedule of the pacer wait for the design
+of RFC 0035, "Event-driven pacing (issue #30, 2026-12-22)", because a design there can remove a
+value. This work did not decide or change them. The item `pacer-drain-with-few-consumers` now holds
+what is left for each.
+
+### Decisions of the remaining settings (Claude Code)
+
+- **The column defaults of `consumer_groups` stay.** This is different from "Registration and
+  replay" and from the note of the item, which say that they go. `seedTemplate` of
+  `qa/capacity.js` inserts subscriptions without the two columns, and a change of its text makes
+  the capacity reference unusable. No event reaches the defaults: the append and the projection
+  always give both columns. A comment in `lineage/0009` says it.
+- **The projection `on_consumer_group_subscription_registered` uses the build settings** for an
+  event with no mode or limit. The append writes both values into each new event, so this applies
+  only to an old event. The definition is itself an event, so a replay gives the same row.
+- **The entry point refuses a key that the database does not hold,** with SQLSTATE 22023. The
+  build writes the list of keys into `system_settings_change` (the placeholder
+  `runtime_setting_keys ()`). A database of an earlier release keeps the contract of a moved
+  key, so without this check a change would succeed and have no effect.
+- **The portal shows at most 9999 consumers.** It asks for one more, and shows a message when the
+  list is cut. Before, it cut a list of more than 10000 consumers with no message.
+- **`make config` tells applied changes from pending changes:** "applied N runtime settings", and
+  "pending until make upgrade" for each build setting that is different.
+
+### The upgrade step
+
+`make upgrade ENV=<env>` runs `src/config/cli.js upgrade`. `src/config/upgrade.js` makes the plan
+from data only, so a test of the plan needs no database.
+
+1. The login needs `deriver_log`, `reader_aggregate` and `writer_setting`. It reads the structure
+   events and the settings through the entry points only, and `pg_proc`.
+2. One transaction takes an advisory lock, so two upgrades follow each other.
+3. The plan computes the last definition of each object from the structure events, and compares it
+   with the lineage of the build. The comparison ignores what PostgreSQL does not keep: a comment
+   outside the body, spaces outside the body, and `OR REPLACE`.
+4. Each reason to stop comes before the first append. The message gives all of them together:
+   - a build value of the database is different, and only `config.default.json` gives the new
+     one. So a config that does not know the value of the operator cannot replace it;
+   - a build value of the database is not known, and only `config.default.json` gives the new one.
+     The message gives each such key and its default. The operator sets the key in the config or
+     in its variable to confirm the value. Then the step goes on, and prints a note;
+   - a routine of the database reads a moved key at run time, and its stored value is different
+     from the build ("Identity and migration", recommendation 4). The message gives both values.
+     After the upgrade no routine reads the key, so the old value does not stop a later change;
+   - an object of the lineage is missing, or a table, an index, a trigger or a job is different;
+   - a routine needs a grant that it does not have, or the database does not hold a runtime
+     setting.
+5. The step appends one event `routine replaced` for each routine that is different, in the order
+   of the lineage. When nothing is different, it appends nothing.
+
+It never touches a runtime value, a job, a subscription or an object that only the database has.
+A run of the pacer or of the watcher that already started keeps its old definition until its end,
+at most about one minute.
+
+**Limits of the step:**
+
+- It does not compare the kernel (`sql/`), or a contract whose range changed. RFC 0030 has the open
+  design for these, and for new objects.
+- A value is not known when the line that holds it changed in each routine that reads the key.
+  Then the step stops, until the config sets the key (review of 2026-12-25). It cannot tell such a
+  value from a key that is new in the release. The definitions show only text: a constant of an
+  earlier release and a build value whose line changed look the same, and no event records the
+  build values. So the step stops for a new key too.
+- When one routine gives the value and another does not, the known value counts, because one build
+  writes the same value into each routine.
+- The step does not check that a value in the config is the one of the earlier release. The operator
+  confirms it.
+
+### Definitions at the defaults, compared with `c3b3d30`
+
+The start commit is `c3b3d30`. Each side is a new database from the `build/init` of its build at the
+defaults. The comparison read `pg_get_functiondef`, the owner and the grants of each routine in
+`public`, and the columns, the column defaults, the indexes, the triggers and the jobs. **15
+routines are different.** All else is equal.
+
+| Routine                    | Difference                                                                                                                                                               | When it runs                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| the 8 list reads (below)   | The `RAISE` of the row limit gets `10000` as an argument. The message is the same                                                                                        | Only when a read is refused                 |
+| `log_insert_with_retry`    | `'recovery_mode', 'ACK_RECOVERY', 'recovery_limit', 3` in place of two calls of `system_setting_value`, and a comment                                                    | Only for a registration of a subscription   |
+| `log_insert_checked`       | the same                                                                                                                                                                 | the same                                    |
+| `consumer_group_recovery`  | `'ACK_RECOVERY'` and `3` in place of two calls of `system_setting_value`                                                                                                 | At the closure of a connection              |
+| `concurrent_indexes_build` | `60 * INTERVAL '1 second'` in place of `INTERVAL '1 minute'`, `pg_catalog.format('%s seconds', 10)` in place of `'10 seconds'`, and two comments. `pg_sleep(2)` is equal | One time in a run of the index builder      |
+| `connections_watch`        | `59 * INTERVAL '1 second'` in place of `INTERVAL '59 seconds'`, `600 * INTERVAL '1 second'` in place of `INTERVAL '10 minutes'`                                          | One time in a run of the connection watcher |
+| `consumer_queues_pace`     | `3600 * INTERVAL '1 second'` in place of `INTERVAL '1 hour'`, and two comments                                                                                           | One time in a run of the pacer              |
+| `system_settings_change`   | The new check of the key: one comparison with an array of 3 texts                                                                                                        | At a change of a runtime setting            |
+
+The 8 list reads are `aggregate_read_events`, `aggregate_read_roots`,
+`consumer_queue_read_consumers`, `consumer_queue_read_dead_letters`,
+`consumer_queue_read_expired`, `consumer_queue_read_ongoing`, `consumer_queue_read_unassigned` and
+`consumer_queue_read_unconfirmed`.
+
+- **No difference adds work to an append, a publication or a finalization.** The two append routines
+  lose two table lookups in the branch for a subscription. Thus no benchmark is necessary
+  ("Capacity baseline"). `system_settings_change` appends an event too, and gets one comparison. It
+  is not on the write path of a client.
+- `on_consumer_group_subscription_registered` and `consumer_queues_pace_pause` read a build setting
+  now, and their definitions are equal, byte for byte.
+
+### Evidence of scenarios 2 to 5
+
+| Scenario                    | Result | Proof                                                                                                                                                                                                                                                                                     |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2. Upgrade, apply, replay   | passes | `tests/config/upgrade.feature`. After an upgrade each routine has the definition, the owner and the grants of a new database of the same config. The runtime values, the job and the subscriptions stay. A second upgrade appends no event. The replay runs with a kernel of the defaults |
+| 3. A low highest row limit  | passes | `tests/config/build.feature`: 9999 fails in the build. `qa/settings.test.js`: no default of a read and no request of the portal is above the lowest value of the key                                                                                                                      |
+| 4. A pair that is not valid | passes | `tests/config/config.feature`: through the CLI and through the entry point, the valid value of the pair is not applied. The output tells applied from pending                                                                                                                             |
+| 5. Another pacer back-off   | passes | `tests/config/build.feature`: the expected pauses are written in the scenario. The default timing (`qa/pacer-back-off.js`, `qa/pacer-failing-schedule.js`) did not change                                                                                                                 |
+
+**An upgrade of a database of the start commit.** Not a test, because a test has no old release:
+Claude Code ran it by hand on 2026-12-25. The operator of the old database set
+`recovery.default_limit` to 7.
+
+1. An upgrade with the defaults, which set no key, stopped with exit 1. It gave the 5 former
+   constants whose lines changed: `connection_watcher.end_second`, the three `run_log_seconds` and
+   `index_builder.build_interval_seconds`. It also gave the values 7 and 3 of the moved key. No
+   definition changed. Without the change of the operator, it gave only the 5 keys.
+2. With the 5 keys at their defaults in variables, it still stopped for the moved key. With
+   `EVENTLOG_RECOVERY_DEFAULT_LIMIT=7` too, the upgrade replaced 16 routines, and a group with no
+   match had the limit 7.
+3. An upgrade with 3 replaced 4 routines. Then each definition, owner, grant, column, index, trigger
+   and job was equal to a new database, and each routine had its old OID.
+4. A second database of the start commit, with no change of an operator and the 5 keys at their
+   defaults, got 15 `routine replaced` events. Then it was equal to a new database. The next
+   upgrade with no config found nothing to change.
+5. A change of `recovery.default_limit` with `system_settings_change_with_retry` failed with 22023.
+
+**Mutations.** Each one made the named test fail, and was undone:
+
+- no stop for a value that the config does not set, no stop for a moved key, an upgrade that
+  replaces each routine, and an upgrade that writes the default of a runtime setting
+  (`tests/config/upgrade.feature`; the first three also in `qa/settings.test.js`);
+- no stop for a value that is not known (`tests/config/upgrade.feature`, `qa/settings.test.js`);
+- no stop for a changed table or job, no stop for a missing grant, a comparison that counts the
+  outer comments, and no value from a routine of another release (`qa/settings.test.js`);
+- a lowest value of 1 for `limits.read_rows`, and a portal that asks for one row too many
+  (`qa/settings.test.js`; the first also in `tests/config/build.feature`);
+- a constant in the pacer round, in the limit of the back-off and in one list read
+  (`qa/settings.test.js`; the last two also in `tests/config/build.feature`);
+- a schema that accepts a run length of 60, and an output that does not tell applied from pending
+  (`tests/config/config.feature`);
+- no check of the key in `system_settings_change`, and another fallback mode
+  (`tests/pgtap/system-settings.sql`).
+
+**Not verified:**
+
+- The message of the portal for a cut list of consumers has no test, because it needs 10000 open
+  connections.
+- No test shows the effect at run time of the end second, the three retentions, the schedules in a
+  round, the interval of a build job or the wait poll. `qa/settings.test.js` proves only that the
+  build writes each one into its routine.
+- The upgrade did not run on RDS, or while clients wrote events.
 
 ## Decision
 
@@ -1212,5 +1400,7 @@ On 2026-12-21 the developer decided that each policy value is central, as a buil
 default or as a runtime setting, with the baseline of "Build settings and runtime settings
 (2026-12-21)" (issue #22). The hot-path values become build settings, with no lookup in a
 call. "Decisions of 2026-12-24 (Claude Code)" gives the design of the build.
-The hot-path values are built ("Built: the hot-path build settings (2026-12-25)"). The other
-values are the item `remaining-settings`.
+The hot-path values are built ("Built: the hot-path build settings (2026-12-25)"), and so are
+the other values and the upgrade step ("Built: the remaining settings (2026-12-25)"). The round
+sleep, the run length and the job schedule of the pacer wait for the item
+`pacer-drain-with-few-consumers`.
