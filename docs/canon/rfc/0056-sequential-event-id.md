@@ -1,10 +1,9 @@
 # RFC 0056: Sequential event ID
 
 2026-12-07, answers 2026-12-11, NUMERIC option 2026-12-14, key chosen 2026-12-21, build
-approved 2026-12-22 · Developer and Claude Code · Outcome: the developer chose the NUMERIC key
-(issue #28) and approved the build, which is on a branch. Step 3 ran on 2026-12-22, and the
-developer reviews it before the merge. The notification channel is decided. The correction
-design has open questions
+approved 2026-12-22, merged 2026-12-25 · Developer and Claude Code · Outcome: the developer
+chose the NUMERIC key (issue #28), the build and the merge. The key is on `main`. The
+notification channel is decided. The correction design has open questions
 
 ## Proposal
 
@@ -892,8 +891,11 @@ single ordering scheme."
   its start: about 45 ms for each call, against 0.15 ms with a custom plan. It is a defect of
   `main`, not of the build, and the item `idempotent-probe-planning` fixes it on `main`. The
   cells of step 3 append events that are not idempotent, so it does not change them.
-- **Next step.** The developer reviews "Results of step 3 (2026-12-22)" before the merge into
-  `main`. Question 7 is decided (below).
+- **Merge into `main` (2026-12-25).** The developer approved the merge in the session of
+  2026-12-25: "yes on all", to three questions, of which one was this merge. The question gave
+  the cost: 0.1 to 0.2 ms for each read of two admin lists, and 2 to 5 % more CPU for a
+  publication with a long history. `make check-deep` passed on the merged tree (`d187f64`). The
+  capacity reference `main-2026-12-23b` has the UUID key, so it is no reference for `main` now.
 - **Merge of `main` into the branch (2026-12-24).** The merge commit is `158ec1a`. `main` had
   code that read the time from a UUIDv7, cast IDs to UUID or sorted them as text: the lifecycle
   report and the queue statistics of the capacity seeds. The commit message has the list. Only

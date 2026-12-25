@@ -1013,7 +1013,7 @@ The cause is in main: the plan of `aggregate_root_event_id`.
   `LIMIT 1`, the planner selects a merge join that reads `log` in ID order from its start.
 - **Source of the times:** the reviewer of the NUMERIC build measured them on PostgreSQL 18.6.
   A call took 0.15 ms with the custom plan and 45 ms with the generic plan. The record is in
-  RFC 0056 on the branch `rfc0056-numeric-key`, which is not on main. The use of temporary
+  RFC 0056. The use of temporary
   tables and the 60,000 events on one root come from the report of the reviewer. They have no
   other record.
 - **Risk:** this plan is also a risk of production. Each session can get it after its fifth

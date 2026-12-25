@@ -5,8 +5,6 @@ Now no entry point writes a correction. RFC 0056 gives the conflicts and the que
 
 - **Source:** [RFC 0056](../../canon/rfc/0056-sequential-event-id.md), "Corrections (issue
   #28)"
-- **Blocked by:**
-  - `sequential-event-id-build`
 - **Next step:** Build the entry point with SOP 0002, after the answers of the developer to
   questions 1 to 6 of "Corrections (issue #28)".
 - **Done when:**
