@@ -197,6 +197,36 @@ Thus up to four benchmark runs can run on sds-01 at the same time, with these ru
    rules of item 17", R3). Without `--runner-cpuset`, the generator runs in the runner service,
    outside `bench.slice`, and the run is not valid for a reference (RFC 0061, R3).
 
+## The class of a latency result
+
+The disk of sds-01 is shared, so a latency report gives its own class (RFC 0061, M21, rules T1 to
+T7). The harness computes it from the evidence. Never set or correct it by hand.
+
+1. **For a daily run or a smoke,** use the rules of "Runs at the same time". The class is
+   `upper bound` with neighbors. Use its conclusive paired ratios. Do not compare its latency or
+   its throughput with another run.
+2. **For a reference,** make sure that no other QA run uses the host, and that no one starts one for
+   about 13 minutes. Then add `CLASS=reference`, for example:
+
+   ```sh
+   node .agents/qa/swarm.js latency <name> --class reference --cpuset 7,15 \
+     --runner-cpuset 6,14 --cgroup-parent bench.slice
+   ```
+
+   If the host is not alone, the run refuses its start with the reasons. It does not wait. Start
+   it again when the cause is gone.
+3. **Read `Status` and `Class`** at the end of the output (`status` and `trust` of the report):
+
+   | Status         | Meaning                                                                                                                                                                                 |
+   | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `complete`     | Each write succeeded, and no long event was limited by the disk.                                                                                                                        |
+   | `disk-limited` | A slow disk explains a long event. The run exits 1 and is not a pass. If each write succeeded, the class is `upper bound`, and the comparisons that the event touches are inconclusive. |
+   | `not valid`    | The run completed, but `environment.problems` is not empty.                                                                                                                             |
+   | `failed`       | The run stopped for another cause. Find it.                                                                                                                                             |
+
+4. **After a `disk-limited` run,** start a new run. Do not change a limit or a timeout, and do
+   not count the failed run as a pass. If two runs in a row fail so, record it in RFC 0061.
+
 ## The reservation service
 
 `qa/host/` has a service that does steps 2 and 7 for one session, with a lease and a timer
