@@ -288,3 +288,19 @@ is the decision: RFC 0057, "Design", has it as review R2, and the developer acce
 design on 2026-12-09. Chapter 5 of the handbook states it ("Index builder"). No RFC records
 an open question about the queue order. Thus the `Done when` of the item is true, and SOP
 0020 removed the item.
+
+### An index definition can show a stored value (2026-12-25)
+
+Decided by Claude Code. The developer did not review it.
+
+- **Finding (RFC 0056, "Result of question 7"):** an index expression that fails gives the value
+  of a row in its error, for example `((channel::INTEGER))` on `connections`. The builder stores
+  the error in `concurrent index failed`. A login with `indexer_log` and with `reader_log` or
+  `reader_aggregate` can thus read a value that its roles do not give: a notification channel, or
+  an event body. The statement gave the channel when the log owner ran it. The full path through
+  pg_cron was not tested.
+- **Decision:** accept it, and document it. `indexer_log` is a role for an operator that has the
+  trust of the log owner. Do not give it to an application.
+- **Not selected:** permit only columns in a definition, and do not store the text of the error.
+  This stops each expression index and each partial index, and an operator then cannot see why a
+  build failed.

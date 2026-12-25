@@ -1164,7 +1164,7 @@ an indication, not a benchmark: the host was busy, and no A-B run was made.
 | The `LISTEN` text in `pg_stat_statements`                     | the setup administrator, a superuser                           | Open. No client login can call it.            |
 | The server log, if it records statements                      | the administrator of the server                                | Open                                          |
 | A structure event                                             | `deriver_log`, which has the rights of the log owner (ADR B04) | Open by design                                |
-| The error of an index expression                              | `indexer_log` with `reader_log` or `reader_aggregate`          | Open: item `index-definition-reads-rows`      |
+| The error of an index expression                              | `indexer_log` with `reader_log` or `reader_aggregate`          | Accepted (RFC 0031, 2026-12-25)               |
 
 **Proof of the tests.** Each mutation made these checks fail, and was undone:
 

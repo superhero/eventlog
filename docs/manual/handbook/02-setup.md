@@ -126,7 +126,8 @@ The kernel creates thirteen permission roles. A permission role cannot log in:
 - **`reader_statistics`:** read the statistics of the log and the queues, for example the
   events of each day.
 - **`deriver_log`:** append structure events.
-- **`indexer_log`:** request a concurrent index build.
+- **`indexer_log`:** request a concurrent index build. Give it only to an operator that you trust
+  as the log owner: the error of a failed index expression can show a stored value.
 - **`pacer_consumer_group`:** set or remove a consumer group pace, together with
   `writer_log`, `publisher_log` or `deriver_log`. The consumer group pace limits how many
   event assignments the consumer group gets in a time range.
