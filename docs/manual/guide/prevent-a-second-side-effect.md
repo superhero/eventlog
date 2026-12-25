@@ -175,9 +175,9 @@ consumer.on('error', stop);
 consumer.on('end', () => stop());
 
 await consumer.connect();
-const consumerId = await connectionsIdentify(consumer);
+const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
 
-await listen(consumer, consumerId, async notification =>
+await listen(consumer, channel, async notification =>
 {
   const work = await completeNotification(consumer, pool, notification);
   // The side effect starts only after the confirmation commits.

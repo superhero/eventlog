@@ -154,7 +154,7 @@ export async function startStep(consumerGroupName: string, reader: pg.Pool, step
   consumer.on('end', () => stop(new Error('the connection of the consumer ended')));
 
   await consumer.connect();
-  const consumerId = await connectionsIdentify(consumer);
+  const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
 
   // Runs a task after the earlier tasks.
   let queue = Promise.resolve();
@@ -173,7 +173,7 @@ export async function startStep(consumerGroupName: string, reader: pg.Pool, step
     process.exit(0);
   };
 
-  await listen(consumer, consumerId, notification =>
+  await listen(consumer, channel, notification =>
   {
     void inQueue(async () =>
     {

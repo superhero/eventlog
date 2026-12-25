@@ -10,9 +10,10 @@ DECLARE
   group_name TEXT;
   appended NUMERIC;
   me NUMERIC;
+  channel TEXT;
 BEGIN
   -- The test's own connection is the consumer, so it can read its own groups.
-  CALL connections_identify (me);
+  CALL connections_identify (me, channel);
   -- 120 groups of 70 characters: the list alone is about 8,800 bytes.
   FOR n IN 1..120 LOOP
     group_name := 'qa-wide-' || pg_catalog.lpad(n::TEXT, 3, '0') || pg_catalog.repeat('g', 59);

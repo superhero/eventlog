@@ -37,12 +37,13 @@ WITH a AS
   WHERE
     s.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')
 )
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
 SELECT
   t.id::NUMERIC,
   a.pid,
   a.backend_start,
-  SESSION_USER
+  SESSION_USER,
+  'qa_channel_' || t.id
 FROM
   pg_catalog.unnest(ARRAY['1000000000193', '1000000000194', '1000000000195', '1000000000196', '1000000000197'])
   WITH ORDINALITY AS t (id, n)

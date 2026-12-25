@@ -10,7 +10,7 @@ DECLARE
   registered NUMERIC;
 BEGIN
   SELECT
-    pg_catalog.jsonb_build_object('pg_backend_pid', a.pid, 'pg_backend_start', a.backend_start - INTERVAL '1 hour') INTO earlier
+    pg_catalog.jsonb_build_object('pg_backend_pid', a.pid, 'pg_backend_start', a.backend_start - INTERVAL '1 hour', 'channel_token', pg_catalog.gen_random_uuid ()) INTO earlier
   FROM
     log_administrator.connection_starts (pg_catalog.pg_backend_pid()) AS a;
   CALL log_insert ('system connection', NULL, 'connection registered', '1.0', earlier, registered);
@@ -22,8 +22,9 @@ SELECT
     DO $do$
     DECLARE
       identified NUMERIC;
+      channel TEXT;
     BEGIN
-      CALL connections_identify(identified);
+      CALL connections_identify(identified, channel);
       PERFORM pg_catalog.set_config('qa.identified', identified::TEXT, TRUE);
     END;
     $do$ $$, 'the new connection with the reused process ID identifies itself');

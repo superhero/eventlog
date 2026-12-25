@@ -15,12 +15,13 @@ WITH a AS
   WHERE
     s.backend_type IN ('checkpointer', 'background writer', 'walwriter', 'autovacuum launcher', 'logical replication launcher', 'io worker')
 )
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
 SELECT
   t.id::NUMERIC,
   a.pid,
   a.backend_start,
-  SESSION_USER
+  SESSION_USER,
+  'qa_channel_' || t.id
 FROM
   pg_catalog.unnest(ARRAY['1000000000208', '1000000000225', '1000000000226', '1000000000241', '1000000000242', '1000000000243', '1000000000244'])
   WITH ORDINALITY AS t (id, n)
@@ -292,12 +293,13 @@ WITH a AS
         AND used.pg_backend_start = s.backend_start
     )
 )
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
 SELECT
   t.id::NUMERIC,
   a.pid,
   a.backend_start,
-  SESSION_USER
+  SESSION_USER,
+  'qa_channel_' || t.id
 FROM
   pg_catalog.unnest(ARRAY['1000000000161', '1000000000162', '1000000000163'])
   WITH ORDINALITY AS t (id, n)
@@ -386,12 +388,13 @@ SELECT
 -- finds a consumer's online rows in all its groups, so it must not read the offline rows. The
 -- statement is a copy of the one in on_connection_closed, planned at a realistic size.
 SET LOCAL session_replication_role = REPLICA;
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
 SELECT
   pg_catalog.nextval('log_event_id')::NUMERIC,
   0,
   'epoch'::TIMESTAMPTZ + n * INTERVAL '1 microsecond',
-  SESSION_USER
+  SESSION_USER,
+  'qa_channel_' || n
 FROM
   pg_catalog.generate_series(1, 20000) AS n;
 INSERT INTO consumers (consumer_group_name, consumer_id, consumer_online, consumer_offline, pg_session_user)

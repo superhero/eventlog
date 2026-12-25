@@ -1,7 +1,7 @@
 # ADR B05: Each event references the connection that appended it
 
 Status: Accepted · 2026-11-20 · Revised 2026-11-23 (RFC 0026, RFC 0027), 2026-11-29 (RFC 0035,
-RFC 0041), 2026-12-07 (RFC 0051), 2026-12-08 (RFC 0057)
+RFC 0041), 2026-12-07 (RFC 0051), 2026-12-08 (RFC 0057), 2026-12-25 (RFC 0056)
 
 ## Context
 
@@ -13,10 +13,12 @@ whether its client is still connected (RFC 0024).
 
 - The first append from a connection records it with a "connection registered" event,
   aggregate `system connection`. A client can make that first append with
-  `connections_identify()`, which returns the connection ID. The ID is cached for the session
-  once its registration is committed, because a rollback removes a registration that is not.
+  `connections_identify()`, which returns the connection ID and the notification channel. The ID
+  is cached for the session once its registration is committed, because a rollback removes a
+  registration that is not.
   The body holds the process ID and the start time of the connection. The server sets both,
-  and the pair is never used again, so a client cannot fake it.
+  and the pair is never used again, so a client cannot fake it. The body also holds the random
+  token of the notification channel (ADR E03).
 - The ID of that event is the connection ID. Every later event references it in
   `log.connection_id`, with a foreign key to the `connections` projection.
 - A trigger fills the column, so no client chooses it. The "connection registered" event gets

@@ -66,7 +66,11 @@ BEGIN
   notice := consumers_unregistered_notification (group_name, consumers_unregister.consumer_id, event_id, actor_id);
   IF notice IS NOT NULL THEN
     PERFORM
-      pg_catalog.pg_notify('consumer_' || consumers_unregister.consumer_id, notice::TEXT);
+      pg_catalog.pg_notify(n.channel, notice::TEXT)
+    FROM
+      connections AS n
+    WHERE
+      n.connection_id = consumers_unregister.consumer_id;
   END IF;
 END;
 $$;

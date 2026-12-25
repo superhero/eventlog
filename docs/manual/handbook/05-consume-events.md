@@ -173,8 +173,8 @@ Enable the TCP keepalives of the client, with the values that the setup sets on 
 
 Do these steps on the connection of the consumer:
 
-1. Call `connections_identify` and keep the connection ID (see chapter 3, "Write events").
-   It is the consumer ID.
+1. Call `connections_identify` and keep the connection ID and the channel (see chapter 3,
+   "Write events"). The connection ID is the consumer ID.
 2. Listen on the channel of the consumer (see "Notifications").
 3. Call `consumers_register_with_retry`.
 
@@ -349,11 +349,20 @@ The system notifies a consumer with the `NOTIFY` command of PostgreSQL. `NOTIFY`
 text, the payload, to each connection that listens on a named channel. The consumer gets
 the notifications after a `LISTEN` command on its channel.
 
-- **Channel:** the name of the channel is `consumer_<consumer_id>`. Quote the name,
-  because it can have a point: an event ID is a decimal number.
+- **Channel:** the name of the channel is `consumer_<token>`. The token is a random UUID.
+  `connections_identify` returns the name. Quote the name, because the token has the
+  character `-`.
   - ```sql
-    LISTEN "consumer_<consumer_id>";
+    LISTEN "consumer_<token>";
     ```
+- **Secret:** `LISTEN` needs no role, and a payload can have the body of an event. Thus a
+  client that knows the channel can read the work of the consumer. Do not write the channel to
+  a log or an event.
+  - No read entry point returns the token. `event_read` and `aggregate_read_events` give a
+    `connection registered` event without its `channel_token`.
+  - A session with the same login, or with `pg_read_all_stats`, can see the `LISTEN` statement
+    in `pg_stat_activity`. Give each application its own login.
+- **New connection:** a new connection has a new channel.
 - **Commit:** a notification arrives only after the transaction that assigns the queued
   event commits. A transaction that rolls back gives no notification.
 - **Number:** a consumer gets one notification for each `event queued` or
@@ -774,15 +783,16 @@ the event database with a client login that has the permission roles `publisher_
 - The consumer group `shipping` has no subscription and no consumer.
 
 The check appends events, and the log keeps them. Run the statements on the same
-connection, in this order. Use the consumer ID and the event ID of the published event
-where a statement has a placeholder:
+connection, in this order. Use the channel, the consumer ID and the event ID of the published
+event where a statement has a placeholder:
 
 - ```sql
-  CALL connections_identify(NULL);
+  CALL connections_identify(NULL, NULL);
   ```
-  - The result is one row, with the connection ID. It is the consumer ID.
+  - The result is one row, with the connection ID and the channel. The connection ID is the
+    consumer ID.
 - ```sql
-  LISTEN "consumer_<consumer_id>";
+  LISTEN "<channel>";
   ```
   - The statement gives no rows.
 - ```sql

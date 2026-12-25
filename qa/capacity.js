@@ -41,6 +41,8 @@ const writers = new Set();
 // Each consumer listens, confirms and finalizes on its own connection, one call at a time,
 // as SOP 0010 describes.
 const consumers = new Map();
+// The consumer ID of each notification channel (ADR E03).
+const channels = new Map();
 const aggregates = Array.from({ length: 4 }, (_, i) => `capacity-${i}`);
 const check = () =>
 {
@@ -77,7 +79,7 @@ function receive(notice)
     const event = context.events.get(tuple[0]);
     if (event) event.notices.push(item);
     else context.pending.set(tuple[0], [...(context.pending.get(tuple[0]) ?? []), item]);
-    for (const group of tuple[7]) progress(notice.channel.slice('consumer_'.length), tuple[0], group);
+    for (const group of tuple[7]) progress(channels.get(notice.channel), tuple[0], group);
   }
   catch (error)
   {
@@ -461,7 +463,7 @@ async function seedTemplate(test)
   {
     // The live consumers' connections are placeholders: each run points them at the real
     // consumer connections (adoption, RFC 0027).
-    const placeholder = "INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)\nSELECT\n  t.id,\n  0,\n  'epoch'::TIMESTAMPTZ + ($2::BIGINT * 1000000 + $3::BIGINT + t.n) * INTERVAL '1 microsecond',\n  SESSION_USER\nFROM\n  pg_catalog.unnest($1::NUMERIC[])\n  WITH ORDINALITY AS t (id, n);";
+    const placeholder = "INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)\nSELECT\n  t.id,\n  0,\n  'epoch'::TIMESTAMPTZ + ($2::BIGINT * 1000000 + $3::BIGINT + t.n) * INTERVAL '1 microsecond',\n  SESSION_USER,\n  'qa_channel_' || t.id\nFROM\n  pg_catalog.unnest($1::NUMERIC[])\n  WITH ORDINALITY AS t (id, n);";
     const members = membersOf(test);
     if (test.members) await seeder.query(placeholder, [[...new Set(members.flat())], 0, 0]);
     for (let group = 0; group < test.groups; group++)
@@ -656,10 +658,11 @@ async function prepare(test, connections, database)
     }
     for (const [id, consumer] of consumers)
     {
-      const identified = (await consumer.connection.query("CALL connections_identify (NULL);")).rows[0].connection_id;
+      const { connection_id: identified, channel } = (await consumer.connection.query("CALL connections_identify (NULL);")).rows[0];
       assert.equal(identified, id, 'the consumer connection identifies as its seeded connection');
       consumer.connection.on('notification', receive);
-      await consumer.connection.query(`LISTEN "consumer_${id}"`);
+      channels.set(channel, id);
+      await consumer.connection.query(`LISTEN "${channel}"`);
     }
     for (const consumer of consumers.values()) for (const group of consumer.groups) await consumer.connection.query("CALL consumers_register_with_retry ($1, NULL);", [group]);
   }

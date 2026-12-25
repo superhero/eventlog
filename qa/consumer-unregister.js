@@ -33,13 +33,14 @@ export async function validateConsumerUnregister(client, connectionUri)
   try
   {
     await Promise.all([writer.connect(), leaving.connect(), staying.connect()]);
-    const id = async consumer => (await consumer.query('CALL connections_identify (NULL);')).rows[0].connection_id;
-    const [leavingId, stayingId] = [await id(leaving), await id(staying)];
+    const identify = async consumer => (await consumer.query('CALL connections_identify (NULL);')).rows[0];
+    const { connection_id: leavingId } = await identify(leaving);
+    const { connection_id: stayingId, channel } = await identify(staying);
     assert.ok(leavingId && stayingId && leavingId !== stayingId, 'each connection records itself on its first append, with its own ID');
     const register = consumer => consumer.query("CALL consumers_register_with_retry ('qa-reassign', NULL);");
     await register(leaving);
     const { event_id: published } = (await writer.query("CALL log_insert_and_queue_with_retry ('qa-reassign', '1', 'created', '1.0', '{\"order_id\":9}'::JSONB, NULL);")).rows[0];
-    await staying.query(`LISTEN "consumer_${stayingId}"`);
+    await staying.query(`LISTEN "${channel}"`);
     await register(staying);
     await leaving.query('BEGIN');
     await leaving.query("CALL consumers_unregister_with_retry ('qa-reassign', NULL);");
@@ -53,7 +54,7 @@ export async function validateConsumerUnregister(client, connectionUri)
       await staying.query('SELECT 1');
       await delay(25);
     }
-    assert.deepEqual(notices, [{ channel: `consumer_${stayingId}`, payload: [published, 'qa-reassign', '1', 'created', '1.0', { order_id: 9 }, false, ['qa-reassign'], 1] }], 'the new consumer gets the full tuple of the reassigned event, as attempt 1: an unregistration is not a recovery');
+    assert.deepEqual(notices, [{ channel, payload: [published, 'qa-reassign', '1', 'created', '1.0', { order_id: 9 }, false, ['qa-reassign'], 1] }], 'the new consumer gets the full tuple of the reassigned event, as attempt 1: an unregistration is not a recovery');
     const row = (await client.query("SELECT\n  consumer_id\nFROM\n  consumer_queues\nWHERE\n  event_id = $1;", [published])).rows;
     assert.deepEqual(row, [{ consumer_id: stayingId }], 'the queue row belongs to the new consumer');
     await assert.rejects(leaving.query("CALL consumers_confirm_with_retry ('qa-reassign', $1, NULL);", [published]), { code: '55000' }, 'the leaving connection cannot confirm work that is now another consumer\'s');
@@ -67,10 +68,10 @@ export async function validateConsumerUnregister(client, connectionUri)
     await waitFor(staying, () => notices.length >= 2);
     assert.equal(notices.length, 2, 'a consumer that unregisters itself gets no notification');
     assert.deepEqual(notices[1].payload.slice(0, 1), [published], 'the consumer that registers again gets the waiting work');
-    const writerId = await id(writer);
+    const { connection_id: writerId } = await identify(writer);
     const { event_id: unregistered } = (await writer.query("CALL consumers_unregister_other_with_retry ('qa-reassign', $1, NULL);", [stayingId])).rows[0];
     await waitFor(staying, () => notices.length >= 3);
-    assert.deepEqual(notices.slice(2), [{ channel: `consumer_${stayingId}`, payload: { event: 'consumer unregistered', event_id: unregistered, consumer_group_name: 'qa-reassign', consumer_id: stayingId, connection_id: writerId } }], 'a consumer that another connection unregisters gets a notification object');
+    assert.deepEqual(notices.slice(2), [{ channel, payload: { event: 'consumer unregistered', event_id: unregistered, consumer_group_name: 'qa-reassign', consumer_id: stayingId, connection_id: writerId } }], 'a consumer that another connection unregisters gets a notification object');
     await assert.rejects(staying.query("CALL consumers_confirm_with_retry ('qa-reassign', $1, NULL);", [published]), { code: '55000' }, 'the unregistered consumer cannot confirm its released work');
     // The consumer unregisters itself while an administrator unregisters it. The administrator
     // passes the first check, because the self unregistration is not committed, and waits for

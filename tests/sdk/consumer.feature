@@ -13,10 +13,19 @@ Feature: Consume events with the SDK
     And the writer subscribes group "billing" to aggregate "order" and event "placed"
     And the consumer identifies its connection, listens, and registers in group "billing"
 
-  Scenario: A second identification returns the same consumer ID
+  Scenario: A second identification returns the same consumer ID and channel
     When the consumer identifies its connection again
-    Then the consumer gets the same ID
+    Then the consumer gets the same ID and the same channel
     And the current connection of the consumer is that ID
+
+  # LISTEN needs no privilege, and the consumer ID is easy to find (ADR E03).
+  Scenario: Another login does not find the channel of the consumer with the consumer ID
+    Given the reader listens on the channel "consumer_" and the consumer ID
+    When the publisher publishes event "placed" to aggregate "order" with root "secret" and body '{"total": 10}'
+    Then the consumer gets a notification with root "secret" and body '{"total": 10}'
+    And the reader gets nothing on that channel before a later notification on it
+    And the channel of the consumer has a random token, and no consumer ID
+    And the reader and the administrator read the connection event of the consumer without the channel token
 
   # The JavaScript number of an ID above 2^53 loses its last digits, so each ID is text (RFC 0056).
   Scenario: Each event ID above 2^53 stays exact as text

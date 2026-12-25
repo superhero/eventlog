@@ -37,7 +37,7 @@ BEGIN
     RAISE EXCEPTION 'consumer % is not online in group %', consumers_unregister_other_with_retry.consumer_id, consumers_unregister_other_with_retry.consumer_group_name
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
-  CALL connections_identify (actor_id);
+  CALL connections_record (actor_id);
   LOOP
     BEGIN
       CALL consumers_unregister (consumers_unregister_other_with_retry.consumer_group_name, consumers_unregister_other_with_retry.consumer_id, event_id, actor_id);

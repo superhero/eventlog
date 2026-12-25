@@ -332,12 +332,13 @@ uses the connection ID as its consumer ID (see chapter 5, "Consume events").
 Two entry points give the connection ID:
 
 - **`connections_identify`:** records the connection of the caller, if it is not recorded,
-  and returns the connection ID. A second call returns the same connection ID.
+  and returns the connection ID and the notification channel. A second call returns the same
+  values. Only a consumer uses the channel (see chapter 5, "Consume events").
   - Roles: `writer_log` and `publisher_log`.
-  - Kind: a procedure. Its one parameter returns the connection ID, so the caller gives
-    `NULL` for it.
+  - Kind: a procedure. Its two parameters return the connection ID and the channel, so the
+    caller gives `NULL` for them.
   - ```sql
-    CALL connections_identify(NULL);
+    CALL connections_identify(NULL, NULL);
     ```
 - **`connections_current`:** returns the connection ID of the caller, or `NULL` when the
   connection is not recorded.

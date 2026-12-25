@@ -31,19 +31,23 @@ every payload form it can be sent.
    database sets this default. To change it for a network, use
    `ALTER ROLE <login> SET tcp_keepalives_idle = <seconds>`, and the same for
    `tcp_keepalives_interval`, `tcp_keepalives_count` and `tcp_user_timeout`.
-2. **Record the connection** and keep the ID that it returns. It is the consumer ID. A
-   second call returns the same ID:
+2. **Record the connection** and keep the ID and the channel that it returns. The ID is the
+   consumer ID. A second call returns the same values:
 
    ```sql
-   CALL connections_identify (NULL);
+   CALL connections_identify (NULL, NULL);
    ```
 
-3. **Listen** on the consumer's channel before you register, because registration can assign
-   work at once. Quote the channel, so that its name keeps its case:
+3. **Listen** on the channel of step 2 before you register, because registration can assign
+   work at once. Quote the channel, because the token has the character `-`:
 
    ```sql
-   LISTEN "consumer_4711";
+   LISTEN "consumer_1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
    ```
+
+   The token is random, and it is a secret: each login that knows the channel can listen on it
+   and read the work (ADR E03). Do not write the channel to a log or an event. A new
+   connection has a new channel.
 
 4. **Register** the connection in its group with `writer_log` or
    `publisher_log`, with the register entry point:

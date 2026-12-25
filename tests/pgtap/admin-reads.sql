@@ -7,19 +7,20 @@ SELECT
 -- connections. Each event names c1, so the append keeps its event ID (ADR B05). c1 has the
 -- process ID and the start time of the test connection, so it is open. c3 is a closed
 -- connection whose consumer the system did not mark offline yet.
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
 SELECT
   '1000000000193',
   a.pid,
   a.backend_start,
-  'qa_admin_login'
+  'qa_admin_login',
+  'qa_channel_1000000000193'
 FROM
   pg_catalog.pg_stat_activity AS a
 WHERE
   a.pid = pg_catalog.pg_backend_pid();
-INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user)
-  VALUES ('1000000000194', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '1 second', 'qa_admin_login'),
-  ('1000000000195', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '2 seconds', 'qa_admin_login');
+INSERT INTO connections (connection_id, pg_backend_pid, pg_backend_start, pg_session_user, channel)
+  VALUES ('1000000000194', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '1 second', 'qa_admin_login', 'qa_channel_1000000000194'),
+  ('1000000000195', 0, 'epoch'::TIMESTAMPTZ + INTERVAL '2 seconds', 'qa_admin_login', 'qa_channel_1000000000195');
 CREATE TEMPORARY TABLE qa_admin
 (
   n INTEGER,

@@ -46,8 +46,8 @@ import { listen, connectionsIdentify, completeNotification, consumersConfirmWith
 const readerPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const consumer = new pg.Client({ connectionString: process.env.DATABASE_URL, keepAlive: true, keepAliveInitialDelayMillis: 30000 });
 await consumer.connect();
-const consumerId = await connectionsIdentify(consumer);
-await listen(consumer, consumerId, async notification =>
+const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
+await listen(consumer, channel, async notification =>
 {
   const work = await completeNotification(consumer, readerPool, notification);
   for (const group of work.groups)

@@ -361,10 +361,11 @@ INSERT INTO log (aggregate, root, event, version, event_body)
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
-      "required": ["pg_backend_pid", "pg_backend_start"],
+      "required": ["pg_backend_pid", "pg_backend_start", "channel_token"],
       "properties": {
         "pg_backend_pid": {"type": "integer", "minimum": 0},
-        "pg_backend_start": {"type": "string", "minLength": 1}
+        "pg_backend_start": {"type": "string", "minLength": 1},
+        "channel_token": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
       },
       "additionalProperties": false
     }

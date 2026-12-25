@@ -17,7 +17,10 @@ export class SdkWorld extends QuickPickleWorld
   readonly unregistrations: UnregisteredNotification[] = [];
   // The errors that listen gives to onError.
   readonly listenErrors: unknown[] = [];
+  // The notifications of a login that listens on a channel that it guessed.
+  readonly overheard: { channel: string; payload: string | undefined }[] = [];
   consumerId?: string;
+  channel?: string;
   eventId?: string;
   dueAt?: Date;
   private readonly clients = new Map<Login | 'owner', pg.Client>();

@@ -13,7 +13,7 @@ DECLARE
   recorded NUMERIC;
 BEGIN
   IF NEW.connection_id IS NULL AND NOT (NEW.aggregate = 'system connection' AND NEW.event = 'connection registered') THEN
-    CALL connections_identify (recorded);
+    CALL connections_record (recorded);
     NEW.connection_id := recorded;
     IF NEW.connection_id > NEW.event_id THEN
       NEW.event_id := pg_catalog.nextval('log_event_id')::NUMERIC;

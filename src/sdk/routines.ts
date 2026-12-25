@@ -255,13 +255,21 @@ export async function eventRead(db: Queryable, eventId: string): Promise<LoggedE
   };
 }
 
-// connections_identify: writer_log, publisher_log. It records the connection, and returns its
-// ID, which is the consumer ID. A second call returns the same ID.
-export async function connectionsIdentify(db: ClientBase): Promise<string>
+export interface IdentifiedConnection
 {
-  const [row] = await rows<{ connection_id: string }>(db, 'CALL connections_identify (connection_id => NULL)', []);
+  // It is also the consumer ID.
+  connectionId: string;
+  // The notification channel of the consumer, for listen. Keep it private (ADR E03).
+  channel: string;
+}
+
+// connections_identify: writer_log, publisher_log. It records the connection, and returns its
+// ID and its notification channel. A second call returns the same values.
+export async function connectionsIdentify(db: ClientBase): Promise<IdentifiedConnection>
+{
+  const [row] = await rows<{ connection_id: string; channel: string }>(db, 'CALL connections_identify (connection_id => NULL, channel => NULL)', []);
   if (!row) throw new Error('connections_identify returned no connection_id');
-  return row.connection_id;
+  return { connectionId: row.connection_id, channel: row.channel };
 }
 
 // connections_current: writer_log, publisher_log, reader_log, reader_consumer_queue. It returns

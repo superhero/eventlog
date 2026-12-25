@@ -1,14 +1,15 @@
 -- event: procedure created
--- name: connections_identify
--- granted_to: writer_log, publisher_log
+-- name: connections_record
 -- Identifies the caller's connection and returns its ID (ADR B05). The first call from a
--- connection registers it with a "connection registered" event. Every append calls it, and
--- a consumer calls it first to learn its ID before it listens.
+-- connection registers it with a "connection registered" event. Every append calls it.
+-- Clients call connections_identify, which also gives the channel.
+-- The event holds a new random token for the notification channel of the connection (ADR E03).
+-- gen_random_uuid takes its 122 random bits from the strong random source of the server.
 -- A session is one connection, so the ID is cached for the session. A rollback, also to a
 -- savepoint, removes a registration that is not committed. So the transaction that
 -- registered the connection looks it up on each call, and only a later transaction caches
 -- it: a row that a later transaction finds is committed.
-CREATE PROCEDURE connections_identify (INOUT connection_id NUMERIC DEFAULT NULL)
+CREATE PROCEDURE connections_record (INOUT connection_id NUMERIC DEFAULT NULL)
 LANGUAGE plv8
 SECURITY DEFINER AS $$
 if (globalThis.cachedConnectionId)
@@ -38,7 +39,7 @@ if (connection.connection_id)
 }
 // The root is the ID of this event, which on_event_appended sets (RFC 0044).
 // plv8 gives a NUMERIC as a JavaScript number, so each ID is read as text (RFC 0056).
-plv8.execute("CALL log_insert ('system connection', NULL, 'connection registered', '1.0', pg_catalog.jsonb_build_object('pg_backend_pid', pg_catalog.pg_backend_pid(), 'pg_backend_start', $1::TIMESTAMPTZ), NULL);", [connection.started]);
+plv8.execute("CALL log_insert ('system connection', NULL, 'connection registered', '1.0', pg_catalog.jsonb_build_object('pg_backend_pid', pg_catalog.pg_backend_pid(), 'pg_backend_start', $1::TIMESTAMPTZ, 'channel_token', pg_catalog.gen_random_uuid ()), NULL);", [connection.started]);
 const [registered] = plv8.execute(`SELECT
   event_id_text (n.connection_id) AS event_id
 FROM

@@ -25,12 +25,20 @@ function consumerId(world: SdkWorld): string
   return world.consumerId;
 }
 
+function consumerChannel(world: SdkWorld): string
+{
+  assert.ok(world.channel, 'the consumer did not identify its connection');
+  return world.channel;
+}
+
 // Listen before the registration, because a registration can assign work at once (SOP 0010).
 Given('the consumer identifies its connection, listens, and registers in group {string}', async (world: SdkWorld, group: string) =>
 {
   const consumer = await world.as('consumer');
-  world.consumerId = await sdk.connectionsIdentify(consumer);
-  await sdk.listen(consumer, world.consumerId, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error), notification => void world.unregistrations.push(notification));
+  const { connectionId, channel } = await sdk.connectionsIdentify(consumer);
+  world.consumerId = connectionId;
+  world.channel = channel;
+  await sdk.listen(consumer, channel, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error), notification => void world.unregistrations.push(notification));
   await sdk.consumersRegisterWithRetry(consumer, world.name(group));
 });
 
@@ -39,9 +47,55 @@ When('the consumer identifies its connection again', async (world: SdkWorld) =>
   await world.attempt(async () => sdk.connectionsIdentify(await world.as('consumer')));
 });
 
-Then('the consumer gets the same ID', (world: SdkWorld) =>
+Then('the consumer gets the same ID and the same channel', (world: SdkWorld) =>
 {
-  assert.equal(world.result(), consumerId(world));
+  assert.deepEqual(world.result(), { connectionId: consumerId(world), channel: consumerChannel(world) });
+});
+
+// Another login that knows the consumer ID (ADR E03). LISTEN needs no privilege.
+When('the reader listens on the channel "consumer_" and the consumer ID', async (world: SdkWorld) =>
+{
+  const reader = await world.as('reader');
+  const guessed = `consumer_${consumerId(world)}`;
+  reader.on('notification', notice => void world.overheard.push({ channel: notice.channel, payload: notice.payload }));
+  await reader.query(`LISTEN ${reader.escapeIdentifier(guessed)}`);
+});
+
+// Silence needs a barrier (SOP 0021, step 5): PostgreSQL delivers the notifications of
+// different transactions in commit order. The barrier comes on the same channel after the
+// notification of the consumer, so the reader would have that notification before it.
+Then('the reader gets nothing on that channel before a later notification on it', async (world: SdkWorld) =>
+{
+  const channel = `consumer_${consumerId(world)}`;
+  await (await world.as('writer')).query('SELECT pg_catalog.pg_notify($1, $2)', [channel, 'barrier']);
+  const deadline = Date.now() + 10_000;
+  while (!world.overheard.some(notice => notice.payload === 'barrier'))
+  {
+    assert.ok(Date.now() < deadline, `no barrier on ${channel}: ${JSON.stringify(world.overheard)}`);
+    await new Promise(done => setTimeout(done, 25));
+  }
+  assert.deepEqual(world.overheard, [{ channel, payload: 'barrier' }]);
+});
+
+Then('the channel of the consumer has a random token, and no consumer ID', (world: SdkWorld) =>
+{
+  const channel = consumerChannel(world);
+  assert.match(channel, /^consumer_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+});
+
+// The consumer ID is the ID of the "connection registered" event, so each reader can ask for it.
+Then('the reader and the administrator read the connection event of the consumer without the channel token', async (world: SdkWorld) =>
+{
+  const id = consumerId(world);
+  const token = consumerChannel(world).slice('consumer_'.length);
+  const event = await sdk.eventRead(await world.as('reader'), id);
+  const [listed] = await sdk.aggregateReadEvents(await world.as('administrator'), { aggregate: 'system connection', root: id });
+  for (const read of [event, listed])
+  {
+    assert.ok(read, `no connection event ${id}`);
+    assert.deepEqual(Object.keys(read.eventBody as object).sort(), ['pg_backend_pid', 'pg_backend_start']);
+    assert.equal(JSON.stringify(read).includes(token), false, `the token is in the read: ${JSON.stringify(read)}`);
+  }
 });
 
 Then('the current connection of the consumer is that ID', async (world: SdkWorld) =>
@@ -307,8 +361,10 @@ Then('a batch of the publisher gives its event IDs as text above 2^53', async (w
 When('the consumer connects again, listens, and registers in group {string}', async (world: SdkWorld, group: string) =>
 {
   const consumer = await world.as('consumer');
-  world.consumerId = await sdk.connectionsIdentify(consumer);
-  await sdk.listen(consumer, world.consumerId, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error));
+  const { connectionId, channel } = await sdk.connectionsIdentify(consumer);
+  world.consumerId = connectionId;
+  world.channel = channel;
+  await sdk.listen(consumer, channel, notification => void world.notifications.push(notification), error => void world.listenErrors.push(error));
   await sdk.consumersRegisterWithRetry(consumer, world.name(group));
 });
 
@@ -375,7 +431,7 @@ Given('the consumer listens with handlers that complete, confirm and finalize ea
     result.then(settle, settle);
     return result;
   };
-  await sdk.listen(consumer, id, async notification =>
+  await sdk.listen(consumer, consumerChannel(world), async notification =>
   {
     const work = await sdk.completeNotification(consumer, reader, notification);
     const confirmed = await sdk.consumersConfirmWithRetry(consumer, group, work.eventId);

@@ -11,12 +11,16 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
 -- together name one connection: the server can give a closed connection's process ID to a
 -- new one, but not its start time. It is here, not in the lineage, because the event table
 -- references it, and a structure event cannot alter the event table that it is inserted in.
+-- The channel is the notification channel of the connection when it is a consumer. It is
+-- 'consumer_' and the random token of the event, so no other login can find it. No client role
+-- can read it (ADR E03).
 CREATE TABLE connections
 (
   connection_id NUMERIC NOT NULL,
   pg_backend_pid INTEGER NOT NULL,
   pg_backend_start TIMESTAMPTZ NOT NULL,
   pg_session_user pg_catalog.NAME NOT NULL,
+  channel TEXT NOT NULL,
   UNIQUE (pg_backend_pid, pg_backend_start),
   PRIMARY KEY (connection_id)
 );

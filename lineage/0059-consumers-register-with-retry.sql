@@ -18,7 +18,7 @@ BEGIN
     RAISE EXCEPTION 'consumer group % is reserved for the system', normalize_lowercased_text (consumer_group_name)
       USING ERRCODE = 'insufficient_privilege', HINT = 'The index builder is the only consumer of this group. Use a different name.';
   END IF;
-  CALL connections_identify (consumer_id);
+  CALL connections_record (consumer_id);
   LOOP
     BEGIN
       CALL consumers_register (consumer_group_name, consumer_id, event_id);

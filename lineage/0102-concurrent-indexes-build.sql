@@ -117,7 +117,7 @@ BEGIN
   ) THEN
     RETURN;
   END IF;
-  CALL connections_identify (builder);
+  CALL connections_record (builder);
   CALL consumers_register ('index builder', builder, appended);
   SELECT
     q.event_id INTO work_event_id

@@ -103,7 +103,8 @@ The row has these columns:
 - **`root`:** the root of the event.
 - **`event`:** the event, for example `placed`.
 - **`version`:** the version of the contract of the event.
-- **`event_body`:** the body, as a `JSONB` value.
+- **`event_body`:** the body, as a `JSONB` value. The body of a `connection registered` event
+  comes without its `channel_token`, which is private (see chapter 5, "Consume events").
 - **`pg_session_user`:** the session user, which is the role of the session that appended
   the event.
 - **`connection_id`:** the connection ID of the connection that appended the event. It is

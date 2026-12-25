@@ -265,7 +265,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
     try
     {
       await client.connect();
-      const consumerId = await connectionsIdentify(client);
+      const { connectionId: consumerId, channel } = await connectionsIdentify(client);
       connection.consumerId = consumerId;
       const context: ConsumerContext = { client, consumerId, signal: connection.signal };
       const run = (notification: EventNotification): void =>
@@ -277,7 +277,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
         connection.handlers.add(handled);
       };
       const onUnregistered = options.onUnregistered;
-      connection.unlisten = await listen(client, consumerId, run, error => void fail(connection, error), onUnregistered ? notification => onUnregistered(notification, context) : undefined);
+      connection.unlisten = await listen(client, channel, run, error => void fail(connection, error), onUnregistered ? notification => onUnregistered(notification, context) : undefined);
       for (const group of options.groups)
       {
         await consumersRegisterWithRetry(client, group);

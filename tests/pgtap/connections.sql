@@ -45,12 +45,12 @@ SELECT
 SELECT
   throws_like ($$CALL log_insert_with_retry('system connection', NULL, 'connection registered', '1.0', '{"pg_backend_pid":1,"pg_backend_start":"2000-01-01T00:00:00Z"}'::JSONB, NULL)$$, '%only the system appends%', 'a client cannot append a connection registered event');
 SELECT
-  throws_like ($$CALL log_insert('system connection', NULL, 'connection registered', '1.0', '{"pg_backend_pid":1}'::JSONB)$$, '%invalid contract%', 'a connection registered event names the process ID and the start time');
+  throws_like ($$CALL log_insert('system connection', NULL, 'connection registered', '1.0', '{"pg_backend_pid":1,"channel_token":"00000000-0000-4000-8000-000000000001"}'::JSONB)$$, '%invalid contract%', 'a connection registered event names the process ID and the start time');
 SELECT
   ok (has_function_privilege('writer_log', 'connections_current()', 'EXECUTE')
     AND has_function_privilege('publisher_log', 'connections_current()', 'EXECUTE')
-    AND has_function_privilege('writer_log', 'connections_identify(NUMERIC)', 'EXECUTE')
-    AND has_function_privilege('publisher_log', 'connections_identify(NUMERIC)', 'EXECUTE')
+    AND has_function_privilege('writer_log', 'connections_identify(NUMERIC,TEXT)', 'EXECUTE')
+    AND has_function_privilege('publisher_log', 'connections_identify(NUMERIC,TEXT)', 'EXECUTE')
     AND NOT has_table_privilege('writer_log', 'connections', 'SELECT'),
     'a client reaches only its own connection; the table is private');
 SELECT
@@ -58,9 +58,10 @@ SELECT
 DECLARE
   first_id NUMERIC;
   second_id NUMERIC;
+  channel TEXT;
 BEGIN
-  CALL connections_identify (first_id);
-  CALL connections_identify (second_id);
+  CALL connections_identify (first_id, channel);
+  CALL connections_identify (second_id, channel);
   IF first_id IS NULL OR first_id IS DISTINCT FROM second_id OR first_id IS DISTINCT FROM connections_current () THEN
     RAISE EXCEPTION 'connections_identify returned % then %', first_id, second_id;
   END IF;

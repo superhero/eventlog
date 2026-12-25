@@ -221,16 +221,22 @@ Feature: Publish stored events to consumer groups
     When publisher B publishes an event matched only by group "shipping"
     Then publisher B completes without waiting
 
-  @qa:queue-notifications
+  @qa:queue-notifications @qa:consumer-unregister
   Scenario: Notify the selected consumer after commit
-    Given an online consumer subscribes to the quoted channel consumer_<consumer_id>
+    Given an online consumer listens on the quoted channel that connections_identify returned
     When a publisher queues an event assigned to that consumer inside a transaction
     Then no notification is delivered before the publisher commits
     When the publisher commits
-    Then the notification channel matches the assigned consumer ID with prefix "consumer_"
+    Then the notification comes on the channel of the assigned consumer
     And its JSON payload is [event_id, aggregate, root, event, version, event_body, false, groups, 1]
     And groups lists the consumer's groups for that event, in name order
     And the attempt number of a first assignment is 1 (RFC 0057)
+
+  @pgtap:notification-channel
+  Scenario: The number of connections does not change the cost of a notification
+    Given 20,000 recorded connections
+    When a publisher publishes an event that goes to 3 consumers
+    Then the publication reads 3 connection rows, each by its primary key
 
   @pgtap:notification-groups
   Scenario: Publish when a consumer's groups do not fit in a notification

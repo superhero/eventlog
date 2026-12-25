@@ -4,16 +4,18 @@ Feature: Connection identity
   So that ownership can follow a connection, not a login that replicas share
 
   The first append from a connection records it with a "connection registered" event, aggregate "system connection".
-  A client can make that first append with connections_identify, which returns the connection ID.
-  Its body holds the process ID and the start time of the connection. The event ID is the connection ID.
+  A client can make that first append with connections_identify, which returns the connection ID and
+  the notification channel. Its body holds the process ID and the start time of the connection, and the random
+  token of the channel. The event ID is the connection ID.
   A trigger fills log.connection_id, so no client chooses it (ADR B05).
   A test observer has explicit SELECT grants on log and connections.
 
-  @qa:consumer-unregister @pgtap:connections
+  @qa:consumer-unregister @pgtap:connections @pgtap:notification-channel
   Scenario: A client records its connection and learns its ID
     When a writer calls connections_identify
     Then the call returns the ID of a "connection registered" event for that connection
-    And a second call returns the same ID
+    And the call returns the notification channel of that connection
+    And a second call returns the same ID and the same channel
     And each connection has its own ID
 
   @pgtap:connections
@@ -82,6 +84,43 @@ Feature: Connection identity
   Scenario: A client reaches only its own connection
     Then writer_log and publisher_log can execute connections_identify and connections_current
     But they cannot read the connections table
+
+  Rule: The notification channel of a connection is private (ADR E03)
+
+    LISTEN needs no privilege, and a notification can hold the event body. The connection ID is a
+    value of a sequence, so it is easy to find. Thus the channel has a random token.
+
+    @pgtap:notification-channel
+    Scenario: The channel has a random token
+      When a writer calls connections_identify
+      Then the channel is "consumer_" and a version 4 UUID, and does not hold the connection ID
+      And the UUID is the value of channel_token in the "connection registered" event
+      And a registration after a rollback gets a new token
+
+    @pgtap:notification-channel
+    Scenario Outline: The connection contract requires the token
+      When a "connection registered" event with <token> is validated
+      Then validation raises an error: invalid contract
+
+      Examples:
+        | token                             |
+        | no channel_token                  |
+        | a channel_token that is not a UUID |
+
+    @pgtap:notification-channel
+    Scenario: A replay gives the same channel
+      Given a state that does not record the connection
+      When the owner inserts the stored "connection registered" event again
+      Then the connection has the same row, with the same channel
+
+    @pgtap:notification-channel
+    Scenario: No client role reads the token
+      Given a login with each client role, and the ID of the connection of another consumer
+      When the login calls each function that it can execute
+      Then the lists show the consumer ID
+      But no output has the token
+      And event_read and aggregate_read_events give the body of the "connection registered" event without channel_token
+      And the login cannot read the tables log and connections
 
   Rule: The server ends the process of a client on a failed host (RFC 0028)
 

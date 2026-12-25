@@ -61,12 +61,6 @@ export class ConsumerUnregisteredError extends Error
   }
 }
 
-// The channel of a consumer. LISTEN quotes the channel, so its name keeps its case.
-export function consumerChannel(consumerId: string): string
-{
-  return `consumer_${consumerId}`;
-}
-
 // Reads a work notification: an array of 9 values.
 function parseWork(value: unknown[]): EventNotification
 {
@@ -85,6 +79,8 @@ function parseUnregistered(value: object): UnregisteredNotification
 }
 
 // Listens on the channel of the consumer, and calls the handler for each work notification.
+// The channel comes from connectionsIdentify. It has a random token, so keep it private: each
+// login that knows a channel can listen on it (ADR E03).
 // Listen before the consumer registers, because a registration can assign work at once. The
 // returned function stops the listener.
 // The handler is called for each notification at once, so the handlers run at the same time.
@@ -102,9 +98,8 @@ function parseUnregistered(value: object): UnregisteredNotification
 // the process. A payload that does not parse, and an error or a rejection of the handler or of
 // onUnregistered, go to onError. Without onError, the client emits them as "error", and
 // Node.js stops when the client has no "error" listener. Thus always give onError.
-export async function listen(db: ClientBase, consumerId: string, handler: (notification: EventNotification) => void | Promise<void>, onError?: (error: unknown) => void, onUnregistered?: (notification: UnregisteredNotification) => void | Promise<void>): Promise<() => Promise<void>>
+export async function listen(db: ClientBase, channel: string, handler: (notification: EventNotification) => void | Promise<void>, onError?: (error: unknown) => void, onUnregistered?: (notification: UnregisteredNotification) => void | Promise<void>): Promise<() => Promise<void>>
 {
-  const channel = consumerChannel(consumerId);
   const report = (error: unknown): void =>
   {
     if (onError) onError(error);

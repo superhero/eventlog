@@ -12,7 +12,7 @@ DECLARE
   consumer_id NUMERIC;
   attempt INTEGER := 1;
 BEGIN
-  CALL connections_identify (consumer_id);
+  CALL connections_record (consumer_id);
   LOOP
     BEGIN
       CALL consumers_confirm (consumer_group_name, consumer_id, confirmed_event_id, event_id);

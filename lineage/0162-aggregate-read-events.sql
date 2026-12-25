@@ -8,7 +8,8 @@
 -- costs the same for a root with a short life and for a root with a long life. The recorded
 -- time comes from the event. An event is a dead letter when one of its consumer groups
 -- has it as a dead letter, handled or not. The root is the exact instance ID, and the
--- aggregate is normalized.
+-- aggregate is normalized. The body of a "connection registered" event comes without its
+-- token (ADR E03).
 CREATE FUNCTION aggregate_read_events (aggregate TEXT, root TEXT, row_limit INTEGER DEFAULT 1000)
   RETURNS TABLE
   (
@@ -40,7 +41,7 @@ BEGIN
     l.event_id,
     l.event,
     l.version,
-    l.event_body,
+    event_body_redacted (l.aggregate, l.event_body),
     l.recorded_at,
     EXISTS
     (

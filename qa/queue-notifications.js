@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
-import { standInConnections } from './stand-in.js';
+import { standInChannel, standInConnections } from './stand-in.js';
 
 export async function validateQueueNotifications(client, connectionUri)
 {
@@ -78,7 +78,7 @@ export async function validateQueueNotifications(client, connectionUri)
   }
   function message(consumer, id, aggregate, event, body, groups, tooLarge = false, version = '1.0')
   {
-    return { channel: `consumer_${consumer}`, payload: [id, aggregate, aggregate === null ? null : '1', event, version, body, tooLarge, groups[consumer], 1] };
+    return { channel: standInChannel(consumer), payload: [id, aggregate, aggregate === null ? null : '1', event, version, body, tooLarge, groups[consumer], 1] };
   }
   function visible(messages)
   {
@@ -101,7 +101,7 @@ export async function validateQueueNotifications(client, connectionUri)
     await listener.connect();
     await writer.connect();
     writerConnected = true;
-    for (const consumer of consumers) await listener.query(`LISTEN "consumer_${consumer}"`);
+    for (const consumer of consumers) await listener.query(`LISTEN "${standInChannel(consumer)}"`);
     const body = { order_id: 7, note: 'quote " and slash \\', unicode: 'é🦜' };
     await writer.query('BEGIN');
     const first = await publish(body);
@@ -147,7 +147,7 @@ export async function validateQueueNotifications(client, connectionUri)
     await client.query("CALL log_insert ('system consumer coordination', 'qa-notifications-shared', 'consumer registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-notifications-shared', 'consumer_id', $1::TEXT), NULL, $1::NUMERIC);", [consumers[1]]);
     await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\n  VALUES ('qa-notifications-shared', 'qa-notifications', 'created', '1.0');");
     const shared = await expectEvent({ shared: true }, [consumers[0], consumers[1]]);
-    assert.deepEqual(shared.notices.find(notice => notice.channel === `consumer_${consumers[1]}`).payload[7], ['qa-notifications', 'qa-notifications-shared']);
+    assert.deepEqual(shared.notices.find(notice => notice.channel === standInChannel(consumers[1])).payload[7], ['qa-notifications', 'qa-notifications-shared']);
     // Version is taken from this publication, including overflow fallbacks.
     await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-notifications'::TEXT, 'event', 'created'::TEXT, 'change', 'major'::TEXT, 'schema', '{}'::JSONB));");
     await client.query("INSERT INTO consumer_groups (consumer_group_name, aggregate_pattern, event_pattern, version_pattern)\nSELECT\n  consumer_group_name,\n  aggregate_pattern,\n  event_pattern,\n  '2.0'\nFROM\n  consumer_groups\nWHERE\n  aggregate_pattern = 'qa-notifications'\n  AND version_pattern = '1.0';");
@@ -190,7 +190,7 @@ export async function validateQueueNotifications(client, connectionUri)
     assert.deepEqual(visible(notices), visible(expected));
     for (const consumer of consumers.slice(0, 2))
     {
-      assert.deepEqual([...new Set(notices.slice(batchStart).filter(notice => notice.channel === `consumer_${consumer}`).map(notice => notice.payload[0]))], [batchFirst, batchSecond], 'each consumer receives both distinct events in publication order');
+      assert.deepEqual([...new Set(notices.slice(batchStart).filter(notice => notice.channel === standInChannel(consumer)).map(notice => notice.payload[0]))], [batchFirst, batchSecond], 'each consumer receives both distinct events in publication order');
     }
     await writer.query('BEGIN');
     const rollbackIds = [await publish({ batch: 'rollback-1' }), await publish({ batch: 'rollback-2' }, aggregateName, 'created', '2.0')];
