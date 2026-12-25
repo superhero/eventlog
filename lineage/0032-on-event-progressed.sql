@@ -2,23 +2,34 @@
 -- name: on_event_progressed
 -- Only the assigned consumer, appending on its own connection, can report progress (ADR
 -- B05). Confirmation comes once, and before finalization (RFC 0019, P4).
+-- The read of the row has the order of the key, and the update reads the row by its place. With
+-- the settings of the function, each has one plan that does not depend on the statistics or
+-- the size of the queue, as in consumer_queues_locate (RFC 0073).
 CREATE FUNCTION on_event_progressed ()
   RETURNS TRIGGER
   LANGUAGE plpgsql
+  SET enable_seqscan = OFF
+  SET enable_sort = OFF
+  SET enable_incremental_sort = OFF
   AS $$
 DECLARE
   target_group TEXT := normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name');
   target_event NUMERIC := (NEW.event_body ->> 'event_id')::NUMERIC;
   target_consumer NUMERIC := (NEW.event_body ->> 'consumer_id')::NUMERIC;
-  queued consumer_queues;
+  queued RECORD;
 BEGIN
   SELECT
-    * INTO queued
+    q.ctid,
+    q.consumer_id,
+    q.consumer_confirmed_queued_event,
+    q.consumer_finalized_queued_event INTO queued
   FROM
     consumer_queues AS q
-  WHERE
-    q.consumer_group_name = target_group
-    AND q.event_id = target_event
+  WHERE (q.consumer_group_name, q.event_id) >= (target_group, target_event)
+    AND (q.consumer_group_name, q.event_id) <= (target_group, target_event)
+  ORDER BY
+    q.consumer_group_name,
+    q.event_id
   FOR UPDATE;
   IF NOT FOUND OR queued.consumer_id IS DISTINCT FROM target_consumer THEN
     RAISE EXCEPTION 'event % is not assigned to consumer % in group %', target_event, target_consumer, target_group
@@ -38,8 +49,7 @@ BEGIN
     SET
       consumer_confirmed_queued_event = NEW.recorded_at
     WHERE
-      q.consumer_group_name = target_group
-      AND q.event_id = target_event;
+      q.ctid = queued.ctid;
   ELSE
     IF queued.consumer_confirmed_queued_event IS NULL THEN
       RAISE EXCEPTION 'event % must be confirmed before it is finalized in group %', target_event, target_group
@@ -54,8 +64,7 @@ BEGIN
     SET
       consumer_finalized_queued_event = NEW.recorded_at
     WHERE
-      q.consumer_group_name = target_group
-      AND q.event_id = target_event;
+      q.ctid = queued.ctid;
     -- The consumer stops draining when its last unfinished work in the group ends.
     UPDATE
       consumers AS registered
@@ -69,13 +78,7 @@ BEGIN
       (
         SELECT
         FROM
-          consumer_queues AS ongoing
-        WHERE
-          ongoing.consumer_group_name = registered.consumer_group_name
-          AND ongoing.consumer_id = registered.consumer_id
-          AND ongoing.consumer_confirmed_queued_event IS NOT NULL
-          AND ongoing.consumer_finalized_queued_event IS NULL
-          AND ongoing.consumer_dead_lettered_queued_event IS NULL
+          consumer_queues_unfinished (registered.consumer_group_name, ARRAY[registered.consumer_id], TRUE)
       );
   END IF;
   RETURN NULL;

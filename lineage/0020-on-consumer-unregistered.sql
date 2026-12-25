@@ -17,13 +17,7 @@ BEGIN
     (
       SELECT
       FROM
-        consumer_queues AS ongoing
-      WHERE
-        ongoing.consumer_group_name = registered.consumer_group_name
-        AND ongoing.consumer_id = registered.consumer_id
-        AND ongoing.consumer_confirmed_queued_event IS NOT NULL
-        AND ongoing.consumer_finalized_queued_event IS NULL
-        AND ongoing.consumer_dead_lettered_queued_event IS NULL
+        consumer_queues_unfinished (registered.consumer_group_name, ARRAY[registered.consumer_id], TRUE)
     )
   WHERE
     registered.consumer_group_name = normalize_lowercased_text (NEW.event_body ->> 'consumer_group_name')

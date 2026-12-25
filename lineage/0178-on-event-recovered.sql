@@ -7,9 +7,12 @@
 -- notification of the work gives the next attempt number. The confirmation time is in the
 -- log. A replay onto a state where the work is not unfinished for that consumer fails
 -- (ADR B02).
+-- The row is read by its place, with sequential scans off, so the plan does not depend on the
+-- size of the queue (consumer_queues_locate, RFC 0073).
 CREATE FUNCTION on_event_recovered (recorded log)
   RETURNS VOID
   LANGUAGE plpgsql
+  SET enable_seqscan = OFF
   AS $$
 DECLARE
   target_group TEXT := normalize_lowercased_text (recorded.event_body ->> 'consumer_group_name');
@@ -23,8 +26,7 @@ BEGIN
     consumer_confirmed_queued_event = NULL,
     consumer_recoveries = queued.consumer_recoveries + 1
   WHERE
-    queued.consumer_group_name = target_group
-    AND queued.event_id = (recorded.event_body ->> 'event_id')::NUMERIC
+    queued.ctid = consumer_queues_locate (target_group, (recorded.event_body ->> 'event_id')::NUMERIC)
     AND queued.consumer_id = target_consumer
     AND queued.consumer_finalized_queued_event IS NULL
     AND queued.consumer_dead_lettered_queued_event IS NULL;
@@ -45,13 +47,7 @@ BEGIN
     (
       SELECT
       FROM
-        consumer_queues AS ongoing
-      WHERE
-        ongoing.consumer_group_name = registered.consumer_group_name
-        AND ongoing.consumer_id = registered.consumer_id
-        AND ongoing.consumer_confirmed_queued_event IS NOT NULL
-        AND ongoing.consumer_finalized_queued_event IS NULL
-        AND ongoing.consumer_dead_lettered_queued_event IS NULL
+        consumer_queues_unfinished (registered.consumer_group_name, ARRAY[registered.consumer_id], TRUE)
     );
   RETURN;
 END;

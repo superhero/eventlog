@@ -14,25 +14,24 @@ Evidence (2026-12-23, RFC 0065, "Pilot at the new seeds"): with the seeds of `be
 time for each event at 16 writers 4,657 µs, before 3,772 µs). One window of 15 s, so a lead.
 
 - **Source:** [RFC 0036](../../canon/rfc/0036-review-of-all-branches.md), "OL3: options for
-  the fix (2026-12-23)"
-- **Next step:** Write an RFC for option C: list the queue statements that read
-  `consumer_queues`, move the statement of lineage 0057 into a small function (as lineage
-  0150), and set the rules of a measurement before the run.
+  the fix (2026-12-23)"; [RFC 0073](../../canon/rfc/0073-queue-plans-after-an-empty-analyze.md):
+  the cause, the statements, the decision, the build and the benchmark limits
+- **Started:** 2026-12-25
+- **Next step:** Run the benchmark of RFC 0073, "Benchmark: method and limits", on sds-01 with no
+  other benchmark, and judge it by Q1 to Q6.
 - **Done when:** a measurement with a queue analyzed while empty shows that the queue
   statements use index plans, and no cell costs more than without the change.
 - **Estimate:**
-  - Process time: unknown. `make check` about 12 minutes (RFC 0061), 2 runs. The benchmark
-    runs: unknown before the RFC.
-  - AI work: 300k to 500k tokens.
+  - Process time: about 35 minutes for the four runs. The seeds and the two smokes: unknown.
+  - AI work: 100k to 200k tokens.
 
 | Resource | Configured limit                         | Expected peak                 | Observed use |
 | -------- | ---------------------------------------- | ----------------------------- | ------------ |
-| CPU      | database `6,14`, no quota, runner 2 CPUs | 2 logical CPUs and 1 CPU      | unknown      |
+| CPU      | database `4,12`, runner `5,13`, no quota | 2 logical CPUs and 1 CPU      | unknown      |
 | RAM      | database 1 GiB, runner 2 GiB             | below 1 GiB                   | unknown      |
-| Storage  | none                                     | one new set of seeds          | unknown      |
-| Time     | 20 minutes for each run                  | unknown                       | unknown      |
+| Storage  | none                                     | two new volumes: unknown      | unknown      |
+| Time     | 40 minutes for each run                  | 9 minutes for each run        | unknown      |
 | I/O      | none                                     | one WAL flush for each commit | unknown      |
 
-Note: option A of RFC 0036, OL3 (`be607c8`), removes this state from the capacity seeds.
-Thus a measurement for this item needs a seed that is analyzed while its queue is empty, as
-at `68c712b`, the commit before option A.
+Note: option A of RFC 0036, OL3 (`be607c8`), removes this state from the seeds of three cells
+only. RFC 0073 names the cells that still start with it.

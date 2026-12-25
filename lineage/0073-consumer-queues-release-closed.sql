@@ -25,6 +25,7 @@ CREATE FUNCTION consumer_queues_release_closed (group_name TEXT)
   AS $$
 DECLARE
   closed NUMERIC[];
+  holders NUMERIC[];
   closing NUMERIC;
   appended NUMERIC;
   item RECORD;
@@ -108,14 +109,8 @@ BEGIN
         queued.consumer_recoveries,
         queued.consumer_deadline_queued_event
       FROM
-        consumer_queues AS queued
+        consumer_queues_unfinished (group_name, closed, TRUE) AS queued
         JOIN connections_closed AS recorded ON recorded.connection_id = queued.consumer_id
-      WHERE
-        queued.consumer_group_name = group_name
-        AND queued.consumer_id = ANY (closed)
-        AND queued.consumer_confirmed_queued_event IS NOT NULL
-        AND queued.consumer_finalized_queued_event IS NULL
-        AND queued.consumer_dead_lettered_queued_event IS NULL
       ORDER BY
         queued.event_id
     LOOP
@@ -132,30 +127,27 @@ BEGIN
   -- the limit, or with NO_RECOVERY, it is a dead letter (RFC 0057). A NULL limit, of the index
   -- builder, has no limit. Unconfirmed work did not start, so a passed deadline expires it
   -- later, as released work (RFC 0035).
-  FOR item IN
-    SELECT
-      queued.event_id,
-      queued.consumer_id,
-      queued.consumer_recoveries
-    FROM
-      consumer_queues AS queued
-      JOIN connections_closed AS recorded ON recorded.connection_id = queued.consumer_id
-    WHERE
-      queued.consumer_group_name = group_name
-      AND queued.consumer_id IS NOT NULL
-      AND queued.consumer_confirmed_queued_event IS NULL
-      AND queued.consumer_dead_lettered_queued_event IS NULL
-    ORDER BY
-      queued.event_id
-  LOOP
-    recovery := consumer_group_recovery (group_name, item.event_id);
-    appended := NULL;
-    CALL log_insert ('system consumer coordination', group_name, CASE WHEN recovery.recovery_mode <> 'NO_RECOVERY' AND (recovery.recovery_limit IS NULL OR item.consumer_recoveries < recovery.recovery_limit) THEN
-        'event recovered'
-      ELSE
-        'event dead-lettered'
-      END, '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (item.event_id), 'consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id)), appended);
-  END LOOP;
+  holders := consumer_queues_closed_holders (group_name);
+  IF holders IS NOT NULL THEN
+    FOR item IN
+      SELECT
+        queued.event_id,
+        queued.consumer_id,
+        queued.consumer_recoveries
+      FROM
+        consumer_queues_unfinished (group_name, holders, FALSE) AS queued
+      ORDER BY
+        queued.event_id
+    LOOP
+      recovery := consumer_group_recovery (group_name, item.event_id);
+      appended := NULL;
+      CALL log_insert ('system consumer coordination', group_name, CASE WHEN recovery.recovery_mode <> 'NO_RECOVERY' AND (recovery.recovery_limit IS NULL OR item.consumer_recoveries < recovery.recovery_limit) THEN
+          'event recovered'
+        ELSE
+          'event dead-lettered'
+        END, '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (item.event_id), 'consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id)), appended);
+    END LOOP;
+  END IF;
   RETURN closed;
 END;
 $$;

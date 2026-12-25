@@ -103,12 +103,7 @@ BEGIN
         (
           SELECT
           FROM
-            consumer_queues AS held
-          WHERE
-            held.consumer_group_name = registered.consumer_group_name
-            AND held.consumer_id = registered.consumer_id
-            AND held.consumer_finalized_queued_event IS NULL
-            AND held.consumer_dead_lettered_queued_event IS NULL
+            consumer_queues_unfinished (registered.consumer_group_name, ARRAY[registered.consumer_id])
         )
       ORDER BY
         registered.consumer_group_name
@@ -249,14 +244,14 @@ BEGIN
       e.event_id = listed.key::NUMERIC;
     -- Waiting work can be recovered work, so the notification gives its attempt number: one
     -- lookup of the key for each group (RFC 0057). A publication has no such lookup.
-    SELECT
-      pg_catalog.jsonb_object_agg(q.consumer_group_name, q.consumer_recoveries + 1) INTO attempts
-    FROM
-      pg_catalog.jsonb_object_keys(listed.value) AS chosen (consumer_group_name)
-      JOIN consumer_queues AS q ON q.consumer_group_name = chosen.consumer_group_name
-        AND q.event_id = listed.key::NUMERIC
-    WHERE
-      q.consumer_recoveries > 0;
+    attempts := consumer_queues_attempts
+    (
+      ARRAY
+      (
+        SELECT
+          pg_catalog.jsonb_object_keys(listed.value)
+      ), listed.key::NUMERIC
+    );
     CALL consumer_queues_notify (published.event_id, published.aggregate, published.root, published.event, published.version, published.event_body, listed.value, attempts);
   END LOOP;
   RETURN published_consumers;
