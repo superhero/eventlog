@@ -541,6 +541,29 @@ These facts from RFC 0036 change what the records above can claim.
   `seed_statistics_lost`. The values of "Proposed values" come from the pilot at `b2b72539`,
   so item 37 must check them at the new seeds before it uses them.
 
+### Test of the cause of the early stall (method set 2026-12-26, before the runs)
+
+RFC 0073 gives a possible cause: a session kept sequential scans of `consumer_queues` from an empty
+queue until the next analyze. It agrees with the stall in the first minutes, with the period of
+60 s and with the high CPU time for each event. This test asks only if that is the cause.
+
+- **Sides.** A is `fd79b95` (tag `run/channel-token-reference`), before RFC 0073. B is `090497d`
+  (tag `run/early-stall-b`), with it. The two have the same seed version. B also has the build
+  settings of RFC 0058, which add no work to a write path.
+- **Runs.** A, then B, alone on sds-01, one hold of 600 s each at 284/s, the rate of `cap21-m1`:
+  `bench <name> --profile capacity --only lifecycle-independent --writers 8 --rates 284
+  --control 101 --memory 1 --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice`.
+- **Measure.** The finalizations of each 10 s from 20 s after the start of the warm-up to the end of
+  the held span, against the 2,840 offered. A stall is two or more counts in a row below 2,130
+  (75 %).
+- **Reading.**
+  - A has a stall and B has none: the kept plans caused the stall.
+  - Both have a stall: they did not cause it alone. The item stays open.
+  - A has no stall: the test does not show the state, so it says nothing of the cause.
+- **No capacity claim.** The reference of S2 (4,392.8 µs) is from the old seeds and the old code, so
+  the verdict of a hold can be `disturbed` with no neighbor. A sweep needs new values from a pilot.
+  It comes after the consumer limits (RFC 0069), because they change the same path.
+
 ## What stays open
 
 - A lower bound of the sustainable capacity: the cause of the early stall, and a measured
