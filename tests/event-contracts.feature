@@ -546,8 +546,9 @@ Feature: Contracts
 
   Rule: An event body has a size limit (RFC 0034)
 
-    The limit is in bytes of the JSONB form of the body, before compression. The default is 1 MiB.
-    A structure event that replaces event_body_limit changes it. The append and publish entry
+    The limit is in bytes of the JSONB form of the body, before compression. The build
+    setting limits.event_body_bytes gives it (RFC 0058), with a default of 1 MiB. A structure event
+    that replaces event_body_limit changes it. The append and publish entry
     points check it. Structure events and the system's own appends are not limited.
 
     @pgtap:body-limit

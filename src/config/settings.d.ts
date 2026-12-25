@@ -1,8 +1,11 @@
 import type { ConnectionOptions } from 'node:tls';
 
-// The types of settings.js, for the TypeScript of the admin portal (RFC 0058).
+// The types of settings.js, for the TypeScript of the admin portal and of the tests (RFC 0058).
 
 export type SettingValue = string | number | boolean | null;
+
+// The object of a key: when its value is resolved.
+export type SettingObject = 'build' | 'runtime';
 
 export type SettingKind = 'CALL' | 'RUN' | 'SCHEDULE' | 'SERVER' | 'DATABASE' | 'PROCESS';
 
@@ -15,7 +18,8 @@ export interface SettingSpec
   maximum?: number;
   minLength?: number;
   pattern?: string;
-  'x-kind': SettingKind;
+  // Only a runtime key has a kind.
+  'x-kind'?: SettingKind;
   'x-secret'?: boolean;
   'x-job'?: string;
   'x-parameter'?: string;
@@ -25,6 +29,7 @@ export interface SettingSpec
 export interface SettingKey
 {
   key: string;
+  object: SettingObject;
   section: string;
   name: string;
   spec: SettingSpec;
@@ -38,7 +43,8 @@ export interface LoadedSettings
 }
 
 export const schema: unknown;
-export const defaults: Record<string, Record<string, SettingValue>>;
+export const defaults: Record<SettingObject, Record<string, Record<string, SettingValue>>>;
+export const settingObjects: SettingObject[];
 export const kinds: SettingKind[];
 export const eventKinds: SettingKind[];
 export const envPattern: RegExp;
@@ -50,14 +56,14 @@ export function valueTypes(spec: SettingSpec): string[];
 export function convertText(key: string, spec: SettingSpec, text: string): SettingValue;
 export function settingProblem(key: string, spec: SettingSpec, value: SettingValue): string | null;
 export function valueProblem(key: string, spec: SettingSpec, value: SettingValue): string | null;
-export function parseIni(text: string, file?: string): Record<string, Record<string, string>>;
+export function parseIni(text: string, file?: string): Record<string, unknown>;
 export function findConfigFile(env: string, root?: string): string | null;
-export function defaultValue(entry: { section: string; name: string; spec: SettingSpec }, named: string): SettingValue;
+export function defaultValue(entry: { object: SettingObject; section: string; name: string; spec: SettingSpec }, named: string): SettingValue;
 export function loadSettings(options?: {
   env?: string;
   environment?: Record<string, string | undefined>;
   root?: string;
-  select?: (entry: { key: string; spec: SettingSpec }) => boolean;
+  select?: (entry: { key: string; object: SettingObject; spec: SettingSpec }) => boolean;
 }): LoadedSettings;
 export function settingContract(key: string, spec: SettingSpec): object;
 export function settingBody(key: string, spec: SettingSpec, value: SettingValue): object;

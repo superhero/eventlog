@@ -2,9 +2,9 @@
 -- name: log_insert_and_queue_with_retry
 -- granted_to: publisher_log
 -- Raises every failure to the caller, and the server log records it (ADR B03). After a
--- deadlock or lock timeout, the publication runs again after a short pause, in up to three
--- attempts in total, before the error is raised. A serialization failure needs a new
--- transaction, so it is raised at once.
+-- deadlock or lock timeout, the publication runs again after a short pause, before the error is
+-- raised, as log_insert_with_retry does. A serialization failure needs a new transaction, so it
+-- is raised at once.
 CREATE PROCEDURE log_insert_and_queue_with_retry (aggregate TEXT, root TEXT, event TEXT, version TEXT, event_body JSONB, OUT event_id NUMERIC)
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -27,13 +27,13 @@ BEGIN
       RETURN;
     EXCEPTION
       WHEN deadlock_detected OR lock_not_available THEN
-        IF attempt >= 3 THEN
+        IF attempt >= build_setting ('writes.retry_attempts') THEN
           RAISE;
         END IF;
     END;
     attempt := attempt + 1;
     PERFORM
-      pg_catalog.pg_sleep(0.01 * attempt);
+      pg_catalog.pg_sleep(build_setting_seconds ('writes.retry_pause_ms') * attempt);
   END LOOP;
 END;
 $$;

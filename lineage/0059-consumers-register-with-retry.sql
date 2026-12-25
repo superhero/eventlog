@@ -25,13 +25,13 @@ BEGIN
       RETURN;
     EXCEPTION
       WHEN deadlock_detected OR lock_not_available THEN
-        IF attempt >= 3 THEN
+        IF attempt >= build_setting ('writes.retry_attempts') THEN
           RAISE;
         END IF;
     END;
     attempt := attempt + 1;
     PERFORM
-      pg_catalog.pg_sleep(0.01 * attempt);
+      pg_catalog.pg_sleep(build_setting_seconds ('writes.retry_pause_ms') * attempt);
   END LOOP;
 END;
 $$;

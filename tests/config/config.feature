@@ -75,7 +75,7 @@ Feature: The config commands
     Then the command prints "verify-full"
 
   Scenario: A config file that is not valid shows only its line, not its text
-    Given the file "config.qa.json" holds the text "{ \"pg\": { \"password\": \"qa-secret-in-file\", } }"
+    Given the file "config.qa.json" holds the text "{ \"runtime\": { \"pg\": { \"password\": \"qa-secret-in-file\", } } }"
     When the operator runs "config get pg.port --env qa"
     Then the command fails with a message that contains "config.qa.json: line 1 is not valid JSON"
     And the command does not print "qa-secret-in-file"
@@ -83,12 +83,19 @@ Feature: The config commands
   Scenario: A YAML file with a tag that the loader does not know prints no warning with its text
     Given the file "config.qa.yaml" holds:
       """
-      pg:
-        password: !vault qa-secret-tagged
+      runtime:
+        pg:
+          password: !vault qa-secret-tagged
       """
     When the operator runs "config get pg.port --env qa"
     Then the command succeeds
     And the command does not print "qa-secret-tagged"
+
+  Scenario: A config file of the old layout is refused, with the new place of each key
+    Given the file "config.qa.json" holds the text "{ \"pacer\": { \"run_length_seconds\": 50 }, \"pg\": { \"password\": \"qa-secret-old\" } }"
+    When the operator runs "config get pacer.run_length_seconds --env qa"
+    Then the command fails with a message that contains "Move pacer.run_length_seconds to runtime.pacer.run_length_seconds, pg.password to runtime.pg.password"
+    And the command does not print "qa-secret-old"
 
   Scenario: get refuses a key that is not in the schema
     When the operator runs "config get pacer.speed"
@@ -190,6 +197,13 @@ Feature: The config commands
     Then the file "config.qa.json" now sets "connection_watcher.interval_ms" to 2000
     And the file "config.qa.json" does not set "pacer.run_length_seconds"
 
+  Scenario: The wizard writes a build setting into the object build
+    When the operator answers the wizard for the environment "qa":
+      | key                | answer |
+      | limits.batch_items | 500    |
+    Then the file "config.qa.json" now sets "limits.batch_items" to 500
+    And the wizard printed "A build setting: a new build and a new database apply it." 4 times
+
   Scenario: The wizard asks again after an incorrect value
     When the operator answers the wizard for the environment "qa":
       | key                      | answer |
@@ -245,7 +259,7 @@ Feature: The config commands
     And the database has 1 more event for setting "pacer.run_length_seconds"
     And the database holds 50 for setting "pacer.run_length_seconds"
     When the configurator applies again
-    Then the command prints "config: the database has each value already"
+    Then the command prints "config: the database has each runtime value already"
     And the database has 0 more events for setting "pacer.run_length_seconds"
 
   Scenario: apply gives a removed key its default again
@@ -259,6 +273,16 @@ Feature: The config commands
     Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 55
     Then the command succeeds
     And the command does not print "cannot read the server parameters"
+
+  Scenario: apply reports a build setting that waits for a new build, and changes nothing for it
+    Given the configurator applies with the file "config.qa.json" that sets "limits.batch_items" to 500
+    Then the command succeeds
+    And the command prints "limits.batch_items: the config has 500, the database has 1000. The change is pending until a new build"
+    And the command prints "config: the database has each runtime value already"
+    And the database has 0 more events for setting "limits.batch_items"
+    When the key "limits.batch_items" is removed from "config.qa.json"
+    And the configurator applies again
+    Then the command does not print "pending until a new build"
 
   Scenario: apply refuses a login without writer_setting
     Given the writer applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50

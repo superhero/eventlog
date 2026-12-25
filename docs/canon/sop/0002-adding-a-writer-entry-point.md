@@ -30,8 +30,10 @@ retries transient failures and stays private to its role. A new entry point must
    - before the helper, CALLs `contract_reject_supplied_version(aggregate, event, body)`.
      Only a replay supplies a contract version (ADR B02);
    - catches only `deadlock_detected` (`40P01`) and `lock_not_available` (`55P03`). It
-     retries them up to three attempts, with `pg_sleep(0.01 * attempt)` between them, then
-     re-raises with `RAISE;`;
+     retries them up to the build setting `writes.retry_attempts` (3 by default), with a pause
+     from `writes.retry_pause_ms` (10 ms by default) times the number of the next attempt, then
+     re-raises with `RAISE;`. Copy the two placeholders `build_setting` and
+     `build_setting_seconds` as they are: the build writes the values (SOP 0016);
    - catches nothing else, so every other error reaches the caller unchanged. The server log
      records it (ADR B03). Do not store failures in a table.
 
@@ -54,5 +56,6 @@ retries transient failures and stays private to its role. A new entry point must
    a retried lock timeout, and denial for other roles. Use `tests/pgtap/` for behavior in
    one session (`tests/pgtap/write-retry.sql` for the retry) and `qa/write-api.js` for
    behavior seen from another session. A new entry point with a retry gets its count of three
-   attempts in `tests/pgtap/write-retry.sql`.
+   attempts (the default) in `tests/pgtap/write-retry.sql`, and one more file in the counts of
+   `qa/settings.test.js`.
 10. **Prepare the change** (SOP 0005).

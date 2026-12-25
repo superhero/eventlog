@@ -284,8 +284,10 @@ BUILD
 CONFIG (RFC 0058)
   make config [ENV=<env>] | ./config [--env=<env>]
       Applies the settings of ENV to the running database: one event for
-      each setting that differs, all in one transaction. Then it reports
-      each server and database parameter that differs from the config.
+      each runtime setting that differs, all in one transaction. Then it
+      reports each build setting, and each server and database parameter,
+      that differs from the config. A build setting changes only with a new
+      build (make all) and the setup of a new database.
       A value comes from its variable EVENTLOG_<SECTION>_<NAME> first, then
       from config.<env>.json, .yaml or .ini in the root, then from
       config.default.json. The login of pg.login needs writer_setting.
@@ -346,11 +348,13 @@ QUALITY
       Why: the feature files are the specification of the SDK, and they run.
       Needs the QA image from make images-qa, as check-integration does.
   make check-config
-      Runs the feature file tests/config/config.feature with Vitest: ./config
-      and the plans of make config and make up (make -n), get, env, the
-      wizard through stdin, and apply on one disposable PostgreSQL (RFC 0059).
-      When: after changing src/config, config.schema.json, ./config or the
-      targets that read the settings.
+      Runs the feature files in tests/config with Vitest: ./config and the
+      plans of make config and make up (make -n), get, env, the wizard
+      through stdin, and apply on one disposable PostgreSQL (RFC 0059).
+      build.feature builds with its own config, and starts a disposable
+      PostgreSQL from that build (RFC 0058).
+      When: after changing src/config, config.schema.json, build.js, ./config
+      or the targets that read the settings.
       Needs the QA image from make images-qa, as check-sdk does.
   make qa-build
       Builds build/ from config.default.json only, with no config file and

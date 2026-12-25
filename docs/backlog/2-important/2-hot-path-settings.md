@@ -8,6 +8,7 @@ object. The developer decided on 2026-12-21 that they are build settings (issue 
   runtime settings (2026-12-21)"
 - **Blocks:**
   - `remaining-settings`
+- **Started:** 2026-12-25
 - **Next step:** Build the objects and the render step R1 by RFC 0058, "Decisions of
   2026-12-24 (Claude Code)".
 - **Done when:**

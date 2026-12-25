@@ -18,7 +18,7 @@ import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, hold
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
 const deadline = Date.now() + options.maxSeconds * 1000;
-const structure = [...sqlFiles('sql'), ...sqlFiles('lineage'), ...sqlFiles('migrations'), ...readdirSync('src/plv8').filter(file => file.endsWith('.js')).map(file => `src/plv8/${file}`), 'Dockerfile', 'build.js', 'package-lock.json', 'config.schema.json', 'config.default.json', 'build/config.build.json'];
+const structure = [...sqlFiles('sql'), ...sqlFiles('lineage'), ...sqlFiles('migrations'), ...readdirSync('src/plv8').filter(file => file.endsWith('.js')).map(file => `src/plv8/${file}`), 'Dockerfile', 'build.js', 'src/config/render.js', 'package-lock.json', 'config.schema.json', 'config.default.json', 'build/config.build.json'];
 const fingerprint = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 // The settings are part of the structure: build/config.build.json holds the values that the setup
 // wrote (RFC 0058). Seeded databases are kept between runs (SOP 0006). Roles belong to the cluster, so each

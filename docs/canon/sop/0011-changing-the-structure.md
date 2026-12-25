@@ -57,6 +57,9 @@ replay rebuilds the structure. A change must keep that replay exact.
      `SELECT cron.unschedule ('<name>')`. The contracts are in `sql/9-init.sql`.
    - `granted_to`: optional, routines only. Roles, separated by commas.
    - Comments below the header become part of the definition. Keep them.
+   - A value that an operator can change is a placeholder, for example
+     `build_setting ('limits.batch_items')`. The build writes the literal into the definition
+     (SOP 0016, RFC 0058). The kernel has no placeholder.
 4. **Keep the order valid.** A table comes before an SQL-language function that reads it.
    A function comes before its trigger.
 5. **Do not add grants, revokes or search paths.** The projection revokes PUBLIC, sets

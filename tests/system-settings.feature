@@ -6,7 +6,9 @@ Feature: Settings
   The settings are the keys of config.schema.json, with their defaults in config.default.json
   (RFC 0058). A value comes from the variable EVENTLOG_<SECTION>_<NAME> first, then from the
   file config.<env>.json, .yaml or .ini in the root, then from the default. The kind of a key
-  tells how its value applies. The database holds the keys of the kinds CALL, RUN and SCHEDULE
+  tells how its value applies. The schema has two objects: build and runtime. A build setting
+  has no kind: the build writes its value into the definitions, as tests/config/build.feature
+  specifies. The database holds the keys of the kinds CALL, RUN and SCHEDULE
   as events of the aggregate "system setting", with one contract for each key.
 
   Rule: The database holds each setting of the kinds CALL, RUN and SCHEDULE
@@ -49,6 +51,30 @@ Feature: Settings
       And only writer_setting can run system_settings_change_with_retry and system_settings_read
       And a setting without a value is an error, not a silent default
 
+  Rule: The build writes each build setting into the definitions
+
+    @qa:settings
+    Scenario: Each build setting is a literal in the lineage files that read it
+      Given config.qa.json sets one build setting to another value
+      When the build renders the lineage
+      Then only the files that read the setting change
+      And no file has a placeholder or a constant in place of the setting
+
+    @qa:settings
+    Scenario: The build stops at a placeholder that it cannot replace
+      When a lineage file names a key that is not in the object build
+      Or it asks for the seconds of a key that is not in milliseconds
+      Then the build stops with an error that names the file and the key
+      And a text never becomes SQL
+
+    @qa:settings
+    Scenario: The definitions of a database show the build settings that wait for a new build
+      Given a database from a build with the defaults
+      When the config has another batch limit
+      Then the report gives both values, and says that the change is pending until a new build
+      When a routine is not the one of the lineage
+      Then the report says that it cannot find the value
+
   Rule: The loader takes each value from the first source that has it
 
     @qa:settings
@@ -85,8 +111,19 @@ Feature: Settings
       Then the loader stops with an error
 
     @qa:settings
+    Scenario: A config file of the old layout is refused with the new place of each key
+      Given config.qa.json has the section "pg" at the top level
+      Then the loader stops with an error that says to move "pg.port" to "runtime.pg.port"
+      When a build setting is in the object runtime, or in two places
+      Then the loader stops with an error that names its place
+
+    @qa:settings
     Scenario: The lint check keeps the schema, the defaults and the routines in agreement
       When a key has no default, or a default has no key
       Then make lint fails
       When a routine reads a setting that is not a key of a kind that the database holds
+      Then make lint fails
+      When no lineage file reads a build setting, or a kernel file reads one
+      Then make lint fails
+      When a build setting is a secret or a free text, or its key is also in runtime
       Then make lint fails
