@@ -88,12 +88,15 @@ export function planUpgrade({ lineage, stored, bodies, runtimeValues, settings, 
   }
 
   // A value that only config.default.json gives is not the decision of an operator, so it never
-  // replaces another value of the database: the config can be the one of another environment.
+  // replaces another value of the database: the config can be the one of another environment. The
+  // same applies to a value that is not known. A constant of an earlier release and a build value
+  // whose line changed look the same in the definitions, so the operator must confirm the value.
   for (const [key, found] of buildSettingsInDatabase(bodies))
   {
     const other = [...found].filter(value => value !== null && value !== settings[key]);
     if (other.length && sources[key] === 'config.default.json') problems.push(`${key}: the database has ${other.map(shown).join(' and ')}, and the config sets no value, so the build has the default ${shown(settings[key])}. Set the value that you want in the config, or in ${variableName(key)}`);
     else if (other.length) changes.push(`${key}: from ${other.map(shown).join(' and ')} to ${shown(settings[key])}`);
+    else if (unknown(found) && sources[key] === 'config.default.json') problems.push(`${key}: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is ${shown(settings[key])}. To confirm it, set the value in the config, or in ${variableName(key)}`);
     else if (unknown(found)) notes.push(`${key}: the value of the database is not known, because its routines are of another release. The build has ${shown(settings[key])}`);
   }
   return { problems, routines, changes, notes };

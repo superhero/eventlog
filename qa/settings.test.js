@@ -331,7 +331,20 @@ test('an upgrade finds a value of the operator also in a routine of an earlier r
   assert.match(old.find(({ body }) => body.name === 'event_body_limit').body.definition, /earlier release/u);
   assert.match(plan(old).problems[0], /^limits\.event_body_bytes: the database has 2048, and the config sets no value/u);
   const lost = edit(setup(), 'event_body_limit', body => ({ ...body, definition: body.definition.replace('1048576', '1048576 + 0') }));
-  assert.deepEqual(plan(lost).notes, ['limits.event_body_bytes: the value of the database is not known, because its routines are of another release. The build has 1048576']);
+  assert.match(plan(lost).problems[0], /^limits\.event_body_bytes: the value of the database is not known/u);
+});
+
+test('an upgrade stops for each value that it does not know, until the config confirms it', () =>
+{
+  const old = edit(setup(), 'connections_watch', body => ({ ...body, definition: body.definition.replace("59 * INTERVAL '1 second'", "INTERVAL '59 seconds'").replace("600 * INTERVAL '1 second'", "INTERVAL '10 minutes'") }));
+  const { problems, notes } = plan(old);
+  assert.deepEqual([problems, notes], [[
+    'connection_watcher.end_second: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is 59. To confirm it, set the value in the config, or in EVENTLOG_CONNECTION_WATCHER_END_SECOND',
+    'connection_watcher.run_log_seconds: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is 600. To confirm it, set the value in the config, or in EVENTLOG_CONNECTION_WATCHER_RUN_LOG_SECONDS',
+  ], []]);
+  assert.equal(plan(old, { connection_watcher: { end_second: 59 } }).problems.length, 1, 'each key needs its own value');
+  const confirmed = plan(old, { connection_watcher: { end_second: 59, run_log_seconds: 600 } });
+  assert.deepEqual([confirmed.problems, confirmed.routines.map(({ name }) => name), confirmed.notes.length], [[], ['connections_watch'], 2]);
 });
 
 test('an upgrade stops when a value of a moved key would be lost, until the routines no longer read it', () =>

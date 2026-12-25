@@ -307,8 +307,10 @@ CONFIG (RFC 0058)
       runtime settings.
       It changes only routines. When another object of the lineage is new or
       different, it stops and changes nothing (RFC 0030). It also stops when
-      the database has a value that the config does not set, so set each
-      build setting that is not the default. It does not compare sql/.
+      the database has a value that the config does not set, or a value that
+      it cannot find in a routine of an earlier release. The message gives
+      each such key: set it in the config, also when you want the default.
+      It does not compare sql/.
       The login of pg.login needs deriver_log, reader_aggregate and
       writer_setting.
       When: after a change of a build setting, on a database with data. Make

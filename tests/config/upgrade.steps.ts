@@ -103,6 +103,15 @@ Then('the job {string} has the schedule {string}', async (world: ConfigWorld, jo
   assert.deepEqual((await client(world).query('SELECT\n  schedule\nFROM\n  cron.job\nWHERE\n  jobname = $1;', [job])).rows, [{ schedule }]);
 });
 
+// The text of connections_watch before 2026-12-25, when the two values were constants.
+Given('its connection watcher is of an earlier release, with constants in place of its build settings', async (world: ConfigWorld) =>
+{
+  const source = (await client(world).query("SELECT\n  event_body ->> 'definition' AS definition\nFROM\n  log\nWHERE\n  aggregate = 'system derived behavior'\n  AND root = 'connections_watch';")).rows[0].definition as string;
+  const definition = source.replace(/^CREATE PROCEDURE/mu, 'CREATE OR REPLACE PROCEDURE').replace("59 * INTERVAL '1 second'", "INTERVAL '59 seconds'").replace("600 * INTERVAL '1 second'", "INTERVAL '10 minutes'");
+  assert.ok(definition.includes("INTERVAL '59 seconds'") && definition.includes("INTERVAL '10 minutes'"), 'the fixture routine has the constants');
+  await client(world).query("CALL log_insert_with_retry ('system derived behavior', 'connections_watch', 'routine replaced', '1.0', $1::JSONB, NULL);", [JSON.stringify({ name: 'connections_watch', definition })]);
+});
+
 // A database from before 2026-12-25 has the contract, the event and the row of the setting, and
 // consumer_group_recovery reads the row. The fixture gets them by the same private entry points.
 Given('its closures read {string} at run time, and the operator set it to {string}', async (world: ConfigWorld, setting: string, value: string) =>

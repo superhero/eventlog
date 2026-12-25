@@ -1278,6 +1278,9 @@ from data only, so a test of the plan needs no database.
 4. Each reason to stop comes before the first append. The message gives all of them together:
    - a build value of the database is different, and only `config.default.json` gives the new
      one. So a config that does not know the value of the operator cannot replace it;
+   - a build value of the database is not known, and only `config.default.json` gives the new one.
+     The message gives each such key and its default. The operator sets the key in the config or
+     in its variable to confirm the value. Then the step goes on, and prints a note;
    - a routine of the database reads a moved key at run time, and its stored value is different
      from the build ("Identity and migration", recommendation 4). The message gives both values.
      After the upgrade no routine reads the key, so the old value does not stop a later change;
@@ -1295,10 +1298,15 @@ at most about one minute.
 
 - It does not compare the kernel (`sql/`), or a contract whose range changed. RFC 0030 has the open
   design for these, and for new objects.
-- A value is not known when the line that holds it changed in each routine that reads the key. The
-  step then prints a note and goes on, because a value that was a constant in the earlier release is
-  the usual cause. A later release that changes such a line can thus lose a value of an operator
-  with only a note. The person who changes the line must check this.
+- A value is not known when the line that holds it changed in each routine that reads the key.
+  Then the step stops, until the config sets the key (review of 2026-12-25). It cannot tell such a
+  value from a key that is new in the release. The definitions show only text: a constant of an
+  earlier release and a build value whose line changed look the same, and no event records the
+  build values. So the step stops for a new key too.
+- When one routine gives the value and another does not, the known value counts, because one build
+  writes the same value into each routine.
+- The step does not check that a value in the config is the one of the earlier release. The operator
+  confirms it.
 
 ### Definitions at the defaults, compared with `c3b3d30`
 
@@ -1343,18 +1351,26 @@ The 8 list reads are `aggregate_read_events`, `aggregate_read_roots`,
 Claude Code ran it by hand on 2026-12-25. The operator of the old database set
 `recovery.default_limit` to 7.
 
-1. An upgrade with no config stopped, and gave 7 and 3. No definition changed.
-2. With `EVENTLOG_RECOVERY_DEFAULT_LIMIT=7`, the upgrade replaced 16 routines, and a group with no
-   match had the limit 7. It printed that 5 former constants are not known.
+1. An upgrade with the defaults, which set no key, stopped with exit 1. It gave the 5 former
+   constants whose lines changed: `connection_watcher.end_second`, the three `run_log_seconds` and
+   `index_builder.build_interval_seconds`. It also gave the values 7 and 3 of the moved key. No
+   definition changed. Without the change of the operator, it gave only the 5 keys.
+2. With the 5 keys at their defaults in variables, it still stopped for the moved key. With
+   `EVENTLOG_RECOVERY_DEFAULT_LIMIT=7` too, the upgrade replaced 16 routines, and a group with no
+   match had the limit 7.
 3. An upgrade with 3 replaced 4 routines. Then each definition, owner, grant, column, index, trigger
    and job was equal to a new database, and each routine had its old OID.
-4. A change of `recovery.default_limit` with `system_settings_change_with_retry` failed with 22023.
+4. A second database of the start commit, with no change of an operator and the 5 keys at their
+   defaults, got 15 `routine replaced` events. Then it was equal to a new database. The next
+   upgrade with no config found nothing to change.
+5. A change of `recovery.default_limit` with `system_settings_change_with_retry` failed with 22023.
 
 **Mutations.** Each one made the named test fail, and was undone:
 
 - no stop for a value that the config does not set, no stop for a moved key, an upgrade that
   replaces each routine, and an upgrade that writes the default of a runtime setting
   (`tests/config/upgrade.feature`; the first three also in `qa/settings.test.js`);
+- no stop for a value that is not known (`tests/config/upgrade.feature`, `qa/settings.test.js`);
 - no stop for a changed table or job, no stop for a missing grant, a comparison that counts the
   outer comments, and no value from a routine of another release (`qa/settings.test.js`);
 - a lowest value of 1 for `limits.read_rows`, and a portal that asks for one row too many

@@ -71,6 +71,21 @@ Feature: The upgrade of the definitions
     When the group "qa later" subscribes without a mode or a limit
     Then the group "qa later" has the mode "DLQ_RECOVERY" and the limit 3
 
+  Scenario: An upgrade stops when it does not know a value, until the config confirms it
+    Given a fixture database starts from the build of the environment "qa"
+    And its connection watcher is of an earlier release, with constants in place of its build settings
+    When the upgrader upgrades the fixture database to the environment "next"
+    Then the command fails with a message that contains "connection_watcher.end_second: the value of the database is not known, because its routines are of another release, and the config sets no value. The default is 59. To confirm it, set the value in the config, or in EVENTLOG_CONNECTION_WATCHER_END_SECOND"
+    And the command fails with a message that contains "connection_watcher.run_log_seconds: the value of the database is not known"
+    And the upgrade changed no definition and appended no event
+    When the file "config.next.json" sets "connection_watcher.end_second" to 58
+    And the file "config.next.json" sets "connection_watcher.run_log_seconds" to 600
+    And the upgrader upgrades the fixture database again
+    Then the command prints "upgrade: connection_watcher.end_second: the value of the database is not known, because its routines are of another release. The build has 58"
+    And only these definitions are different from the default database:
+      | routine           |
+      | connections_watch |
+
   Scenario: A login without the roles of an upgrade changes nothing
     Given a fixture database starts from the build of the environment "qa"
     And the file "config.next.json" sets "limits.batch_items" to 3

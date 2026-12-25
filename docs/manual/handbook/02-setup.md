@@ -303,6 +303,10 @@ The upgrade stops, and changes nothing, in these conditions:
 
 - **The config does not set a value of the database.** The event database has a build value that
   is not the default, and the config does not set the key. The message gives the value.
+- **The value of the event database is not known.** The routines are of an earlier release, and
+  their text does not give the value, for example because it was a constant. The message gives
+  each such key and its default. To confirm a value, set the key in the config, also when you want
+  the default. Compare it with the earlier release first.
 - **A runtime setting is a build setting now.** The event database has a value from an earlier
   release, for example of `recovery.default_mode`, and the build has another value. Set the
   value of the event database in the object `build`, then upgrade.
@@ -310,8 +314,7 @@ The upgrade stops, and changes nothing, in these conditions:
   index.
 
 > [!WARNING]
-> The upgrade compares only the lineage. It does not find a change of the kernel. If the message
-> says that a value is not known, compare the value with the earlier release.
+> The upgrade compares only the lineage. It does not find a change of the kernel.
 
 > [!NOTE]
 > The build and `make config` refuse a config file with the sections at the top level, for

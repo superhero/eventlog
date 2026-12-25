@@ -109,6 +109,14 @@ Feature: Settings
       Then the plan has no change, and gives both values
 
     @qa:settings
+    Scenario: The plan stops when it does not know a value of the database
+      Given a routine of an earlier release has no line that gives the value of a build setting
+      When the config does not set the key
+      Then the plan has no change, and gives each such key with its default
+      When the config sets the key
+      Then the plan replaces the routine, with a note
+
+    @qa:settings
     Scenario: The plan stops at a change that is not a routine
       When a table, an index, a trigger, a job, a grant or a runtime setting is new or different
       Then the plan names it
