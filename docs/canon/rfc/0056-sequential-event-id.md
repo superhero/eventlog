@@ -1125,10 +1125,12 @@ the pilot and the reference against the same mean of the old side:
   between two levels from run to run, on each side. In the reference alone, the cells with patterns
   and with a large body cost about 10 to 11 % more.
 - **Cause, in part:** the choice of the consumer (`lineage/0027`) reads the whole queue when
-  `consumer_queues` was analyzed while it was empty. This is an older defect (item
-  `queue-plans-after-empty-analyze`). A comparison of a `NUMERIC` costs more than of a UUID, so the
-  same scan is slower: in `publish-patterns-100` the statement takes 0.50 ms against 0.31 ms. With
-  an index plan, this part goes away. The rest is not explained.
+  `consumer_queues` was analyzed while it was empty. This is an older defect (RFC 0073). A
+  comparison of a `NUMERIC` costs more than of a UUID, so the same scan is slower: in
+  `publish-patterns-100` the statement takes 0.50 ms against 0.31 ms. With an index plan, this
+  part goes away. The rest is not explained.
+- RFC 0073 removed these scans on the same day. The churn cells then cost 32 to 40 % less
+  (`publish-churn-1000`) and 23 to 34 % less (`publish-churn-100000`).
 - The statistics read at 4 writers has 60 statement timeouts, as on both sides of step 3.
 
 ### Questions for the developer (build, 2026-12-22)

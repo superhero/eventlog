@@ -1,7 +1,7 @@
 # RFC 0073: Queue plans after an analyze of an empty queue
 
-2026-12-25 · Claude Code, not reviewed by the developer · Outcome: built. The benchmark is not run.
-Its method and limits are set below, before any run
+2026-12-25 · Claude Code, not reviewed by the developer · Outcome: built and merged. The
+benchmark passed each limit that was set before the runs
 
 ## Job
 
@@ -271,6 +271,50 @@ seeds and the smokes: unknown, because no run gives the time for these cells. AI
 | Storage  | none                                     | two new volumes: unknown      | unknown      |
 | Time     | 40 minutes for each run                  | 9 minutes for each run        | unknown      |
 | I/O      | none                                     | one WAL flush for each commit | unknown      |
+
+## Results (2026-12-25)
+
+**Pass: Q1 to Q6.** Two smokes, then A, B, B, A, from 23:01 to 23:36 (local time) on sds-01, with the
+commands above. A is `c3b3d30`, and B is `9bbea34` (tag `run/queue-plans-b`). Receipts: `007e9d05`
+(`qp-a-1`), `57b9d4f8` (`qp-b-1`), `47815cce` (`qp-b-2`) and `b4e1c869` (`qp-a-2`).
+
+The median CPU for each event, in µs:
+
+| Group   | Cell                       | 1 writer: A / B, ratio | 4 writers: A / B, ratio |
+| ------- | -------------------------- | ---------------------- | ----------------------- |
+| Effect  | `publish-patterns-100`     | 2691 / 2053, 0.76      | 4522 / 2910, 0.64       |
+| Effect  | `publish-large-body`       | 2758 / 2128, 0.77      | 4583 / 2981, 0.65       |
+| Effect  | `publish-churn-1000`       | 3020 / 2068, 0.68      | 4890 / 2939, 0.60       |
+| Effect  | `publish-churn-100000`     | 3021 / 2336, 0.77      | 4887 / 3233, 0.66       |
+| Churn   | `lifecycle-churn-100000`   | 2650 / 2475, 0.93      | 3917 / 3625, 0.93       |
+| Control | `publish-single-group`     | 2037 / 2054, 1.01      | 2841 / 2778, 0.98       |
+| Control | `publish-fanout`           | 6290 / 6331, 1.01      | 7592 / 7501, 0.99       |
+| Control | `publish-patterns-10000`   | 2033 / 2050, 1.01      | 2842 / 2778, 0.98       |
+| Control | `publish-history-1000`     | 2045 / 2070, 1.01      | 2831 / 2776, 0.98       |
+| Control | `lifecycle-history-1000`   | 2180 / 2201, 1.01      | 3214 / 3169, 0.99       |
+| Risk    | `lifecycle-independent`    | 2808 / 2435, 0.87      | 4374 / 3576, 0.82       |
+| Host    | `publish-no-subscriptions` | 270 / 272, 1.01        | 396 / 396, 1.00         |
+
+- **Q1:** each run is complete, `alone`, `reserved` at the start and the end, with no problem, no
+  lost statistics and no error.
+- **Q2:** `reltuples` was 0 before each window of the effect, churn and risk cells. Side A had 13,699
+  to 36,261 sequential scans of the queue in each sample of the effect and churn cells.
+- **Q3:** 1.008 and 1.001.
+- **Q4:** side B had at most 5 sequential scans in a sample, and the plans of `qp-smoke-b` have none
+  on `consumer_queues` (`qp-smoke-a` has 48).
+- **Q5:** the largest ratio is 0.773.
+- **Q6:** the largest ratio is 1.012. At 1 writer, the controls cost about 1 % more, and at 4
+  writers 1 to 2 % less.
+- **Rate:** the effect cells commit 1.27 to 1.46 times as many events each second.
+- **Deviation:** `lifecycle-independent` runs one time in each run, so each side has 2 samples and
+  not 6, and each run has 68 measurements and not 72. The samples of a side are within 0.5 %.
+
+**What it means for the `NUMERIC` key (RFC 0056).** The higher cost of the cells with a churned queue
+came with these scans. `publish-churn-1000` at 1 writer now takes 2,068 µs, against 2,643 µs with the
+`UUID` key and the scans (`main-2026-12-23b`). These are different runs, so this is a fact, not a
+verdict.
+
+**Resources.** Each measured run took 7.5 minutes, and each smoke 2 minutes.
 
 ## Open
 
