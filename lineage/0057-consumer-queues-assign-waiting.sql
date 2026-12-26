@@ -31,6 +31,10 @@
 -- whole group reduce the allowance, together with the pace. The limits of each consumer decide which
 -- consumers are eligible (consumer_queues_select_limited). A consumer can then get more than
 -- one event in one call, so the closed consumers are kept apart from the chosen ones.
+-- With one unconfirmed event for each consumer, a consumer gets at most one event in one call. A
+-- consumer never holds more than its group. So when the group also holds less unfinished work than
+-- the limit of one consumer, no consumer can pass that limit. The choice is then the choice of a
+-- group with no limits, which does not count the work of each consumer again.
 CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id NUMERIC DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
   RETURNS JSONB
   LANGUAGE plpgsql
@@ -73,6 +77,11 @@ DECLARE
   allowance BIGINT;
   -- The limits of the group. Each value is null when the group has no limits.
   limits RECORD;
+  -- The unfinished work of the group before the choices of this call, at least up to its limit.
+  -- Null when group_unfinished is not set, or when no work waits.
+  held BIGINT;
+  -- True when the limits of each consumer can decide the choice.
+  limited_choice BOOLEAN;
 BEGIN
   FOR group_name IN
     SELECT DISTINCT
@@ -128,6 +137,7 @@ BEGIN
     -- clock, not the transaction start. A group without a row is not paced, and the update
     -- changes nothing.
     allowance := NULL;
+    held := NULL;
     UPDATE
       consumer_group_paces AS paced
     SET
@@ -164,25 +174,31 @@ BEGIN
         limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
       WHERE
         limited.consumer_group_name = group_name;
-      -- The counts are not necessary when no work waits, as after most finalizations. LEAST
-      -- leaves out a null, so a limit that is not set changes nothing.
+      -- The counts are not necessary when no work waits, as after most confirmations. LEAST
+      -- leaves out a null, so a limit that is not set changes nothing. The unconfirmed work is
+      -- counted one time, up to the larger of its two limits.
       IF consumer_first OR clock IS NOT NULL OR consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
-        IF limits.limit_group_unconfirmed IS NOT NULL THEN
-          allowance := LEAST (allowance, limits.limit_group_unconfirmed - consumer_queues_held (group_name, FALSE, limits.limit_group_unconfirmed));
-        END IF;
-        IF limits.limit_group_unfinished IS NOT NULL THEN
-          allowance := LEAST (allowance, limits.limit_group_unfinished - consumer_queues_held (group_name, FALSE, limits.limit_group_unfinished) - consumer_queues_held (group_name, TRUE, limits.limit_group_unfinished));
+        IF COALESCE(limits.limit_group_unconfirmed, limits.limit_group_unfinished) IS NOT NULL THEN
+          SELECT
+            LEAST (allowance, limits.limit_group_unconfirmed - counted.unconfirmed, limits.limit_group_unfinished - counted.unconfirmed - counted.ongoing),
+            CASE WHEN limits.limit_group_unfinished IS NOT NULL THEN
+              counted.unconfirmed + counted.ongoing
+            END INTO allowance,
+            held
+          FROM
+            consumer_queues_held (group_name, GREATEST (limits.limit_group_unconfirmed, limits.limit_group_unfinished), limits.limit_group_unfinished) AS counted;
         END IF;
       END IF;
     END IF;
+    limited_choice := limits.limit_consumer_unconfirmed > 1 OR (limits.limit_consumer_unfinished IS NOT NULL AND COALESCE(held >= limits.limit_consumer_unfinished, TRUE));
     LOOP
       -- The choices of this call count too, the published event's as well.
       EXIT WHEN allowance <= 0;
       IF consumer_first THEN
-        selected := CASE WHEN limits.limit_consumer_unconfirmed IS NULL THEN
-          consumer_queues_select_consumer (group_name, chosen_consumers)
-        ELSE
+        selected := CASE WHEN limited_choice THEN
           consumer_queues_select_limited (group_name, closed_consumers, chosen_consumers, limits.limit_consumer_unconfirmed, limits.limit_consumer_unfinished)
+        ELSE
+          consumer_queues_select_consumer (group_name, chosen_consumers)
         END;
         EXIT WHEN selected IS NULL;
       END IF;
@@ -247,10 +263,10 @@ BEGIN
       END IF;
       EXIT WHEN waiting IS NULL;
       IF NOT consumer_first THEN
-        selected := CASE WHEN limits.limit_consumer_unconfirmed IS NULL THEN
-          consumer_queues_select_consumer (group_name, chosen_consumers)
-        ELSE
+        selected := CASE WHEN limited_choice THEN
           consumer_queues_select_limited (group_name, closed_consumers, chosen_consumers, limits.limit_consumer_unconfirmed, limits.limit_consumer_unfinished)
+        ELSE
+          consumer_queues_select_consumer (group_name, chosen_consumers)
         END;
         EXIT WHEN selected IS NULL;
       END IF;
