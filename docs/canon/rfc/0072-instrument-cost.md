@@ -727,7 +727,7 @@ separates them:
 | `instrument-idle-2026-12-23a`       | 4 windows, 11 to 12 ms, 2.66 to 3.34 GHz   | 8 windows, 20 to 26 ms, 1.89 to 2.22 GHz  |
 | `instrument-idle-pilot-2026-12-23a` | 6 windows, 6.3 to 7.0 ms, 4.67 to 4.69 GHz | 12 windows, 21 to 26 ms, 1.79 to 2.37 GHz |
 
-These runs used the pair `7,15`. In the pilot, the low level is exactly the 6 rows in which the
+These runs used the pair `4,12`. In the pilot, the low level is exactly the 6 rows in which the
 synthetic neighbor ran in each window, on the other core `6,14`. So work on another core
 increases the frequency of the run core, and the same work then uses about a third of the CPU
 time. A CPU share of short, rare work is thus a property of the work and of the state of the
