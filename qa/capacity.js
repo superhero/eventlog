@@ -764,6 +764,10 @@ async function cronDatabase(name)
   const before = report.environment.start && !report.environment.end ? await environment() : null;
   await admin.end();
   await container.restart();
+  // Docker can give the container another bridge address at a restart, when another container
+  // started or stopped since. The old address then has no server, or the server of another run.
+  bridgeHost = null;
+  report.environment.database_path = await decideDatabasePath();
   await connectAdmin();
   if (before) report.environment.restarts.push({ before, after: await environment() });
 }
