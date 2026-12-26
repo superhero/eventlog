@@ -2,7 +2,8 @@
 
 2026-12-22 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is I/O-sensitive).
 S is memory-sensitive by R5, but two causes that are not the memory size explain it. L is
-inconclusive. New rules for L, S and a cell of 10,000,000 rows (2026-12-26), not run yet
+inconclusive. The cell of 10,000,000 rows is I/O-sensitive too (2026-12-26), and the second look at
+S stopped with no valid set. L runs again
 
 ## Job
 
@@ -675,6 +676,44 @@ A set that runs again has `r` at the end of each name.
 | Set L       | 52 minutes                                          | 380 to 474 s before, and 44 more rounds of about 6 s: 11 to 13 minutes a run |
 | Set S       | 45 minutes                                          | 552 to 602 s before, and a vacuum in each round                              |
 | Second sets | up to 107 minutes                                   | Only by R4                                                                   |
+
+### Result of set H (2026-12-26): I/O-sensitive, the reference keeps 1 GiB
+
+Commit `62a745b`, receipts `0b634214`, `391d6886`, `35915b60` and `d6b6cdf0`, each `alone`, with no
+environment problem, no flag and no built template. The rates are committed events each second.
+
+| Writers | A1    | B1    | B2    | A2    | E1    | E2    | N_A   | N_B   | Result          |
+| ------- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | --------------- |
+| 1       | 412.8 | 410.2 | 408.8 | 410.4 | 0.994 | 0.996 | 0.994 | 0.997 | equally fit, R2 |
+| 2       | 356.2 | 350.8 | 350.4 | 351.6 | 0.985 | 0.997 | 0.987 | 0.999 | equally fit, R2 |
+| 4       | 479.6 | 475.4 | 478.8 | 480.8 | 0.991 | 0.996 | 1.003 | 1.007 | equally fit, R2 |
+
+| Run | Memory | File refaults | Read    | Written | I/O stall | Memory stall | OOM kills |
+| --- | ------ | ------------- | ------- | ------- | --------- | ------------ | --------- |
+| A1  | 1 GiB  | 6,587,634     | 32.1 GB | 20.5 GB | 32.7 %    | 2.3 %        | 0         |
+| B1  | 4 GiB  | 6,171,800     | 25.8 GB | 20.5 GB | 29.2 %    | 1.3 %        | 0         |
+| B2  | 4 GiB  | 5,627,625     | 23.1 GB | 20.5 GB | 28.0 %    | 1.0 %        | 0         |
+| A2  | 1 GiB  | 6,718,401     | 27.5 GB | 20.5 GB | 32.8 %    | 2.3 %        | 0         |
+
+- **Class: I/O-sensitive.** Each measure is equally fit, and the I/O stall is above 2 % in each run.
+  The stall is of the whole run, with each copy of the template, not of the windows alone.
+- **Decision:** the capacity reference keeps 1 GiB. The limit "no cell of 10,000,000 rows was
+  measured in a capacity run" is removed for a publication with that history. The list reads of
+  this size are not measured.
+
+### Result of set S (2026-12-26): not valid, and stopped
+
+Run B1 (`mem-s2-b1-2026-12-26`, receipt `c0870208`) is not valid by V7, so the set ended.
+
+- **V4 passes:** 0.998 (item), 1.000 (confirm) and 1.000 (tax).
+- **V7 fails:** in the tax part, one of the 40 rounds of `without` read 147 blocks of the queue for
+  each item, and the other 39 read 294 to 323. The largest over the smallest is 2.19 (limit 1.15).
+  The item part has 1.06. The time of that round is 2 % below the median.
+- **Cause: not known.** It is possible that the vacuum before the round removed pages of an index,
+  so the searches read fewer blocks until the index grew again. No record shows it.
+- **Decision: no second set.** V7 needs the cause first, and the limit does not change after a run.
+  The set has the lowest value of the three ("Is it worth its runtime?"): no open decision uses S. The
+  class "memory-sensitive by R5" stays a record, and is no evidence for a memory size.
 
 ### Not verified
 
