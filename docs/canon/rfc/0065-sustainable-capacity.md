@@ -599,8 +599,33 @@ hold, so each side has two holds of 284/s.
 - **Claim:** only a lower bound for `lifecycle-independent`, by "Rules for a claim". The consumer
   limits (RFC 0069) change the same path, so the value is of this commit.
 
+#### Result of the measured sweep (2026-12-26)
+
+**Lower bound: 344 events/s** for `lifecycle-independent`, 8 writers, on the database CPUs `4,12`
+(one core, two threads) with 1 GiB. The limit of the run is `database`. Run `sustainable-sweep` (receipt
+`8f7ab094`), commit `8d43bfb`, seed version `1b76426e`, 61 minutes. Status `complete`, no
+environment problem, no hold disturbed, no flag, S2 0.020 to 0.028.
+
+| Hold (events/s)  | Result   | Finalizations/s | Finalization p99 | Commit p99 | CPU of 2 | CPU for each event |
+| ---------------- | -------- | --------------- | ---------------- | ---------- | -------- | ------------------ |
+| 203              | held     | 203.0           | 13 ms            | 6 ms       | 0.63     | 3,110 µs           |
+| 284              | held     | 284.0           | 62 ms            | 24 ms      | 0.95     | 3,338 µs           |
+| 344              | held     | 344.0           | 477 ms           | 38 ms      | 1.35     | 3,925 µs           |
+| 405              | not held | 342.0           | 95,177 ms        | 54 ms      | 1.88     | 4,635 µs           |
+| 344, second hold | held     | 344.0           | 523 ms           | 40 ms      | 1.35     | 3,914 µs           |
+
+- No hold has an early stall. The CPU for each event at 284/s is 1.07 times that at 203/s
+  (`cap21-m1`: 2.2 times the pilot holds at 203/s).
+- At 405/s the database accepts each commit, with no drop. Only the consumers fall behind:
+  the open work grows by 16 % of the offered rate, and 32,942 events are not finalized after the
+  drain. The writers get no signal of this. The limits of RFC 0069 are for this state.
+- The run gives no maximum: the limit is between 344 and 405/s. 486/s did not run, because the
+  sweep stops at the first hold that is not held.
+- The claim is for this commit, this workload and these CPUs only.
+
 ## What stays open
 
-- A lower bound of the sustainable capacity: the cause of the early stall, and a measured
-  sweep from `0.5K` (backlog item `capacity-early-stall`).
+- Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
+  (backlog item `queue-plan-steady-cost`).
+- The sweep again after the consumer limits (RFC 0069).
 - The compare of reports from different profiles (issue #14) is a separate topic.
