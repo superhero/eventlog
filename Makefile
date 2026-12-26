@@ -695,6 +695,11 @@ PERFORMANCE
                        events, against the earlier read of the queue rows
                        and against statistics_read_events, on a log of 14
                        days (RFC 0069); only with STEP
+        idempotent-probe-plan
+                       the plan of the idempotent probe: the default plan cache
+                       against a forced generic plan and a statement form with
+                       a small estimate, at 0, 100, 500 and 1000 other
+                       aggregates (RFC 0057); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 8.2 hours on reserved
       CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
@@ -717,6 +722,8 @@ PERFORMANCE
       ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
       SIZES sets the log sizes in millions of events (default 1,10): integers
       from 1 to 10. pace-read takes one such size (default 10). For
+      idempotent-probe-plan, SIZES sets the numbers of other aggregates after
+      0 (default 100,500,1000), and SIZES=0 runs only 0. For
       plv8-memory, SIZES sets the operations of each session in thousands
       (default 200): one integer from 1 to 1000. SESSIONS runs only the
       named sessions of plv8-memory, with no cost and no probes.
