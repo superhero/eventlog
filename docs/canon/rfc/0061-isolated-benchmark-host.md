@@ -330,8 +330,8 @@ the date that it names:
   of the Docker daemons: open (M13).
 - The cost of each instrument (issue #17): done for the reads of the counters (RFC 0072,
   2026-12-23). Each run with `CPUSET` uses the `host` collector (SOP 0019), and each edge read
-  of a measured span uses it. The busy cell did not confirm `host` (item
-  `instrument-busy-control`). The event loop monitor and `pg_stat_statements` are not
+  of a measured span uses it. The busy cell confirmed `host` on 2026-12-26.
+  The event loop monitor and `pg_stat_statements` are not
   measured (item `capacity-monitor-cost`).
 
 ### Method changes
