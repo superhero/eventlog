@@ -4866,8 +4866,12 @@ WHERE
     await client.query("VACUUM ANALYZE consumers;");
     await client.query("SET synchronous_commit = OFF;");
     await client.query(backpressureProcedure);
-    // The dead entries that the counts read. Autovacuum is off, and a design with no limits never reads
-    // the index of the ongoing work of the group, so its dead entries stay there.
+    // Autovacuum is off, and a design with no limits never reads the indexes of the work of the group,
+    // so its dead entries stay there, and the next counts read them. So each round starts with a vacuum.
+    const vacuum = async () =>
+    {
+      for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`VACUUM (INDEX_CLEANUP ON) ${table};`);
+    };
     const sizesOf = async () => (await client.query("SELECT\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_group')::INTEGER AS ongoing_group,\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_consumer')::INTEGER AS ongoing_consumer,\n  pg_catalog.pg_relation_size('consumer_queues_unconfirmed_group')::INTEGER AS unconfirmed_group,\n  pg_catalog.pg_relation_size('consumer_group_limits')::INTEGER AS limits;")).rows[0];
     const bytes = { start: await sizesOf() };
     for (const part of names) rounds[`cost_${part}`] = Object.fromEntries(Object.keys(designs).map(name => [name, []]));
@@ -4877,6 +4881,7 @@ WHERE
       {
         const { routines, limited, old } = designs[name];
         await client.query(routines);
+        await vacuum();
         await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000, 0, $2);", [group, ongoing]);
         await client.query("UPDATE\n  consumers\nSET\n  qa_unconfirmed = 0,\n  qa_ongoing = $2\nWHERE\n  consumer_group_name = $1;", [group, ongoing]);
         if (!limited) await client.query("DELETE FROM consumer_group_limits;");
@@ -4889,9 +4894,9 @@ WHERE
       }
     }
     bytes.end = await sizesOf();
-    // Only the lineage, from a queue with no dead entries: this shows if its own work makes it slower.
+    // Only the lineage, with no vacuum between its rounds: this shows if its own work makes it slower.
     await client.query(designs.lineage.routines);
-    for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`VACUUM ANALYZE ${table};`);
+    await vacuum();
     await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000, 0, $2);", [group, ongoing]);
     bytes.steady_start = await sizesOf();
     const steady = [];
