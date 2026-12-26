@@ -122,6 +122,18 @@ test('the rows of a cell: the rows alone, or whole balanced sets of each neighbo
   assert.equal(rowModes('busy', '6,14').filter(mode => mode === 'on-control').length, 12);
 });
 
+test('a pilot of quiet rows has only whole balanced sets, and no neighbor', async () =>
+{
+  const { quietRows, rowModes } = await import('./instrument-steps.js');
+  assert.equal(quietRows(null, null), null);
+  assert.equal(quietRows(null, '6,14'), null);
+  assert.equal(quietRows([12], null), 12);
+  assert.deepEqual(rowModes('busy', null, 12), Array(12).fill(null));
+  // Each side of a whole set of 6 rows, no row, and two numbers.
+  for (const sizes of [[11], [13], [], [6, 12]]) assert.throws(() => quietRows(sizes, null), /a multiple of 6/);
+  assert.throws(() => quietRows([12], '6,14'), /with a neighbor are fixed/);
+});
+
 test('the summary of a cell gives each state its differences and outcome, with K for the control', async () =>
 {
   const { cellSummary } = await import('./instrument-steps.js');
