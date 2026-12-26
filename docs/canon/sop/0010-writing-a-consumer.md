@@ -178,8 +178,15 @@ every payload form it can be sent.
 
      ```sql
      CALL log_insert_with_retry('system consumer coordination', 'billing', 'consumer group limited', '1.0',
-       '{"consumer_group_name": "billing", "consumer_ongoing": 4, "consumer_unfinished": 5}'::JSONB, NULL);
+       '{"consumer_group_name": "billing", "consumer_ongoing": 4}'::JSONB, NULL);
      ```
+
+     This is the recommended configuration for a consumer that processes 4 events at the same
+     time: `consumer_ongoing` at the number of events that it can process, and no other value. The
+     consumer then has at most one more event ready. In the benchmark of RFC 0069, that event gave
+     6 % more use of the consumer with short work, and more ready events gave no gain. The limit
+     costs 4 % to 36 % more database CPU for each event. A consumer that surely keeps to its own
+     number does not need it.
 
      When a limit of the ongoing work is full, a confirmation raises SQLSTATE 53400 and stores
      nothing. The event stays with the consumer. Do not start its work. Confirm it again after

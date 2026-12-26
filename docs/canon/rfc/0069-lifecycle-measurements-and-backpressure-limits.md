@@ -2,7 +2,7 @@
 
 2026-12-22 · Developer and Claude Code · Outcome: measurements built (issue #24); the
 backpressure limits decided (2026-12-24) and built (2026-12-26) by Claude Code (issues #25 and #26),
-and their benchmark is open
+and the recommended limits come from a benchmark (2026-12-26)
 
 ## Job
 
@@ -329,7 +329,8 @@ and can change each one.
 
 - **Questions 1 to 7 and 9:** the recommendation of the table.
 - **Question 8:** after the benchmark of issue #26, as recommended. Until then no new limit
-  applies by default: unconfirmed stays 1, and `ongoing` and `unfinished` are not set.
+  applies by default: unconfirmed stays 1, and `ongoing` and `unfinished` are not set. The result: see
+  "Result of the prefetch benchmark on sds-01".
 - **Condition for question 6:** the build stops when the control of its `bench-micro` step is
   not from 0.98 to 1.02 (met: see "Result on sds-01").
 
@@ -964,5 +965,104 @@ arrivals of 90 and 100 events in each second.
 | The use   | Work after the window. The real end of a late timer. Slots that are free before the finalization                                                                    |
 | The rules | A repeat that replaces a valid workload                                                                                                                             |
 
-**Not verified:** the time and the resources on sds-01, the validity of a full run by B1 and B2, and
-the decision.
+### Result of the prefetch benchmark on sds-01 (2026-12-26)
+
+**Decision by the table:**
+
+- **Unfinished:** no unfinished limit. The prefetched event keeps the slots more busy when the
+  processing time is short.
+- **Unconfirmed:** the value stays 1. More prefetched events gave no gain in any workload.
+- **Ongoing:** the recommended configuration has an ongoing limit at the number of slots.
+
+Thus a consumer with 4 slots has the recommended configuration `"consumer_ongoing": 4`, and no other
+value. A group with no `consumer group limited` still has no limit, except one unconfirmed event for
+each consumer.
+
+Runs `prefetch-paced-1` (receipt `3bb73db9`), `prefetch-drain-1` (`ff58e0f1`) and `prefetch-open-1`
+(`727484d5`), commit `5210fce`, with no environment problem. All eight workloads are valid by B1 and
+B2 at the first run, so no workload was repeated. No cell has a flag, a refused confirmation or a
+failed call.
+
+**The ratios that decide** (median of 6 rounds; the queue delay is its p95):
+
+| Workload               | Value       | `control` / `prefetch` | `prefetch` / `strict` | `deep` / `prefetch` | `prefetch` / `none` |
+| ---------------------- | ----------- | ---------------------- | --------------------- | ------------------- | ------------------- |
+| `prefetch-short-drain` | Use         | 1.002                  | **1.062, gain**       | 1.007               | 0.980               |
+|                        | CPU         | 0.990                  | 1.065                 | 0.947               | 1.357               |
+| `prefetch-slow-drain`  | Use         | 1.001                  | 1.007                 | 1.000               | 0.990               |
+|                        | CPU         | 0.997                  | 0.915                 | 0.976               | 1.179               |
+| `prefetch-mixed-drain` | Use         | 0.998                  | 1.017                 | 0.998               | 0.981               |
+|                        | CPU         | 0.999                  | 1.035                 | 1.021               | 1.152               |
+| `prefetch-short-open`  | Queue delay | 1.013                  | 0.949                 | 0.940               | 1.030               |
+|                        | CPU         | 1.003                  | 1.019                 | 0.978               | 1.043               |
+| `prefetch-slow-open`   | Queue delay | 1.005                  | 0.894, gain           | 0.948               | 1.028               |
+|                        | CPU         | 1.011                  | 1.061                 | 0.971               | 1.158               |
+| `prefetch-mixed-open`  | Queue delay | 1.019                  | 0.947                 | 0.939               | 1.043               |
+|                        | CPU         | 0.998                  | 1.026                 | 0.986               | 1.070               |
+| `prefetch-mixed-pair`  | Queue delay | 0.975                  | 1.158                 | 1.020               | 1.082               |
+|                        | CPU         | 0.995                  | 1.019                 | 0.991               | 1.046               |
+
+**The values** (median of 6 rounds). The peak is the largest number of unfinished events of the group
+in any round:
+
+| Workload               | Design     | Use   | Finalized/s | Queue delay p50 / p95 / p99 (ms) | CPU/event (µs) | Peak |
+| ---------------------- | ---------- | ----- | ----------- | -------------------------------- | -------------- | ---- |
+| `prefetch-short-drain` | `none`     | 0.804 | 160.7       | -                                | 2,823          | 5    |
+|                        | `prefetch` | 0.788 | 157.6       | -                                | 3,832          | 5    |
+|                        | `strict`   | 0.740 | 148.2       | -                                | 3,596          | 4    |
+|                        | `deep`     | 0.792 | 158.5       | -                                | 3,614          | 8    |
+| `prefetch-slow-drain`  | `none`     | 0.957 | 19.2        | -                                | 5,093          | 5    |
+|                        | `prefetch` | 0.946 | 18.9        | -                                | 6,241          | 5    |
+|                        | `strict`   | 0.938 | 18.8        | -                                | 6,815          | 4    |
+|                        | `deep`     | 0.945 | 18.9        | -                                | 5,860          | 8    |
+| `prefetch-mixed-drain` | `none`     | 0.880 | 62.7        | -                                | 5,070          | 5    |
+|                        | `prefetch` | 0.864 | 61.6        | -                                | 5,861          | 5    |
+|                        | `strict`   | 0.848 | 60.4        | -                                | 5,710          | 4    |
+|                        | `deep`     | 0.861 | 61.3        | -                                | 6,014          | 8    |
+| `prefetch-short-open`  | `none`     | 0.492 | 98.4        | 8.3 / 25.0 / 35.0                | 4,435          | 5    |
+|                        | `prefetch` | 0.492 | 98.3        | 8.4 / 25.4 / 35.3                | 4,653          | 5    |
+|                        | `strict`   | 0.492 | 98.3        | 8.3 / 27.0 / 39.1                | 4,530          | 4    |
+|                        | `deep`     | 0.492 | 98.3        | 7.8 / 23.8 / 35.3                | 4,546          | 8    |
+| `prefetch-slow-open`   | `none`     | 0.702 | 14.0        | 13.7 / 226.0 / 298.6             | 8,977          | 5    |
+|                        | `prefetch` | 0.702 | 14.0        | 17.4 / 232.3 / 325.4             | 10,257         | 5    |
+|                        | `strict`   | 0.693 | 13.9        | 20.8 / 253.6 / 400.2             | 9,652          | 4    |
+|                        | `deep`     | 0.702 | 14.0        | 15.4 / 215.3 / 292.2             | 9,954          | 8    |
+| `prefetch-mixed-open`  | `none`     | 0.618 | 44.0        | 12.0 / 74.0 / 106.0              | 6,971          | 5    |
+|                        | `prefetch` | 0.618 | 44.1        | 13.5 / 71.4 / 110.3              | 7,431          | 5    |
+|                        | `strict`   | 0.618 | 44.1        | 12.6 / 77.4 / 113.4              | 7,298          | 4    |
+|                        | `deep`     | 0.618 | 44.0        | 13.1 / 67.2 / 110.6              | 7,351          | 8    |
+| `prefetch-mixed-pair`  | `none`     | 0.614 | 87.7        | 7.2 / 24.9 / 43.7                | 4,869          | 10   |
+|                        | `prefetch` | 0.614 | 87.7        | 7.4 / 26.0 / 45.4                | 5,085          | 10   |
+|                        | `strict`   | 0.614 | 87.7        | 7.0 / 22.8 / 36.9                | 4,997          | 8    |
+|                        | `deep`     | 0.614 | 87.7        | 7.3 / 25.4 / 61.3                | 5,034          | 16   |
+
+- **The gain is small, and one workload carries it.** In `prefetch-short-drain`, each round gave 6 %
+  to 8 % more use of the workers. The gain in `prefetch-slow-open` is not strong evidence: without
+  round 3, where `strict` was slow (see "Slow rounds"), the ratio is 0.994.
+- **The ongoing limit is not free.** With a backlog, the database CPU for each event is 1.15 to
+  1.36 times the CPU with no limits, and with arrivals 1.04 to 1.16 times. It protects the consumer
+  when its code confirms too much. A consumer that surely keeps to its slots does not need it.
+- **Two consumers:** with `prefetch`, the p95 of the queue delay is 3.4 ms longer than with
+  `strict`. A prefetched event can wait behind a full consumer while the other has a free slot. The
+  rule needs 5 ms, so this is not a loss.
+- **B3:** no peak is above a limit. The peak of the ongoing events of a consumer is 4 in each design.
+- **B4:** in `prefetch-paced`, the largest window of each of the 8 cells has 100 assignments. The
+  cells got 97 % to 98 % of the pace.
+- **The local values are not confirmed:** the use of the workers in `prefetch-short-drain` was 0.73
+  times the use with no limits on the development machine, and is 0.98 times here.
+
+**Slow rounds.** In 3 of the 210 cells with no pace, some calls took 0.3 s to 0.6 s more than in
+the other cells: `prefetch-slow-drain` round 4 `control` (use 0.540), and `prefetch-slow-open` rounds
+3 and 4 `strict` (p95 of 2,948 ms in round 3). All three have limits, but so have 168 of the 210
+cells. In the first cell, one connection did all the work of the window, so a wait for a lock of
+another client is not the cause. The database used little CPU. A slow write to the disk agrees with
+this, but no wait was measured. The decision does not depend on these rounds, because it uses
+medians and `prefetch-short-drain`. The backlog item `slow-calls-with-limits` finds the cause.
+
+| Resource | Configured limit                   | Expected peak         | Observed use                                         |
+| -------- | ---------------------------------- | --------------------- | ---------------------------------------------------- |
+| CPU      | database `4,12`, no quota          | below 2 logical CPUs  | at most 0.61 logical CPUs in a window                |
+| RAM      | database 1 GiB                     | below 1 GiB           | peak 170 MiB                                         |
+| Storage  | none                               | below 1 GiB: estimate | not measured                                         |
+| Time     | 2 hours for each run (the harness) | 40, 55 and 10 minutes | about 34, 48 and 8 minutes                           |
+| I/O      | none                               | unknown               | written: 2.0 GiB (backlog), 1.3 GiB (open loop)      |

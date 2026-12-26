@@ -782,9 +782,12 @@ have one more ready:
 ```sql
 CALL log_insert_with_retry('system consumer coordination', 'billing',
   'consumer group limited', '1.0',
-  '{"consumer_group_name": "billing", "consumer_ongoing": 4,
-    "consumer_unfinished": 5}'::JSONB, NULL);
+  '{"consumer_group_name": "billing", "consumer_ongoing": 4}'::JSONB, NULL);
 ```
+
+This is the recommended configuration: set `consumer_ongoing` to the number of queued events that
+one consumer can process at the same time, and set no other value. The one that is ready is the
+unconfirmed queued event, whose limit is 1 without a value.
 
 ### The effect
 
