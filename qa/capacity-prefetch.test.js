@@ -4,8 +4,11 @@ import { capacityOptions, compareReports, workloads } from "./capacity-core.js";
 import {
   arrivalTimes,
   backlogSize,
+  callEvidence,
+  callWatch,
   cellValues,
   compareValue,
+  counterChanges,
   designs,
   judgementText,
   judgePrefetch,
@@ -16,10 +19,12 @@ import {
   processingTimes,
   requiredWorkloads,
   roundOrder,
+  slowCallsText,
   slotPeak,
   slotRate,
   SLOTS,
   statePeaks,
+  waitOf,
   workerSlots,
   workerUse,
 } from "./capacity-prefetch.js";
@@ -491,5 +496,188 @@ test("the text of a judgement has each workload and the decision", () =>
   assert.match(
     judgementText(judgePrefetch(cellsOf([], unpaced.slice(1)), names)).at(-1),
     /^No decision/u,
+  );
+});
+
+// A clock and timers that the test moves, so no result depends on the speed of the machine.
+function fakeTime()
+{
+  let now = 0, next = 0;
+  const timers = new Map();
+  const timer = (run, ms) => (timers.set(++next, { at: now + ms, run }), next);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return {
+    clock: () => now,
+    timer,
+    clear: id => timers.delete(id),
+    wait: ms => new Promise(resolve => timer(resolve, ms)),
+    async to(end)
+    {
+      await settle();
+      for (;;)
+      {
+        const due = [...timers].filter(([, item]) => item.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        now = Math.max(now, due[1].at);
+        timers.delete(due[0]);
+        due[1].run();
+        await settle();
+      }
+      now = end;
+      await settle();
+    },
+    // The process stops until `end`: no timer runs before it.
+    stall(end)
+    {
+      now = end;
+    },
+    pending: () => timers.size,
+  };
+}
+
+test("the watch samples only while a call is open longer than 50 ms", async () =>
+{
+  const time = fakeTime();
+  let reads = 0, answer;
+  const sample = async () =>
+  {
+    reads++;
+    if (reads === 2) throw new Error("no answer");
+    return [{ pid: 1, state: "active", wait: "IO:WalSync" }];
+  };
+  const watch = callWatch({ ...time, sample });
+  const send = kind =>
+    watch.call({ kind, event: "7", pid: 1 }, () => new Promise((resolve, reject) =>
+      answer = { resolve, reject }));
+  const fast = send("confirm");
+  await time.to(49);
+  answer.resolve("a");
+  assert.equal(await fast, "a");
+  await time.to(200);
+  assert.deepEqual([reads, time.pending()], [0, 0]);
+  const slow = send("finalize");
+  await time.to(315);
+  assert.equal(reads, 4);
+  answer.reject(new Error("refused"));
+  await assert.rejects(slow, /refused/u);
+  await time.to(1000);
+  assert.deepEqual([reads, time.pending()], [4, 0]);
+  await watch.stop();
+  const { calls, samples } = watch;
+  assert.deepEqual(calls.map(call => [call.sent, call.watched, call.returned, call.failed]), [
+    [0, null, 49, false],
+    [200, 250, 315, true],
+  ]);
+  assert.deepEqual(samples.map(taken => [taken.from, taken.error]), [
+    [250, null],
+    [270, "no answer"],
+    [290, null],
+    [310, null],
+  ]);
+  // The failed sample gives no wait, and the call stays in the evidence.
+  const evidence = callEvidence({ calls, samples, from: 0, to: 1000 });
+  assert.deepEqual([evidence.samples, evidence.sample_errors, evidence.open], [4, 1, 0]);
+  assert.deepEqual(evidence.slow.slowest[0].waits, { "IO:WalSync": 3 });
+  assert.equal(evidence.slow.slowest[0].failed, true);
+});
+
+test("a stopped watch does not wait for a call that never returns", async () =>
+{
+  const time = fakeTime();
+  const watch = callWatch({ ...time, sample: async () => [] });
+  void watch.call({ kind: "confirm", event: "1", pid: 1 }, () => new Promise(() =>
+  {}));
+  await time.to(60);
+  const stopped = watch.stop();
+  await time.to(100);
+  await stopped;
+  await time.to(500);
+  assert.equal(watch.samples.length, 1);
+  assert.equal(callEvidence({ ...watch, from: 0, to: 500 }).open, 1);
+});
+
+test("a client that stops shows in the lateness of the timer, not in a wait of the server", async () =>
+{
+  const time = fakeTime();
+  const watch = callWatch({ ...time, sample: async () => [{ pid: 1, state: "idle", wait: "Client:ClientRead" }] });
+  let answer;
+  const call = watch.call({ kind: "confirm", event: "1", pid: 1 }, () => new Promise(resolve => answer = resolve));
+  time.stall(400);
+  await time.to(400);
+  answer();
+  await call;
+  const [slow] = callEvidence({ ...watch, from: 0, to: 500 }).slow.slowest;
+  assert.deepEqual([slow.ms, slow.timer_late_ms, slow.wait], [400, 350, "client or network"]);
+});
+
+test("the wait of a process names the wait of the process that holds its lock", () =>
+{
+  const rows = [
+    { pid: 1, state: "active", wait: "Lock:advisory", blocked_by: [2] },
+    { pid: 2, state: "active", wait: "IO:WalSync", blocked_by: null },
+    { pid: 3, state: "active", wait: null },
+    { pid: 4, state: "idle", wait: "Client:ClientRead" },
+    { pid: 5, state: null, wait: "Timeout:CheckpointWriteDelay" },
+    { pid: 6, state: "active", wait: "Lock:tuple", blocked_by: [7] },
+    { pid: 7, state: "active", wait: "Lock:transactionid", blocked_by: [6] },
+  ];
+  assert.deepEqual([1, 2, 3, 4, 5, 9].map(pid => waitOf(rows, pid)), [
+    "Lock:advisory behind IO:WalSync",
+    "IO:WalSync",
+    "running",
+    "client or network",
+    "Timeout:CheckpointWriteDelay",
+    "no process",
+  ]);
+  // Two processes that wait for each other end the chain.
+  assert.equal(waitOf(rows, 6), "Lock:tuple behind Lock:transactionid");
+});
+
+test("the evidence of the slow calls of a cell", () =>
+{
+  const call = (kind, sent, returned, more = {}) => ({ kind, event: `${sent}`, pid: 1, queued: sent - 5, sent, returned, watched: returned - sent > 50 ? sent + 50 : null, failed: false, ...more });
+  const calls = [
+    ...Array.from({ length: 200 }, (_, index) => call("confirm", 1000 + index * 10, 1004 + index * 10)),
+    call("finalize", 3100, 3199.9),
+    call("finalize", 3200, 3300),
+    call("confirm", 900, 1300),
+    call("publish", 3400, 3600, { queued: undefined }),
+    call("confirm", 3700, null),
+  ];
+  const row = (pid, wait, state = "active", type = "client backend") => ({ pid, backend_type: type, state, wait });
+  const samples = [
+    // It starts before the call of 3200, so it does not count for it.
+    { from: 3199, to: 3201, rows: [row(1, "Lock:advisory")], error: null },
+    { from: 3250, to: 3251, rows: [row(1, "IO:WalSync"), row(9, "IO:DataFileSync", null, "checkpointer"), row(8, null, "idle")], error: null },
+    { from: 3270, to: 3299, rows: [row(1, "IO:WalSync")], error: null },
+    { from: 3290, to: 3295, rows: [row(1, null)], error: null },
+  ];
+  const evidence = callEvidence({ calls, samples, from: 1000, to: 3500 });
+  assert.deepEqual([evidence.calls.confirm.samples, evidence.calls.confirm.max_ms, evidence.calls.confirm.p95_ms], [200, 4, 4]);
+  assert.deepEqual([evidence.calls.finalize.samples, evidence.calls.finalize.max_ms, evidence.open], [2, 100, 1]);
+  // The limit of 100 ms counts as slow. The slowest is first, and the warm-up is marked.
+  assert.deepEqual(evidence.slow.slowest.map(item => [item.kind, item.ms, item.in_window, item.queued_ms]), [
+    ["confirm", 400, false, 5],
+    ["publish", 200, true, null],
+    ["finalize", 100, true, 5],
+  ]);
+  const last = evidence.slow.slowest[2];
+  assert.deepEqual([last.wait, last.waits, last.samples, last.sampler_max_ms, last.at_ms], ["IO:WalSync", { "IO:WalSync": 2, running: 1 }, 3, 29, 2200]);
+  assert.deepEqual(last.others, { "checkpointer: IO:DataFileSync": 1 });
+  assert.deepEqual([evidence.slow.count, evidence.slow.in_window, evidence.slow.total_ms], [3, 2, 700]);
+  assert.deepEqual(evidence.slow.waits, { "not sampled": 2, "IO:WalSync": 1 });
+  assert.equal(callEvidence({ calls, samples, from: 1000, to: 3500, keep: 1 }).slow.slowest.length, 1);
+  assert.equal(slowCallsText({ ...evidence, retries: 0 }), "  slow calls: 3 (2 in the window), max=400ms, waits: not sampled 2, IO:WalSync 1, retries=0");
+  // A cell with no slow call prints nothing.
+  const quick = callEvidence({ calls: calls.slice(0, 201), samples: [], from: 1000, to: 3500 });
+  assert.equal(slowCallsText({ ...quick, retries: 0 }), null);
+});
+
+test("the changes of the counters: a new row starts at 0, and an unknown value is null", () =>
+{
+  assert.deepEqual(
+    counterChanges({ a: { syncs: 2, sync_ms: 1.5, other: null } }, { a: { syncs: 5, sync_ms: 4, other: 3 }, b: { syncs: 1 } }),
+    { a: { syncs: 3, sync_ms: 2.5, other: null }, b: { syncs: 1 } },
   );
 });

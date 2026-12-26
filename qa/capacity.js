@@ -12,9 +12,9 @@ import { withoutClosedCheck } from './closed-check.js';
 import { aggregatePartitions, withoutAggregates } from './aggregate-partitions.js';
 import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, paceDelivery, lifecycleEventsQuery, lifecycleCountsQuery, holdStatsQuery, lifecycleAttempts, lifecycleReport, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, analyzeOffset, analyzeWait, queueStatisticsRows, seedStatisticsFlag } from './capacity-core.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
-import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
+import { cgroupDirectory, coreCount, counterDelta, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
 import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, reservationFacts, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
-import { SEED, SLOTS, arrivalTimes, backlogSize, cellValues, designs, judgePrefetch, judgementText, requiredWorkloads, limitsExceeded, prefetchFlags, processingTimes, roundOrder, statePeaks, workerSlots } from './capacity-prefetch.js';
+import { SAMPLE_MS, SEED, SLOTS, SLOW_MS, arrivalTimes, backlogSize, callEvidence, callWatch, cellValues, counterChanges, designs, judgePrefetch, judgementText, requiredWorkloads, limitsExceeded, prefetchFlags, processingTimes, roundOrder, slowCallsText, statePeaks, workerSlots } from './capacity-prefetch.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -1109,6 +1109,9 @@ async function openDatabase(test, count, variant, copy)
   await admin.query({ query_timeout: 900000, text: `CREATE DATABASE ${database} TEMPLATE ${copy.template} STRATEGY FILE_COPY;` });
   copy.clone_seconds = (performance.now() - cloneStarted) / 1000;
   if (options.jobs && test.prefetch) await startJobs(database);
+  // Only the sessions of this copy measure the time of their WAL writes and syncs: two reads of the
+  // clock for each. The server setting stays off, so no other workload changes.
+  if (test.prefetch) await admin.query(`ALTER DATABASE ${database} SET track_wal_io_timing = ON;`);
   client = connect(databaseUri(null, database));
   await client.connect();
   await applyVariant(variant);
@@ -1311,6 +1314,54 @@ async function measurePrefetch(test, repetition)
     for (const design of roundOrder(names, round)) await prefetchCell(test, design, round);
   }
 }
+// The waits of the server processes during a slow call (RFC 0069, "Slow calls"): the processes
+// of the calls in each state, and each other process that works or waits for its work. The holders of
+// a lock are read only for a process that waits for a heavyweight lock.
+async function sampleWaits(pids)
+{
+  return (await client.query({ query_timeout: 5000, text: "SELECT\n  a.pid,\n  a.backend_type,\n  a.state,\n  a.wait_event_type || ':' || a.wait_event AS wait,\n  CASE WHEN a.wait_event_type = 'Lock' THEN\n    pg_catalog.pg_blocking_pids(a.pid)\n  END AS blocked_by\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.pid <> pg_catalog.pg_backend_pid()\n  AND (a.pid = ANY ($1::INTEGER[])\n    OR a.state = 'active'\n    OR (a.state IS NULL\n      AND a.wait_event_type IS DISTINCT FROM 'Activity'));", values: [pids] })).rows;
+}
+// The counters of the WAL, the checkpoints and the queue tables, outside the window. Each
+// connection of the cell sends its statistics first, because a server process can keep them for
+// up to 10 s.
+async function waitCounters(connections)
+{
+  await Promise.all([client, ...connections].map(connection => connection.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();")));
+  const io = "COALESCE(SUM(s.writes), 0)::FLOAT8 AS writes,\n  COALESCE(SUM(s.write_time), 0)::FLOAT8 AS write_ms,\n  COALESCE(SUM(s.fsyncs), 0)::FLOAT8 AS syncs,\n  COALESCE(SUM(s.fsync_time), 0)::FLOAT8 AS sync_ms";
+  const own = (await client.query(`SELECT
+  p.pid::TEXT AS name,
+  ${io}
+FROM
+  pg_catalog.unnest($1::INTEGER[]) AS p (pid)
+  CROSS JOIN LATERAL pg_catalog.pg_stat_get_backend_io (p.pid) AS s
+WHERE
+  s.object = 'wal'
+GROUP BY
+  p.pid;`, [connections.map(connection => connection.processID)])).rows;
+  const all = (await client.query(`SELECT
+  s.backend_type AS name,
+  ${io}
+FROM
+  pg_catalog.pg_stat_io AS s
+WHERE
+  s.object = 'wal'
+GROUP BY
+  s.backend_type
+HAVING
+  SUM(s.writes) + SUM(s.fsyncs) > 0;`)).rows;
+  const server = (await client.query("SELECT\n  w.wal_bytes::FLOAT8 AS wal_bytes,\n  w.wal_fpi::FLOAT8 AS wal_full_page_images,\n  c.num_timed::FLOAT8 AS checkpoints_timed,\n  c.num_requested::FLOAT8 AS checkpoints_requested,\n  c.num_done::FLOAT8 AS checkpoints_done,\n  c.write_time AS checkpoint_write_ms,\n  c.sync_time AS checkpoint_sync_ms\nFROM\n  pg_catalog.pg_stat_wal AS w\n  CROSS JOIN pg_catalog.pg_stat_checkpointer AS c;")).rows[0];
+  const keyed = rows => Object.fromEntries(rows.map(({ name, ...row }) => [name, row]));
+  return { own: keyed(own), all: keyed(all), server: { server }, tables: (await queueStats()).tables };
+}
+// The statements of the cell that took SLOW_MS or more at least one time, nested statements too,
+// and the pauses of the retries. pg_stat_statements replaces the constants, so the search for a
+// pause uses its variable. The commit is not a part of a statement, so a slow call with no slow
+// statement waited in its commit or in the client.
+async function slowStatements()
+{
+  const rows = (await client.query("SELECT\n  LEFT (query, 200) AS query,\n  toplevel,\n  calls::INTEGER,\n  mean_exec_time AS mean_ms,\n  max_exec_time AS max_ms,\n  query LIKE '%pg_sleep%attempt%' AS retry\nFROM\n  pg_stat_statements\nWHERE\n  query NOT LIKE '%pg_stat_statements%'\n  AND (max_exec_time >= $1::FLOAT8 OR query LIKE '%pg_sleep%attempt%')\nORDER BY\n  max_exec_time DESC;", [SLOW_MS])).rows;
+  return { retries: rows.filter(row => row.retry).reduce((sum, row) => sum + row.calls, 0), statements: rows.filter(row => !row.retry).slice(0, 10).map(({ retry, ...row }) => row) };
+}
 // One design in one round, on a new copy of the seed. The rules are pure functions in
 // qa/capacity-prefetch.js: this code only sends the calls and collects the records.
 async function prefetchCell(test, design, round)
@@ -1333,11 +1384,14 @@ async function prefetchCell(test, design, round)
     const pools = new Map([...consumers.keys()].map(id => [id, workerSlots()]));
     const work = new Set(), numbers = new Map();
     let running = false;
+    const watched = [...copy.connections, ...[...consumers.values()].map(consumer => consumer.connection)];
+    const pids = watched.map(connection => connection.processID);
+    const watch = callWatch({ clock: () => performance.now(), sample: () => sampleWaits(pids), wait: delay });
     // The calls of one consumer go one after the other on its connection (SOP 0010).
-    const send = (id, text, event) =>
+    const send = (id, kind, text, event) =>
     {
-      const consumer = consumers.get(id);
-      const call = consumer.queue.then(() => consumer.connection.query(text, [group, event]));
+      const consumer = consumers.get(id), queued = performance.now();
+      const call = consumer.queue.then(() => watch.call({ kind, event, pid: consumer.connection.processID, queued }, () => consumer.connection.query(text, [group, event])));
       consumer.queue = call.catch(() =>
       {});
       return call;
@@ -1347,7 +1401,7 @@ async function prefetchCell(test, design, round)
       const pool = pools.get(id);
       try
       {
-        await send(id, 'CALL consumers_confirm_with_retry ($1, $2::NUMERIC, NULL);', event);
+        await send(id, 'confirm', 'CALL consumers_confirm_with_retry ($1, $2::NUMERIC, NULL);', event);
       }
       catch (error)
       {
@@ -1362,7 +1416,7 @@ async function prefetchCell(test, design, round)
       pool.started(event, times[k], performance.now());
       await delay(times[k]);
       pool.ended(event, performance.now());
-      await send(id, 'CALL consumers_finalize_with_retry ($1, $2::NUMERIC, NULL);', event);
+      await send(id, 'finalize', 'CALL consumers_finalize_with_retry ($1, $2::NUMERIC, NULL);', event);
       pool.finalized(event, performance.now());
     };
     const pump = id =>
@@ -1399,6 +1453,8 @@ async function prefetchCell(test, design, round)
       }
       await client.query("VACUUM (ANALYZE) log,\naggregates,\nconsumer_queues;");
     }
+    await client.query("SELECT\n  pg_stat_statements_reset ();");
+    const countersBefore = await waitCounters(watched), clockBefore = Date.now();
     const pacerRunning = pace ? await waitForPacer(warm + window + 5) : null;
     const t0 = performance.now(), from = t0 + warm * 1000, to = from + window * 1000;
     const until = async time =>
@@ -1418,7 +1474,7 @@ async function prefetchCell(test, design, round)
       const free = copy.connections.map((connection, index) => ({ connection, index })), queue = [], sent = new Set();
       const start = (k, writer) =>
       {
-        const call = writer.connection.query("CALL log_insert_and_queue_with_retry ($1, $2, 'created', '1.0', $3::JSONB, NULL);", [aggregates[writer.index], String(k), bodyOf(k)]).catch(error =>
+        const call = watch.call({ kind: 'publish', event: k, pid: writer.connection.processID }, () => writer.connection.query("CALL log_insert_and_queue_with_retry ($1, $2, 'created', '1.0', $3::JSONB, NULL);", [aggregates[writer.index], String(k), bodyOf(k)])).catch(error =>
         {
           active.sql_errors++;
           if (active.errors.length < 10) active.errors.push({ code: error.code ?? 'CLIENT', message: error.message.slice(0, 250) });
@@ -1448,10 +1504,11 @@ async function prefetchCell(test, design, round)
     publishing?.catch(() =>
     {});
     const sample = async () => ({ resources: await sampleResources(), cpu: process.cpuUsage(), at: performance.now() });
+    const signals = () => signalCounters({}, { slice: options.limits.cgroupParent });
     await until(from);
-    const before = await sample();
+    const signalsBefore = signals(), before = await sample();
     await until(to);
-    const after = await sample();
+    const after = await sample(), signalsAfter = signals();
     // A backlog stays, so only the open work ends. An open loop ends all its work.
     if (drain) for (const pool of pools.values()) pool.stop();
     await publishing;
@@ -1460,6 +1517,11 @@ async function prefetchCell(test, design, round)
     for (const end = performance.now() + DRAIN_MS; !settled() && performance.now() < end;) await delay(10);
     active.prefetch = { assigned: () =>
     {} };
+    await watch.stop();
+    // Before the checks below, so only the statements of the cell count. A call that is still open
+    // keeps its connection, so its counters are not read.
+    const slow = await slowStatements();
+    const countersAfter = settled() ? await waitCounters(watched) : null, clockAfter = Date.now();
     const records = all();
     // A failed call and work that did not end make only this cell not valid, so a long run goes on.
     const errors = active.consumer_errors + active.sql_errors + active.notification_errors.length, ended = settled();
@@ -1480,11 +1542,17 @@ async function prefetchCell(test, design, round)
     const flags = prefetchFlags({ load, paced: Boolean(pace), most, peaks, started: records.filter(record => record.started !== null).length, published, timerLateP99: measured.timer_late.p99_ms,
       arrivalLateP99: drain ? null : percentiles(late).p99_ms, delays: measured.queue_delay?.samples ?? null, generatorCores, databaseCpu, refusals, errors, ended });
     if (pacerRunning === false) flags.push('pacer_not_running');
+    const changes = name => countersAfter && counterChanges(countersBefore[name], countersAfter[name]);
+    const waits = { ...callEvidence({ ...watch, from, to }), slow_ms: SLOW_MS, sample_ms: SAMPLE_MS, window_start: new Date(wall(from)).toISOString(), ...slow,
+      wal_by_connection: changes('own'), wal_by_process: changes('all'), server: changes('server')?.server ?? null, tables: countersAfter && statsDelta(countersBefore.tables, countersAfter.tables, clockBefore, clockAfter),
+      window: { ...Object.fromEntries(['io_writes', 'io_write_bytes', 'io_pressure_some_us', 'cpu_pressure_some_us'].map(key => [key, counterDelta(before.resources, after.resources, key)])), other_writes: signalInterval(signalsBefore, signalsAfter).s3 } };
     const measurement = { kind: 'prefetch', workload: test, design, limits, round, seed, variant: 'check', writers: copy.connections.length, window_seconds: window, warm_seconds: warm, slots: SLOTS, published, template: copy.template, clone_seconds: copy.clone_seconds,
-      ...measured, arrival_late: drain ? null : percentiles(late), peaks, limits_exceeded: limitsExceeded(limits, peaks), refusals, paced, flags, generator_cpu_cores: generatorCores, database_resources: databaseCpu, sql_errors: active.sql_errors, consumer_errors: active.consumer_errors, error_examples: [...active.errors, ...active.notification_errors.slice(0, 10)], lifecycle: [lifecycle] };
+      ...measured, arrival_late: drain ? null : percentiles(late), peaks, limits_exceeded: limitsExceeded(limits, peaks), refusals, paced, flags, generator_cpu_cores: generatorCores, database_resources: databaseCpu, sql_errors: active.sql_errors, consumer_errors: active.consumer_errors, error_examples: [...active.errors, ...active.notification_errors.slice(0, 10)], lifecycle: [lifecycle], waits };
     report.measurements.push(measurement);
     const number = (value, digits = 1) => value === null ? 'n/a' : value.toFixed(digits);
     console.log(`${test.name}: design=${design} round=${round} use=${number(measured.worker_use * 100)}% finalized/s=${number(measured.finalized_per_second)} delay p50/p95/p99=${number(measured.queue_delay?.p50_ms ?? null)}/${number(measured.queue_delay_p95_ms)}/${number(measured.queue_delay?.p99_ms ?? null)}ms cpu/event=${number(measured.database_cpu_usec_per_event, 0)}us peaks=${peaks.consumer.unconfirmed}+${peaks.consumer.ongoing}, unfinished ${peaks.consumer.unfinished}${paced ? ` window max=${paced.window_maximum} delivered=${number(paced.delivered_fraction * 100)}%` : ''} exceeded=${measurement.limits_exceeded.join(',') || 'none'} flags=${flags.join(',') || 'none'}`);
+    const slowText = slowCallsText(waits);
+    if (slowText) console.log(slowText);
     check();
   }
   catch (error)

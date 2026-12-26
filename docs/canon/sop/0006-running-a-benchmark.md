@@ -325,6 +325,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `make bench-compare MODE=prefetch REFERENCE=<first run> REPORT=<next runs>` applies the
      rules of RFC 0069 ("Defaults of the limits") to all runs together. A report that is not
      complete counts for no workload.
+     Each cell has `waits`: the time of each call, and the waits of the calls of 100 ms or more. The
+     run prints a line `slow calls` only for a cell that has some. RFC 0069 ("Slow calls") tells what
+     proves a cause.
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in

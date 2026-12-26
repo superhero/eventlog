@@ -547,3 +547,182 @@ export function cellValues(
     database_cpu_usec_per_event: cpuUsec !== null && events ? cpuUsec / events : null,
   };
 }
+
+// The evidence of a slow call (RFC 0069, "Slow calls"). A call is slow from SLOW_MS on. After
+// WATCH_MS the wait sampler reads the server each SAMPLE_MS until the call returns, so a cell
+// with no such call has no sample.
+export const SLOW_MS = 100;
+export const WATCH_MS = 50;
+export const SAMPLE_MS = 20;
+
+// Times each call, and samples the server while a call is open longer than WATCH_MS. A sample that
+// fails is kept with its error, and never stops the cell.
+export function callWatch({ clock, sample, wait, timer = setTimeout, clear = clearTimeout })
+{
+  const calls = [], samples = [], open = new Set();
+  let sampling = null, stopped = false;
+  const overdue = () => !stopped && [...open].some(call => call.watched !== null);
+  const run = async () =>
+  {
+    while (overdue())
+    {
+      const taken = { from: clock(), to: null, rows: [], error: null };
+      try
+      {
+        taken.rows = await sample();
+      }
+      catch (error)
+      {
+        taken.error = error.message.slice(0, 250);
+      }
+      taken.to = clock();
+      samples.push(taken);
+      if (overdue()) await wait(SAMPLE_MS);
+    }
+    sampling = null;
+  };
+  return {
+    async call(facts, send)
+    {
+      const call = { ...facts, sent: clock(), returned: null, watched: null, failed: false };
+      calls.push(call);
+      open.add(call);
+      const handle = timer(() =>
+      {
+        call.watched = clock();
+        if (!stopped) sampling ??= run();
+      }, WATCH_MS);
+      try
+      {
+        return await send();
+      }
+      catch (error)
+      {
+        call.failed = true;
+        throw error;
+      }
+      finally
+      {
+        call.returned = clock();
+        clear(handle);
+        open.delete(call);
+      }
+    },
+    // Takes no more samples, and waits for the last one.
+    async stop()
+    {
+      stopped = true;
+      await sampling;
+    },
+    calls,
+    samples,
+  };
+}
+
+// The wait of one server process in a sample. A process that is not active has answered, so the
+// time is in the client or the network. A lock names the wait of the process that holds it.
+export function waitOf(rows, pid, seen = [])
+{
+  const row = rows.find(item => item.pid === pid);
+  if (!row) return "no process";
+  if (row.state !== null && row.state !== "active") return "client or network";
+  if (!row.wait) return "running";
+  const holder = row.blocked_by?.find(other => other !== pid && !seen.includes(other));
+  return holder ? `${row.wait} behind ${waitOf(rows, holder, [...seen, pid])}` : row.wait;
+}
+
+const tally = labels =>
+{
+  const counts = {};
+  for (const label of labels) counts[label] = (counts[label] ?? 0) + 1;
+  return Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]));
+};
+
+// The durations of the calls that were sent in [from, to), by kind, and the evidence of each slow
+// call of the cell: the waits of its server process, the waits of the other processes, and how
+// late the client timer was. Only a sample that is completely in a call counts for it. The time in
+// the queue of the client, before the send, is not in the duration.
+export function callEvidence({ calls, samples, from, to, keep = 10 })
+{
+  const ended = calls.filter(call => call.returned !== null);
+  const duration = call => call.returned - call.sent, inWindow = call => call.sent >= from && call.sent < to;
+  const kinds = Object.fromEntries(
+    [...Map.groupBy(ended.filter(inWindow), call => call.kind)].map(([kind, group]) =>
+    {
+      const times = group.map(duration);
+      return [kind, { ...percentiles(times), max_ms: Math.max(...times) }];
+    }),
+  );
+  const slow = ended.filter(call => duration(call) >= SLOW_MS)
+    .sort((a, b) => duration(b) - duration(a)).map(call =>
+    {
+      const own = samples.filter(taken =>
+        !taken.error && taken.from >= call.sent && taken.to <= call.returned
+      );
+      const waits = tally(own.map(taken => waitOf(taken.rows, call.pid)));
+      return {
+        kind: call.kind,
+        event: call.event,
+        at_ms: call.sent - from,
+        in_window: inWindow(call),
+        ms: duration(call),
+        queued_ms: call.queued === undefined ? null : call.sent - call.queued,
+        failed: call.failed,
+        timer_late_ms: (call.watched ?? call.returned) - call.sent - WATCH_MS,
+        samples: own.length,
+        // The longest read of the sampler during the call: a long one shows that the whole server
+        // or the client was late, not only the call.
+        sampler_max_ms: Math.max(
+          0,
+          ...samples.filter(taken => taken.from < call.returned && taken.to > call.sent)
+            .map(taken => taken.to - taken.from),
+        ),
+        wait: Object.keys(waits)[0] ?? "not sampled",
+        waits,
+        others: tally(
+          own.flatMap(taken =>
+            taken.rows.filter(row => row.pid !== call.pid && (row.state === null || row.state === "active"))
+              .map(row => `${row.backend_type}: ${row.wait ?? "running"}`)
+          ),
+        ),
+      };
+    });
+  return {
+    calls: kinds,
+    open: calls.length - ended.length,
+    samples: samples.length,
+    sample_errors: samples.filter(taken => taken.error).length,
+    slow: {
+      count: slow.length,
+      in_window: slow.filter(call => call.in_window).length,
+      total_ms: slow.reduce((sum, call) => sum + call.ms, 0),
+      waits: tally(slow.map(call => call.wait)),
+      slowest: slow.slice(0, keep),
+    },
+  };
+}
+
+// The change of the counters of each named row. A row that is new counts from 0. A value that is
+// not a number, such as a time that the server does not measure, gives null.
+export function counterChanges(before, after)
+{
+  return Object.fromEntries(Object.entries(after).map(([name, row]) => [
+    name,
+    Object.fromEntries(Object.entries(row).map(([key, value]) =>
+    {
+      const first = before[name] === undefined ? 0 : before[name][key];
+      return [key, Number.isFinite(value) && Number.isFinite(first) ? value - first : null];
+    })),
+  ]));
+}
+
+// The line of a cell with slow calls, or null.
+export function slowCallsText({ slow, retries })
+{
+  if (!slow.count) return null;
+  return `  slow calls: ${slow.count} (${slow.in_window} in the window), max=${
+    slow.slowest[0].ms.toFixed(0)
+  }ms, waits: ${
+    Object.entries(slow.waits).map(([wait, count]) => `${wait} ${count}`).join(", ")
+  }, retries=${retries}`;
+}

@@ -1059,10 +1059,119 @@ another client is not the cause. The database used little CPU. A slow write to t
 this, but no wait was measured. The decision does not depend on these rounds, because it uses
 medians and `prefetch-short-drain`. The backlog item `slow-calls-with-limits` finds the cause.
 
-| Resource | Configured limit                   | Expected peak         | Observed use                                         |
-| -------- | ---------------------------------- | --------------------- | ---------------------------------------------------- |
-| CPU      | database `4,12`, no quota          | below 2 logical CPUs  | at most 0.61 logical CPUs in a window                |
-| RAM      | database 1 GiB                     | below 1 GiB           | peak 170 MiB                                         |
-| Storage  | none                               | below 1 GiB: estimate | not measured                                         |
-| Time     | 2 hours for each run (the harness) | 40, 55 and 10 minutes | about 34, 48 and 8 minutes                           |
-| I/O      | none                               | unknown               | written: 2.0 GiB (backlog), 1.3 GiB (open loop)      |
+| Resource | Configured limit                   | Expected peak         | Observed use                                    |
+| -------- | ---------------------------------- | --------------------- | ----------------------------------------------- |
+| CPU      | database `4,12`, no quota          | below 2 logical CPUs  | at most 0.61 logical CPUs in a window           |
+| RAM      | database 1 GiB                     | below 1 GiB           | peak 170 MiB                                    |
+| Storage  | none                               | below 1 GiB: estimate | not measured                                    |
+| Time     | 2 hours for each run (the harness) | 40, 55 and 10 minutes | about 34, 48 and 8 minutes                      |
+| I/O      | none                               | unknown               | written: 2.0 GiB (backlog), 1.3 GiB (open loop) |
+
+### Slow calls: method, set before any run that it judges (2026-12-26)
+
+Backlog item `slow-calls-with-limits`. The question: which wait makes a call 0.3 s to 0.6 s longer,
+and do the limits cause it? The rules B1 to B5 and their limits do not change.
+
+**What the first runs already show:**
+
+- **The client probably did not stop.** In the three slow cells, the p99 of the lateness of the
+  timers was at most 1.1 ms. Thus at most 1 of 192, 3 of 327 and 3 of 302 timers were later. One
+  stop of 0.3 s makes more timers late, because up to 4 events are in work at the same time.
+- **The lost time was not CPU time.** The slow drain cell finalized 164 events in its window, not
+  about 283, and used 1.2 s of database CPU, not 1.8 s. A plan that uses more CPU does not agree
+  with this.
+- **A retry after a lock timeout is not probable.** A consumer of the benchmark waits 750 ms for a
+  lock before the first retry, and the server looks for a deadlock only after 1 s. The calls were
+  0.3 s to 0.6 s longer.
+
+**Waits that the code permits** in `consumers_confirm_with_retry` and
+`consumers_finalize_with_retry`:
+
+| Wait                                | Where                                                                                                                                 | In a drain cell                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| A pause of 20 ms, then 30 ms        | `pg_sleep`, only after a deadlock or a lock timeout, at most two times                                                                | No other client holds a lock            |
+| The lock of the group               | `consumer_group_lock`, held to the end of the commit. With arrivals, a writer holds it while it syncs the WAL                         | Only this connection uses it            |
+| The row of the limits               | An `UPDATE` in each call of a group with limits, under the lock of the group                                                          | Only this connection uses it            |
+| The lock of `NOTIFY` for the server | At the commit of a call that assigns work, until the WAL sync ends. In a group with limits, a finalization can assign work too        | Only this connection sends              |
+| The WAL sync                        | One for each call, because each call is one transaction. The limits add WAL (the `UPDATE` of their row), and they do not add a commit | Yes: the only wait that is always there |
+
+The lock of a closed connection and the lock of an added group are taken only if they are free
+(`pg_try_advisory_xact_lock`), so they never wait.
+
+**Evidence of each prefetch cell** (`waits` in the report):
+
+- **Each call** of the consumers and the writers, on the client clock: p50, p95, p99 and the
+  maximum. A call is **slow** from 100 ms on. The report has the 10 slowest calls, with their time.
+- **The wait sampler.** When a call is open for 50 ms, the client reads `pg_stat_activity` each
+  20 ms until the call returns. A lock also gives the wait of the process that holds it. A cell with
+  no such call has no sample, so the sampler does not change its cost.
+- **The timer of the sampler** in each slow call: a late timer shows that the client stopped.
+- **The WAL:** the number and the time of the writes and the syncs of each connection
+  (`pg_stat_get_backend_io`, PostgreSQL 18), the full page images and the checkpoints.
+- **The statements** that took 100 ms or more, nested ones too, and the number of retry pauses. The
+  commit is not a part of a statement.
+- **The autovacuum** counts of the queue tables. In the window, the I/O and the CPU pressure of the
+  database, and the writes of the other containers.
+
+**Cost.** `track_wal_io_timing` is off by default. It is on only in the database of a prefetch cell
+(`ALTER DATABASE`), so no other workload changes. It adds two reads of the clock to each WAL write
+and each sync, thus about 4 for each call. This is probably below 1 µs, and an event uses 5,000 µs
+to 10,000 µs of CPU. It was not measured. The other counters are read outside the window. The new
+cells do not replace the cells of the decision.
+
+**What proves a cause.** The cause of a slow call is the wait that at least half of its samples
+have. It needs at least 3 samples. The cause of a cell is the cause of at least half of its slow
+calls in the window.
+
+| Cause                     | The wait of the slow calls                                                | It must agree with                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Storage                   | `IO:Wal*` or `LWLock:WALWrite`, also behind a lock                        | The WAL time of the connections is at least half of the time of the slow calls. The WAL writer has no time, only counts |
+| A checkpoint, as a part   | As storage, with the checkpointer in `others`                             | `checkpoints_done` increased                                                                                            |
+| Data files                | `IO:DataFile*`                                                            | A slow statement in the list                                                                                            |
+| A lock of the product     | `Lock:*` or another `LWLock:*`, behind a wait that is not storage         | A slow statement. The lock of `NOTIFY` (`Lock:object`) is in the commit, so it has none                                 |
+| A retry                   | `Timeout:PgSleep`                                                         | `retries` above 0                                                                                                       |
+| A plan or the code        | `running`                                                                 | A slow statement, and more database CPU for each event. An autoanalyze can start it                                     |
+| No CPU for the process    | `running`                                                                 | No more database CPU, and more CPU pressure                                                                             |
+| Autovacuum                | `Lock:*` or `LWLock:*`, with an autovacuum worker in `others`             | An autovacuum or an autoanalyze count that increased                                                                    |
+| The client or the network | `client or network`, or a timer that is late by at least half of the call | No slow statement                                                                                                       |
+
+A cell whose evidence does not agree has no known cause.
+
+**Do the limits cause it?**
+
+- **Yes,** if the cause is a retry, a lock of the product, or a plan or the code, in cells with
+  limits, and no cell of `none` has the same cause. Then a new item has the correction.
+- **No,** if the cause is storage, a checkpoint, autovacuum, no CPU, or the client: these waits are
+  the same in all designs. A slow cell of `none` with the same cause is the direct proof. If no
+  cell of `none` is slow, the result says so.
+- **Not known,** if no cell is slow. In the first runs, 3 of 60 cells of these two workloads were
+  slow. With the same rate, a run has no slow cell in about 5 % of the cases, and no slow cell of
+  `none` in about 54 %. Thus repeat the run at most two times, until a cell of `none` is slow. Each
+  run counts, also one with no slow cell.
+
+**Command,** on sds-01, with no other run on its CPUs (SOP 0019):
+
+```sh
+# in a clean worktree of the commit, with .agents linked
+node .agents/qa/swarm.js bench prefetch-slow-calls-1 --profile capacity \
+  --only prefetch-slow-drain,prefetch-slow-open \
+  --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8 --memory 1
+```
+
+The run prints "No decision", because it has only two workloads. This is correct.
+
+**Time:** about 22 minutes for each run: 30 cells of about 19 s and 30 cells of about 24 s, from the
+first runs.
+
+**Check of the function** (development machine, with other work, no result):
+
+- The smoke form of the two workloads ran complete. One slow publication in a warm-up had the wait
+  `Lock:advisory behind running`, and one of its samples `Lock:advisory behind IO:WalSync`.
+- **A forced wait:** a temporary change held the lock of the group for 0.85 s in each cell of
+  `prefetch-slow-drain`. Each cell had one slow call in the window (780 ms to 842 ms), with the wait
+  `Lock:advisory behind Timeout:PgSleep` and `retries=1`. The first try showed `retries=0`: the
+  search for the pause was wrong, and is now correct.
+- **Not proved:** a slow WAL sync was not forced.
+- **Mutations:** 13 changes, each in a copy of `qa/capacity-prefetch.js`, failed the unit tests: the
+  timer and the stop of the sampler, the limit of 100 ms, the samples that count, the waits of a lock
+  and of an idle process, the order of the calls, the late timer, the counters and the printed line.
