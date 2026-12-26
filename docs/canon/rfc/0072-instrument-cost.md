@@ -727,7 +727,7 @@ separates them:
 | `instrument-idle-2026-12-23a`       | 4 windows, 11 to 12 ms, 2.66 to 3.34 GHz   | 8 windows, 20 to 26 ms, 1.89 to 2.22 GHz  |
 | `instrument-idle-pilot-2026-12-23a` | 6 windows, 6.3 to 7.0 ms, 4.67 to 4.69 GHz | 12 windows, 21 to 26 ms, 1.79 to 2.37 GHz |
 
-These runs used the pair `7,15`. In the pilot, the low level is exactly the 6 rows in which the
+These runs used the pair `4,12`. In the pilot, the low level is exactly the 6 rows in which the
 synthetic neighbor ran in each window, on the other core `6,14`. So work on another core
 increases the frequency of the run core, and the same work then uses about a third of the CPU
 time. A CPU share of short, rare work is thus a property of the work and of the state of the
@@ -825,6 +825,109 @@ collector `host`.
   local run read them in `job-interval`. The unit tests cover the calculation, and the start and
   end records of the check run give its frequency (2.17 GHz) and neighbor CPU time (0) again. A
   due step with `CPUSET` did not run.
+
+### Control of the busy cell (2026-12-26, before the next run)
+
+Backlog item `instrument-busy-control`. The data are the raw rows of the saved busy reports. No
+new run was necessary for this analysis.
+
+**What moves the control.** In `instrument-busy-2026-12-23a` (30 rows, a window of 8 s), the
+control difference has a p25 of -35.0 ms and a p75 of 24.1 ms of CPU for each window. The table
+uses the four states with no or almost no cost: `none`, `control`, `host` and `span`.
+
+| Possible cause                     | Evidence                                                                                                                                    | Verdict                      |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Position of the window in its row  | It explains 80 % of the variance in the rows (F = 40.7, 5 and 82 degrees of freedom). The mean of position 2 is -45 ms, of position 6 35 ms | the main cause               |
+| CPU frequency                      | The windows differ by 0.08 % (standard deviation), and it explains 8 % of the variance. In cycles, the control is still -954 to 512 µs      | not the cause                |
+| Neighbors, thermal throttle        | At most 1 µs of neighbor CPU time in a window, and no throttle event                                                                        | not the cause                |
+| Checkpoint, autovacuum, jobs       | The CPU time less the work time is 11 to 12 ms in each state (standard deviation 2.2 to 2.7). The I/O stall of all windows is 3.4 ms        | not the cause                |
+| Garbage of the runner              | The runner sends one call for each window, and is on other CPUs. The work time on the database clock moves with the CPU time (r = 0.997)    | not the cause                |
+| Session of the row (memory layout) | The row means have a standard deviation of 27 ms, with no trend from row to row. The paired difference of a row removes it                  | not in the paired difference |
+
+- **The position repeats.** The balanced order has 6 rows, so `none` and `control` have only 6
+  pairs of positions. In each of the 5 rows with `none` at position 2 and `control` at
+  position 4, the control is from 1,037 to 2,783 µs for each read. In each of the 5 rows with
+  positions 1 and 2, it is from -1,407 to -876 µs. So the quartiles of the control show the order,
+  not only noise. With the mean of each position removed (from the other rows), the control is
+  -356 to 268 µs.
+- **The mechanism is not proven.** The position is the age of the session: the n-th call of
+  the same session. Its memory increases from 127 to 202 MB in a row. A collection of the V8
+  heap or the allocator at a fixed call is possible. The pilot has another n and other effects
+  of the position (F = 3.1 with 12 quiet rows).
+- **It is not the frequency of "Levels of job-interval".** A busy core stays at 4.82 to 4.84 GHz.
+
+**Which window and K are sufficient.** The control has no reads, so its difference for each read
+is its difference in a window divided by K. Thus the saved rows give the control of the same
+window for each K. For a longer window, the difference is not known. The table gives two models:
+it increases with the square root of the window (independent noise), or with the window
+(full repetition of the position effects). From 4 s to 8 s, the standard deviation in the rows
+went from 20.7 to 32.4 ms, a factor of 1.57, between the two. The last column is the part of
+20,000 resamples of 30 rows with a valid control in one unit: the lowest of CPU and work, with
+the rows drawn in each order or from all rows.
+
+| Window | K   | One read each | Control, CPU, p25 to p75                        | Valid resamples |
+| ------ | --- | ------------- | ----------------------------------------------- | --------------- |
+| 8 s    | 40  | 200 ms        | -876 to 602 µs (the measured run)               | 0 %             |
+| 16 s   | 80  | 200 ms        | -620 to 426 (square root), -876 to 602 (linear) | 0 %             |
+| 32 s   | 160 | 200 ms        | -438 to 301 (square root), -876 to 602 (linear) | 0 to 49 %       |
+| 8 s    | 80  | 100 ms        | -438 to 301 µs                                  | 49 %            |
+| 8 s    | 125 | 64 ms         | -280 to 193 µs                                  | 98 %            |
+| 8 s    | 160 | 50 ms         | -219 to 150 µs (work: -235 to 150)              | 100 %           |
+
+- **A longer window alone is not sufficient.** At one read each 200 ms, K increases with the
+  window. So 16 s with K = 80, the earlier next step, stays out of the band, and 32 s with
+  K = 160 is at best at its edge.
+- **More reads in the same window are sufficient.** The band of ±500 µs for each read and the
+  limit do not change. The old run stays `inconclusive`: this is a new setting for a new run.
+- **Selected: 8 s with K = 160.** The interval of 50 ms is above the longest `exec` read of the
+  saved run (48 ms; the p95 is 41 ms). The control can move two times as much before it leaves
+  the band. The window and n stay the same, so the saved rows apply directly.
+- **Not selected:** a session for each window (the session means differ by 27 ms, more than the
+  15 ms that stay after the position), and a control with the position removed (it changes rule 1).
+
+**What the saved rows cannot show:** if denser reads change the next windows or the cost of one
+read. So a pilot of quiet rows comes first. `SIZES=12` gives 2 whole balanced sets: `quietRows` in
+`qa/instrument-steps.js` refuses a number that is not a multiple of 6.
+
+**Rules of the two runs** (fixed now; "Limit and outcomes" applies, and no band changes):
+
+1. Both runs are on `4,12`, with sds-01 alone, at the same commit, with a clean tree. Each needs
+   exit code 0, no environment problem, `reserved` at the start and the end, all planned rows,
+   and `memory.grows` false. A run that fails one of these for a reason of the host does not count:
+   run it again one time.
+2. **Pilot, control valid in both units** (`summary.all.cpu.control.valid` and
+   `summary.all.work.control.valid`): do the measured run. The pilot is not evidence for a
+   collector.
+3. **Pilot, control not valid:** if the cell is disturbed (rule 5 of "Limit and outcomes"), run the
+   pilot again one time. If not, stop, with no measured run: the denser reads then add spread that
+   the saved rows do not have. Set `Stopped` in the item. Do not select another K from this pilot.
+4. **Measured run, control valid:** the outcomes of `host` in CPU and in work are the result, and
+   the item is done. `below` in both units confirms the decision for `host` (rule 7). If not,
+   the developer decides (rule 8).
+5. **Measured run, control not valid:** rules 5 and 6. Do not run again to get a valid control.
+6. **Check of the rate:** the CPU median of `exec` in the measured run is from 35,285 to
+   43,127 µs for each read (39,206 µs at one read each 200 ms, ±10 %, the known spread
+   between runs in SOP 0006). If not, the cost of a read changes with the rate, and the RFC gives
+   the outcomes only for one read each 50 ms. This check does not make the control valid or not
+   valid.
+
+**Commands,** in this order (`make bench-micro STEP=instrument-busy CPUSET=4,12
+CGROUP_PARENT=bench.slice`, with `SIZES=12` in the pilot):
+
+```sh
+node .agents/qa/swarm.js micro instrument-busy instrument-busy-pilot-<date> --sizes 12 \
+  --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 30
+node .agents/qa/swarm.js micro instrument-busy instrument-busy-<date> \
+  --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 60
+```
+
+**Time:** a row took 53 s at K = 40. The `exec` window becomes about 2 s longer, so a row takes
+about 55 s: about 13 minutes for the pilot (13 rows) and 30 minutes for the measured run (31 rows).
+
+**Local smoke, no evidence:** `STEP=instrument-busy CPUSET=3 SIZES=6 BUDGET=2` on the workstation
+ended with exit code 0 after 3 of 7 rows (the budget). The start gate refuses that busy host, so the
+smoke ran in a temporary copy of the tree with the limit of the gate removed. There the `exec` reads
+were slower than the interval (51 to 53 reads of 160).
 
 ### Record of the item
 

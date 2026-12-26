@@ -240,8 +240,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      and the host files of the container. They measure the cost of each read of the counters
      (RFC 0072): rows of the states `none`, `control`, `host`, `sql`, `exec` and `span` in a
      balanced order, with the watcher and each job paused. `BUDGET=<minutes>` stops the step
-     after the row in progress. `NEIGHBOR=<list>` adds the synthetic neighbor of the pilot on
-     other CPUs. The rules, the limit and the outcomes are in RFC 0072.
+     after the row in progress. `SIZES=<rows>` runs a pilot of quiet rows only: one multiple of
+     6, so each state has each position in a row. `NEIGHBOR=<list>` adds the synthetic neighbor
+     of the pilot on other CPUs. The rules, the limit and the outcomes are in RFC 0072.
    - `plv8-threads` runs only when `STEP` names it, with `MAX_CONNECTIONS=130` or more. It
      counts the tasks and reads the memory of each server process before and after one call,
      at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs

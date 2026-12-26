@@ -12,10 +12,13 @@ import { STATES, changedRow, controlValid, disturbed, memoryGrowth, outcome, pai
 
 // The settings of each cell, set by the pilots of 2026-12-23 (RFC 0072, "Rules of stage 2").
 // The idle cell keeps its window and K. The control of the quiet rows of the busy cell was not in
-// its band, so the busy cell has a window of 8 s with K = 40 (pilot rule 4).
+// its band, so the busy cell has a window of 8 s (pilot rule 4). With K = 40 its control was not
+// in the band either. The control has no reads, so more reads in the same window make its
+// difference for each read smaller: K = 160, one read each 50 ms, above the longest exec read of
+// 48 ms (RFC 0072, "Control of the busy cell").
 export const CELLS = {
   idle: { windowMs: 20000, reads: 20, rows: 12, sets: 1 },
-  busy: { windowMs: 8000, reads: 40, rows: 30, sets: 2 },
+  busy: { windowMs: 8000, reads: 160, rows: 30, sets: 2 },
 };
 // The thresholds of a changed row in each cell (pilot rule 1). The mean frequency failed rule 1
 // in both cells, so it is not used (null).
@@ -30,12 +33,24 @@ export const NEIGHBOR_MODES = ['quiet', 'steady', 'on-control'];
 // The number of rows of one balanced set of the six states.
 const SET = STATES.length;
 
-// The modes of the measured rows, after one row of warm-up: without a neighbor, the rows of the
-// cell; with a neighbor, whole balanced sets of each mode.
-export function rowModes(cell, neighbor)
+// The number of measured rows of a pilot of quiet rows only (make bench-micro SIZES=...), or null
+// for the rows of the cell. Only whole balanced sets are valid: the position of a window in its
+// row changes its work time, and only a whole set gives each state each position one time
+// (RFC 0072, "Control of the busy cell").
+export function quietRows(sizes, neighbor)
+{
+  if (sizes === null) return null;
+  if (neighbor) throw new Error('--sizes: the rows of a pilot with a neighbor are fixed');
+  if (sizes.length !== 1 || sizes[0] % SET !== 0) throw new Error(`--sizes: the instrument steps take one number of rows, a multiple of ${SET}`);
+  return sizes[0];
+}
+
+// The modes of the measured rows, after one row of warm-up: without a neighbor, the given number
+// of rows, or the rows of the cell; with a neighbor, whole balanced sets of each mode.
+export function rowModes(cell, neighbor, quiet = null)
 {
   const settings = CELLS[cell];
-  if (!neighbor) return Array.from({ length: settings.rows }, () => null);
+  if (!neighbor) return Array.from({ length: quiet ?? settings.rows }, () => null);
   return Array.from({ length: settings.sets }).flatMap(() => NEIGHBOR_MODES.flatMap(mode => Array.from({ length: SET }, () => mode)));
 }
 
@@ -198,9 +213,9 @@ const until = at => delay(Math.max(0, at - performance.now()));
 
 // Runs one cell (RFC 0072). client is the session of the main database, and the step opens a
 // second session for the sql collector. The watcher and each other job are paused in the cell.
-// budget stops the cell after the row in progress (minutes, or null). balanced gives the order
-// of the states of a row.
-export async function instrumentStep({ cell, client, container, limits, neighbor = null, budget = null, balanced })
+// budget stops the cell after the row in progress (minutes, or null). quiet is the number of rows
+// of a pilot of quiet rows only, or null. balanced gives the order of the states of a row.
+export async function instrumentStep({ cell, client, container, limits, neighbor = null, budget = null, quiet = null, balanced })
 {
   const settings = CELLS[cell];
   if (!limits.cpuset) throw new Error(`instrument-${cell}: the step needs CPUSET, for the span counters of the run CPUs`);
@@ -248,7 +263,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
       count = Math.max(1, Math.round(settings.windowMs * 1000 / (Math.min(...times) / probe)));
     }
     if (neighbor) neighborLoad = await startNeighbor(limits, neighbor);
-    const modes = [null, ...rowModes(cell, neighbor)];
+    const modes = [null, ...rowModes(cell, neighbor, quiet)];
     for (let index = 0; index < modes.length; index++)
     {
       const mode = neighbor ? modes[index] ?? 'quiet' : null;
@@ -336,7 +351,7 @@ export async function instrumentStep({ cell, client, container, limits, neighbor
   const measured = rows.filter(row => !row.warmup);
   const groups = neighbor ? NEIGHBOR_MODES.map(mode => [mode, measured.filter(row => row.mode === mode)]) : [['all', measured]];
   return {
-    cell, started_at: startedAt, window_ms: settings.windowMs, reads: settings.reads, interval_ms: interval, count, rows_planned: 1 + rowModes(cell, neighbor).length,
+    cell, started_at: startedAt, window_ms: settings.windowMs, reads: settings.reads, interval_ms: interval, count, rows_planned: 1 + rowModes(cell, neighbor, quiet).length,
     rows_done: rows.length, stopped_by_budget: stoppedByBudget, thresholds: THRESHOLDS[cell], neighbor: neighborLoad?.record ?? null, memory: memoryGrowth(rows),
     summary: Object.fromEntries(groups.map(([name, group]) => [name, cellSummary(group, units, settings.reads, THRESHOLDS[cell])])), rows,
   };

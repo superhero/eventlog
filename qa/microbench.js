@@ -16,7 +16,7 @@ import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
 import { plv8Memory, sessionList } from './plv8-memory.js';
-import { instrumentStep } from './instrument-steps.js';
+import { instrumentStep, quietRows } from './instrument-steps.js';
 import { memoryProblems } from './instrument-cost.js';
 import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
@@ -121,7 +121,7 @@ const STEPS = {
   'plv8-threads': 'the threads and the memory of a plv8 connection: the tasks and the memory of each server process before and after one call, with no plv8, with plv8 alone, after one write, and with plv8.v8_flags, at 1, 10 and 100 connections (RFC 0068). Only when STEP names it. It needs MAX_CONNECTIONS=130 or more',
   'plv8-memory': 'the growth of the memory of a real writer and a real consumer session through the SDK, against the plv8 calls of each operation, with controls, and the cost and the correctness of the options that limit it (RFC 0072). Only when STEP names it',
   'instrument-idle': 'the cost of each read of the counters in an idle database: none, a control, and 20 reads of the host, sql or exec collector or of the span counters in a window of 20 s (RFC 0072). Only when STEP names it. It needs CPUSET',
-  'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 40 reads of each collector or of the span counters in a window of 8 s (RFC 0072, "Rules of stage 2"). Only when STEP names it. It needs CPUSET',
+  'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 160 reads of each collector or of the span counters in a window of 8 s (RFC 0072, "Control of the busy cell"). Only when STEP names it. It needs CPUSET',
   'idle-commit': 'the first commit after an idle span of 250 ms against the tenth commit of a steady sequence, in 200 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
@@ -137,6 +137,8 @@ if (unknown.length || !requested.length)
 }
 const selected = new Set(requested);
 if (NEIGHBOR && !selected.has('instrument-idle') && !selected.has('instrument-busy')) throw new Error('--neighbor: only the steps instrument-idle and instrument-busy have a neighbor');
+// The measured rows of a pilot of quiet rows only of the instrument steps (SIZES=...), or null.
+const QUIET_ROWS = selected.has('instrument-idle') || selected.has('instrument-busy') ? quietRows(option('--sizes') === null ? null : SIZES, NEIGHBOR) : null;
 // The sessions of the plv8-memory step (make bench-micro SESSIONS=...), or null for all.
 const SESSIONS = sessionList(option('--sessions'));
 if (SESSIONS && !selected.has('plv8-memory')) throw new Error('--sessions: only the step plv8-memory has sessions');
@@ -4815,7 +4817,7 @@ WHERE
   const plv8MemoryReport = selected.has('plv8-memory') ? await plv8Memory({ client, container, limits, operations: (option('--sizes') === null ? 200 : SIZES[0]) * 1000, selected: SESSIONS, balanced }) : {};
   // The cost of each instrument (RFC 0072), in the main server, before its end.
   const instrumentReport = {};
-  for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
+  for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, quiet: QUIET_ROWS, balanced });
   // The first commit after an idle span (item 17), in the main server, before its end.
   const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 8, balanced }) } : {};
   // The plan of the idempotent probe (RFC 0057). SIZES gives the numbers of other aggregates after 0.
