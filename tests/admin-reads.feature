@@ -133,11 +133,43 @@ Feature: Reads for the admin portal
       And the slowest rows come first
 
     @pgtap:admin-reads
-    Scenario: Measure the use of the paces and the growth of the log
-      When the administrator calls statistics_read_paces with 1 day
-      Then group "qa-admin-g" has its pace and a peak of 2 assignments in one window of 60 seconds
+    Scenario: Measure the growth of the log
       When the administrator calls statistics_read_log_growth
       Then each week has its events and the bytes of their rows, from Monday
+
+    @pgtap:pace-peak
+    Scenario: Measure the peak of a pace across two seconds
+      Given group "qa-peak-burst" has a pace of 100 events in 1 second
+      And "event queued" assigns 60 events at 990 ms, and 41 events wait
+      When "event assigned" assigns the 41 events at 1,010 ms
+      Then statistics_read_paces with 1 day gives the group its pace and a peak of 101
+      And a paced group with no assignment in the days has a peak of 0
+      And an assignment of yesterday counts only with 2 days
+
+    @pgtap:pace-peak
+    Scenario Outline: Leave out the end of the window
+      Given two assignments of a group with a pace of 1 second are <apart> apart
+      When the administrator calls statistics_read_paces
+      Then the peak is <peak>
+
+      Examples:
+        | apart        | peak |
+        | 999,999 us   | 2    |
+        | 1,000,000 us | 1    |
+
+    @pgtap:pace-peak
+    Scenario: Count each group of an event with its own pace
+      Given "event queued" names a consumer for two groups and null for a third group
+      When the administrator calls statistics_read_paces
+      Then each of the two groups counts the assignment in the window of its own pace
+      And the third group does not count it
+
+    @pgtap:pace-peak
+    Scenario: Count each assignment of a queued event
+      Given a queued event was assigned, released and assigned again in 60 seconds
+      And another queued event was assigned and recovered, and waits
+      When the administrator calls statistics_read_paces
+      Then the first event counts two times, and the second event one time
 
     @pgtap:admin-reads
     Scenario Outline: Reject a period out of range

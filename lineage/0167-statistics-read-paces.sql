@@ -2,10 +2,16 @@
 -- name: statistics_read_paces
 -- granted_to: reader_statistics
 -- The use of each pace in the last days, for the overview of an administrator (RFC 0051).
--- The peak is the most assignments of the group in one pace window. The windows are fixed:
--- each starts at a multiple of the pace seconds since 1970. The pacer counts a sliding
--- window, so a peak across two fixed windows can be higher than the count here. The days
--- are in UTC, and the last day is today.
+-- The peak is the most assignments of the group in any window [t, t + the pace seconds), as the
+-- pace counts them (RFC 0035). The days are in UTC, and the last day is today.
+-- The assignments come from the log, not from the queue: the queue row keeps only its last
+-- assignment (RFC 0069). An assignment is an "event queued" that names a consumer for the group,
+-- or an "event assigned". The event ID range limits the scan to the days, and one scan serves all
+-- groups.
+-- Each assignment is a step of +1 at its time, and of -1 when its window ends. The -1 comes first
+-- at the same time, because a window does not include its end. The largest sum is the peak.
+-- Nested loops are off, because the planner cannot estimate the assignments: it would compare
+-- each of them with each paced group.
 CREATE FUNCTION statistics_read_paces (days INTEGER DEFAULT 7)
   RETURNS TABLE
   (
@@ -17,37 +23,86 @@ CREATE FUNCTION statistics_read_paces (days INTEGER DEFAULT 7)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
+  SET enable_nestloop = OFF
   AS $$
 DECLARE
   first_day TIMESTAMPTZ;
+  bound NUMERIC;
 BEGIN
   IF days IS NULL OR days < 1 OR days > 90 THEN
     RAISE EXCEPTION 'days % is not between 1 and 90', days
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- Without a paced group, the read does not scan the log.
+  IF NOT EXISTS
+  (
+    SELECT
+    FROM
+      consumer_group_paces
+  ) THEN
+    RETURN;
+  END IF;
   first_day := (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 0, days - 1)) AT TIME ZONE 'UTC';
-  RETURN QUERY
+  -- The search runs one time, not for each row.
+  bound := event_id_lower_bound (first_day);
+  RETURN QUERY WITH listed AS
+  (
+    SELECT
+      l.recorded_at AS assigned_at,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names') AS group_name,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids') AS consumer_id
+    FROM
+      log AS l
+    WHERE
+      l.event_id >= bound
+      AND l.recorded_at >= first_day
+      AND l.aggregate = 'system consumer coordination'
+      AND l.event IN ('event queued', 'event assigned')
+      AND l.event_body ? 'consumer_ids'
+  ),
+  steps AS
+  (
+    SELECT
+      p.consumer_group_name AS paced_group,
+      s.step_at,
+      s.step
+    FROM
+      listed AS a
+      INNER JOIN consumer_group_paces AS p ON p.consumer_group_name = a.group_name
+      CROSS JOIN LATERAL
+      (
+        VALUES (a.assigned_at, 1),
+          (a.assigned_at + pg_catalog.make_interval(secs => p.pace_seconds), -1)
+      ) AS s (step_at, step)
+      WHERE
+        a.consumer_id IS NOT NULL
+  ),
+  windows AS
+  (
+    SELECT
+      s.paced_group,
+      pg_catalog.sum(s.step) OVER (PARTITION BY s.paced_group ORDER BY s.step_at, s.step ROWS UNBOUNDED PRECEDING) AS window_events
+    FROM
+      steps AS s
+  ),
+  peaks AS
+  (
+    SELECT
+      w.paced_group,
+      pg_catalog.max(w.window_events) AS peak
+    FROM
+      windows AS w
+    GROUP BY
+      w.paced_group
+  )
   SELECT
     p.consumer_group_name,
     p.pace_events,
     p.pace_seconds,
-    COALESCE
-    (
-      (
-        SELECT
-        pg_catalog.max(w.window_events)
-        FROM
-        (
-          SELECT
-          pg_catalog.count(*) AS window_events FROM consumer_queues AS q
-          WHERE
-          q.consumer_group_name = p.consumer_group_name
-          AND q.consumer_assigned_queued_event >= first_day GROUP BY pg_catalog.floor(pg_catalog.date_part('epoch', q.consumer_assigned_queued_event) / p.pace_seconds)
-        ) AS w
-      ), 0
-    )
+    COALESCE(k.peak, 0)
   FROM
     consumer_group_paces AS p
+    LEFT JOIN peaks AS k ON k.paced_group = p.consumer_group_name
   ORDER BY
     p.consumer_group_name;
 END;

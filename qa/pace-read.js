@@ -11,13 +11,15 @@ const DAYS = 14;
 const PLACES = 6;
 const ROWS_EACH = 4.22;
 const CHUNK = 250000;
-// One small group with 5.6 % of the queue, and the large group with 50 % and two small ones.
-const PACED = { small: [[9, 1]], large: [[0, 1], [1, 60], [9, 1]] };
+// One small group with 5.6 % of the queue; the large group with 50 % and two small ones; and all
+// groups with 990 paced groups that have no work, only for 7 days.
+const idle = Array.from({ length: 990 }, (_, index) => [`qa-pace-idle-${index}`, 1]);
+const PACED = { small: [[GROUPS[9], 1]], large: [[GROUPS[0], 1], [GROUPS[1], 60], [GROUPS[9], 1]], many: [...GROUPS.map(group => [group, 1]), ...idle] };
 const WARMUP = 1;
 
 const DESIGNS = {
-  log: days => `SELECT * FROM qa_pace_read_log (${days})`,
-  control: days => `SELECT * FROM qa_pace_read_log (${days})`,
+  log: days => `SELECT * FROM statistics_read_paces (${days})`,
+  control: days => `SELECT * FROM statistics_read_paces (${days})`,
   queue: days => `SELECT * FROM qa_pace_read_queue (${days})`,
   fixed: days => `SELECT * FROM qa_pace_read_fixed (${days})`,
   events: () => `SELECT * FROM statistics_read_events (${DAYS})`,
@@ -185,9 +187,9 @@ export async function paceReadStep({ client, size, rounds, balanced })
   for (const [paced, groups] of Object.entries(PACED))
   {
     await client.query("DELETE FROM consumer_group_paces;");
-    for (const [group, seconds] of groups) await client.query("INSERT INTO consumer_group_paces (consumer_group_name, pace_events, pace_seconds)\n  VALUES ($1, 100, $2);", [GROUPS[group], seconds]);
+    for (const [group, seconds] of groups) await client.query("INSERT INTO consumer_group_paces (consumer_group_name, pace_events, pace_seconds)\n  VALUES ($1, 100, $2);", [group, seconds]);
     await client.query("ANALYZE consumer_group_paces;");
-    for (const days of [7, DAYS])
+    for (const days of paced === 'many' ? [7] : [7, DAYS])
     {
       const cell = `${size}m_${paced}_${days}d`;
       const names = Object.keys(DESIGNS);
@@ -210,7 +212,7 @@ export async function paceReadStep({ client, size, rounds, balanced })
       const ratios = (name, reference) => times[name].map((value, round) => value / times[reference][round]);
       const ratio = values => ({ p25: at(values, 0.25), median: at(values, 0.5), p75: at(values, 0.75) });
       report.cells[cell] = {
-        peaks: { log: results.log, fixed: results.fixed },
+        peaks: { log: results.log.slice(0, 10), fixed: results.fixed.slice(0, 10) },
         median_ms: Object.fromEntries(names.map(name => [name, at(times[name], 0.5)])),
         over_log: Object.fromEntries(names.filter(name => name !== 'log').map(name => [name, ratio(ratios(name, 'log'))])),
         over_events: Object.fromEntries(names.filter(name => name !== 'events').map(name => [name, ratio(ratios(name, 'events'))])),
@@ -219,7 +221,7 @@ export async function paceReadStep({ client, size, rounds, balanced })
       console.error(`pace-read ${cell}: ${JSON.stringify(report.cells[cell].median_ms)}`);
     }
   }
-  await client.query("DROP FUNCTION qa_pace_read_fixed, qa_pace_read_log, qa_pace_read_queue;");
+  await client.query("DROP FUNCTION qa_pace_read_fixed, qa_pace_read_queue;");
   await client.query("RESET statement_timeout;");
   return report;
 }

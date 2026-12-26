@@ -187,10 +187,17 @@ make bench-micro STEP=pace-read SIZES=1 OUTPUT=<file>    # smoke, not the result
 make bench-micro STEP=pace-read SIZES=10 OUTPUT=<file>   # the result
 ```
 
-**Change after the smoke run (2026-12-26), before the result.** At 1 million events, `log` took 1.78
-times `events` in the cell of three groups and 14 days, above P3. A function scan for each event
-expanded the two lists. Now both designs expand them in the select list, and `log` first drops the
-events that name no paced group. No limit changed.
+**Changes after the smoke runs (2026-12-26), before the result.** No limit changed.
+
+- At 1 million events, `log` took 1.78 times `events` in the cell of three groups and 14 days, above
+  P3. A function scan for each event expanded the two lists. Now both designs expand them in the
+  select list, and the ratio is 1.40.
+- The plan of `log` compared each assignment with each paced group. The planner cannot estimate the
+  number of assignments. Now the routine has nested loops off, so it uses a hash join.
+- A fifth cell shows this: `many`, with all 10 groups and 990 paced groups with no work, and 7 days.
+  P1, P2 and P4 apply to it.
+- `log` is now the routine of the lineage itself. A first run at 10 million events was stopped in
+  its first cell for these changes. It gave no value.
 
 | Resource | Configured limit  | Expected peak    | Observed use |
 | -------- | ----------------- | ---------------- | ------------ |
