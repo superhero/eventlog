@@ -23,16 +23,20 @@ const edited = (text, from, to) =>
   return text.replace(from, to);
 };
 
-// The designs, from the definition of the kernel, each with one change. `set_only` sets the
-// default value, so it has only the cost of the SET clause in each call. `bounded` adds
-// conditions that are always true: they only decrease the estimate of the rows of a root, so the
-// default mode selects the generic plan while the number of aggregates is small.
-export function probeDesigns(definition)
+// The designs, from the definition of the kernel, each with one change. `custom` is the kernel
+// (RFC 0074). `today` is the kernel before RFC 0074, with no setting, so the ratios compare with
+// the runs of RFC 0057. `set_only` sets the default value, so it has only the cost of the SET
+// clause in each call. `bounded` adds conditions that are always true: they only decrease the
+// estimate of the rows of a root, so the default mode selects the generic plan while the number of
+// aggregates is small.
+export function probeDesigns(custom)
 {
+  const definition = edited(custom, " SET plan_cache_mode TO 'force_custom_plan'\n", '');
   const setting = mode => edited(definition, 'AS $function$', `SET plan_cache_mode = ${mode}\nAS $function$`);
   return {
     today: definition,
     control: definition,
+    custom,
     set_only: setting('auto'),
     generic: setting('force_generic_plan'),
     bounded: edited(definition, 'AND a.root = $2', "AND a.root = $2\n    AND a.root >= $2\n    AND a.root <= $2\n    AND a.event_id >= (SELECT 0::NUMERIC)\n    AND a.event_id <= (SELECT 'Infinity'::NUMERIC)"),

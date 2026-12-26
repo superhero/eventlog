@@ -75,10 +75,13 @@ export interface LogSize
   bytes: number;
 }
 
+// The partitions come from pg_inherits, because pg_partition_tree keeps a lock on each partition
+// until the transaction ends (RFC 0074).
 export async function catalogReadProjections(db: Queryable): Promise<ProjectionSummary[]>
 {
   const result = await query<{ name: string; description: string | null; bytes: string }>(db, `SELECT c.relname AS name, pg_catalog.obj_description(c.oid, 'pg_class') AS description,
-      (SELECT COALESCE(pg_catalog.sum(pg_catalog.pg_total_relation_size(t.relid)), 0) FROM pg_catalog.pg_partition_tree(c.oid) AS t) AS bytes
+      (WITH RECURSIVE tree (relid) AS (SELECT c.oid UNION ALL SELECT i.inhrelid FROM tree JOIN pg_catalog.pg_inherits AS i ON i.inhparent = tree.relid)
+        SELECT COALESCE(pg_catalog.sum(pg_catalog.pg_total_relation_size(tree.relid)), 0) FROM tree) AS bytes
     FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'log' AND NOT c.relispartition
     ORDER BY c.relname`);

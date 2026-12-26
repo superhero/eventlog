@@ -9,6 +9,7 @@
 -- order, and after_root is the root before the page in that order. Created is the time of the
 -- first event of the root, and updated the time of its last event, from their log rows. The
 -- last event comes from the log row of the last event ID.
+-- Custom plans only: a generic plan locks the partition of each aggregate (RFC 0074).
 CREATE FUNCTION aggregate_read_roots (aggregate TEXT, after_root TEXT DEFAULT NULL, descending BOOLEAN DEFAULT FALSE, row_limit INTEGER DEFAULT 25)
   RETURNS TABLE
   (
@@ -20,6 +21,7 @@ CREATE FUNCTION aggregate_read_roots (aggregate TEXT, after_root TEXT DEFAULT NU
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
+  SET plan_cache_mode = force_custom_plan
   AS $$
 DECLARE
   aggregate_key TEXT := normalize_lowercased_text (aggregate_read_roots.aggregate);

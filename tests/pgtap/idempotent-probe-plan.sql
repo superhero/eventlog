@@ -5,8 +5,9 @@ SELECT
 -- the plan cache of a session can keep a generic plan, which does not know the aggregate. With
 -- one large root in another aggregate, the join of the old probe then read the log with no
 -- index condition. The probe reads the event name with a scalar subquery, so the plan has no
--- join, and the log is read only by its key. The seed: 60,000 events on one root of one
--- aggregate, and a few events of another.
+-- join, and the log is read only by its key. The function now uses custom plans only (RFC 0074).
+-- The statement must stay safe without this setting, so the test reads its generic plan. The
+-- seed: 60,000 events on one root of one aggregate, and a few events of another.
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe-big","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"once","idempotent":true,"schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-probe","event":"plain","schema":{"type":"object"}}'::JSONB);
@@ -80,8 +81,8 @@ SELECT
 SELECT
   ok (pg_catalog.jsonb_path_exists(pg_temp.qa_probe_plan (), '$.** ? (@."Relation Name" == "log" && exists(@."Index Cond"))'),
     'the generic plan reads the log by an index condition');
--- Seven calls of the function with the generic plan. Each must give the first event with the
--- name in the root. A NULL is not equal, so it is not counted.
+-- Seven calls of the function. Each must give the first event with the name in the root. A NULL
+-- is not equal, so it is not counted.
 SELECT
   IS
   (
