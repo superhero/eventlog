@@ -15,7 +15,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
-import { plv8Memory } from './plv8-memory.js';
+import { plv8Memory, sessionList } from './plv8-memory.js';
 import { instrumentStep } from './instrument-steps.js';
 import { memoryProblems } from './instrument-cost.js';
 import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
@@ -27,7 +27,7 @@ import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, fi
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
 // about equally. Each round reports microseconds per operation for each design.
-const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory', '--neighbor'];
+const valued = ['--max-connections', '--step', '--sizes', '--cpu', '--cells', '--budget', '--cpuset', '--cgroup-parent', '--memory', '--neighbor', '--sessions'];
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
 const maxConnections = option('--max-connections') === null ? null : Number(option('--max-connections'));
 const output = process.argv.slice(2).find((value, index, values) => !value.startsWith('--') && !valued.includes(values[index - 1]))
@@ -133,6 +133,9 @@ if (unknown.length || !requested.length)
 }
 const selected = new Set(requested);
 if (NEIGHBOR && !selected.has('instrument-idle') && !selected.has('instrument-busy')) throw new Error('--neighbor: only the steps instrument-idle and instrument-busy have a neighbor');
+// The sessions of the plv8-memory step (make bench-micro SESSIONS=...), or null for all.
+const SESSIONS = sessionList(option('--sessions'));
+if (SESSIONS && !selected.has('plv8-memory')) throw new Error('--sessions: only the step plv8-memory has sessions');
 if (selected.has('plv8-memory') && option('--sizes') !== null && SIZES.length !== 1) throw new Error('--sizes: the step plv8-memory takes one number of thousands of operations, from 1 to 1000');
 // The log sizes of the dead-letter-sort step and the pace-read step, in millions of events (SIZES=...): integers from
 // 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
@@ -4766,7 +4769,7 @@ WHERE
   // the processes of the other steps are gone.
   const plv8ThreadsReport = selected.has('plv8-threads') ? await plv8Threads({ uri: container.getConnectionUri(), admin: client, memoryGiB: limits.memoryGiB }) : {};
   // The memory of a real session (RFC 0072). SIZES gives the operations of each session in thousands.
-  const plv8MemoryReport = selected.has('plv8-memory') ? await plv8Memory({ client, container, limits, operations: (option('--sizes') === null ? 200 : SIZES[0]) * 1000, balanced }) : {};
+  const plv8MemoryReport = selected.has('plv8-memory') ? await plv8Memory({ client, container, limits, operations: (option('--sizes') === null ? 200 : SIZES[0]) * 1000, selected: SESSIONS, balanced }) : {};
   // The cost of each instrument (RFC 0072), in the main server, before its end.
   const instrumentReport = {};
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });

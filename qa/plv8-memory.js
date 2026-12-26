@@ -26,6 +26,21 @@ export const CONTROL_BAND = [0.95, 1.05];
 export const RESET_INTERVAL = 10_000;
 export const CONSUMER_SHARE = 0.25;
 
+// The sessions, in the order of their runs. SESSIONS names some of them, and then the step measures no
+// cost and runs no probe.
+export const SESSIONS = ['control_read', 'control_append', 'writer', 'writer_sql_connection', 'writer_client_reset', 'writer_owner_reset', 'consumer', 'consumer_owner_reset', 'consumer_no_plv8'];
+export function sessionList(value)
+{
+  if (value === null) return null;
+  const names = value.split(',').map(name => name.trim());
+  const unknown = names.filter(name => !SESSIONS.includes(name));
+  if (unknown.length) throw new Error(`--sessions: unknown session "${unknown.join('", "')}"; give ${SESSIONS.join(', ')}`);
+  return names;
+}
+
+// The committed heap of all V8 isolates of a session, in kB, from the JSON of plv8_info ().
+export const heapKib = isolates => isolates.reduce((sum, isolate) => sum + isolate.total_heap_size, 0) / 1024;
+
 // A value at a fraction of the sorted values, as in qa/instrument-cost.js.
 export const at = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))] : null;
 
@@ -57,11 +72,14 @@ export function sessionFacts(samples, calls)
   const slope = medianSlope(later);
   const halves = [medianSlope(later.slice(0, middle)), medianSlope(later.slice(middle))];
   const largest = values => Math.max(...values.map(sample => sample.kib));
+  // The slope of the memory that is not in the V8 heap, when the samples have the heap.
+  const outside = later.every(sample => typeof sample.heap_kib === 'number') ? medianSlope(later.map(sample => ({ operations: sample.operations, kib: sample.kib - sample.heap_kib }))) : null;
   const residue = largest(later.slice(middle)) - largest(later.slice(0, middle));
   return {
     operations: samples.at(-1).operations, calls, start_kib: samples[0].kib, warmup_kib: later[0].kib - samples[0].kib, warmup_operations: later[0].operations,
     growth_kib: samples.at(-1).kib - later[0].kib, largest_kib: largest(samples), slope_bytes: slope, half_slopes_bytes: halves,
     linear: slope !== null && slope !== 0 && Math.abs(halves[1] - halves[0]) <= HALVES_LIMIT * Math.abs(slope),
+    outside_heap_bytes: outside, outside_heap_bytes_per_call: calls && outside !== null ? outside / calls : null,
     bytes_per_call: calls ? slope / calls : null, as_predicted: calls ? slope / calls >= BYTES_PER_CALL[0] && slope / calls <= BYTES_PER_CALL[1] : null,
     control_valid: calls ? null : Math.abs(slope) <= CONTROL_BYTES, residue_kib: residue, bounded: residue <= RESIDUE_LIMIT_KIB,
   };
@@ -216,6 +234,8 @@ async function prepare(admin, sdk)
     await admin.query(`ALTER ROLE ${login} SET synchronous_commit = OFF;`);
   }
   await admin.query('GRANT writer_log TO qa_memory_publisher;');
+  // Only the logins of this disposable database can read the heap of their session.
+  await admin.query('GRANT EXECUTE ON FUNCTION plv8_info () TO qa_memory_writer, qa_memory_reader;');
   await asOwner(admin, ['CREATE SEQUENCE qa_plv8_memory_connection;', resetRoutines]);
   await admin.query('GRANT EXECUTE ON FUNCTION qa_plv8_reset (), qa_plv8_reset_guarded (), qa_plv8_reset_first () TO writer_log;');
   await sdk.logInsertWithRetry(admin, contract(GROUP, orderSchema));
@@ -251,7 +271,7 @@ async function countCalls(client, operation)
 }
 
 // The step. client is the session of the administrator, operations the number for each session.
-export async function plv8Memory({ client: admin, container, limits, operations = 200_000, balanced })
+export async function plv8Memory({ client: admin, container, limits, operations = 200_000, selected = null, balanced })
 {
   const sdk = await import('../dist/index.js');
   const uri = container.getConnectionUri();
@@ -269,21 +289,25 @@ export async function plv8Memory({ client: admin, container, limits, operations 
   const install = statements => asOwner(admin, [...definitions, ...statements]);
   const DESIGNS = { product: [], control: [], lookup: [lookupConnection], sequence: [sequenceConnection], sequence_no_validation: [sequenceConnection, noValidation] };
   const rss = async pid => parseStatus((await admin.query('SELECT\n  pg_catalog.pg_read_file($1) AS text;', [`/proc/${pid}/status`])).rows[0].text).RssAnon;
+  // plv8_info is a C function, so it adds no plv8 call. A session with no isolate has a heap of 0.
+  const heap = async client => heapKib((await client.query("SELECT\n  plv8_info () AS info;")).rows[0].info);
   const sessions = {};
+  const runs = name => !selected || selected.includes(name);
 
   // One session: run does the operations of one interval, reset runs each RESET_INTERVAL
   // operations, after the sample, so the samples show the largest memory.
   const measure = async (name, client, calls, run, reset = null, share = 1) =>
   {
     const interval = Math.floor(operations * share / SAMPLES);
-    const samples = [{ operations: 0, kib: await rss(client.processID) }];
+    const read = async done => ({ operations: done, kib: await rss(client.processID), heap_kib: await heap(client) });
+    const samples = [await read(0)];
     const started = performance.now();
     let resets = 0;
     for (let sample = 1; sample <= SAMPLES; sample++)
     {
       await run((sample - 1) * interval, interval);
       const done = sample * interval;
-      samples.push({ operations: done, kib: await rss(client.processID) });
+      samples.push(await read(done));
       if (reset && Math.floor(done / (RESET_INTERVAL * share)) > resets)
       {
         await reset(client);
@@ -293,7 +317,7 @@ export async function plv8Memory({ client: admin, container, limits, operations 
     const seconds = (performance.now() - started) / 1000;
     sessions[name] = { ...sessionFacts(samples, calls), resets, seconds, samples };
     const facts = sessions[name];
-    console.log(`plv8-memory: ${name}: ${facts.operations} operations, ${calls} plv8 calls, ${facts.slope_bytes.toFixed(1)} bytes/operation${calls ? `, ${facts.bytes_per_call.toFixed(1)} bytes/call` : ''}, start ${facts.start_kib} kB, warm-up +${facts.warmup_kib} kB, later +${facts.growth_kib} kB, residue ${facts.residue_kib} kB, linear ${facts.linear}, ${seconds.toFixed(0)} s`);
+    console.log(`plv8-memory: ${name}: ${facts.operations} operations, ${calls} plv8 calls, ${facts.slope_bytes.toFixed(1)} bytes/operation${calls ? `, ${facts.bytes_per_call.toFixed(1)} bytes/call` : ''}, ${facts.outside_heap_bytes.toFixed(1)} bytes/operation outside the V8 heap, heap ${samples[0].heap_kib.toFixed(0)} to ${samples.at(-1).heap_kib.toFixed(0)} kB, start ${facts.start_kib} kB, warm-up +${facts.warmup_kib} kB, later +${facts.growth_kib} kB, residue ${facts.residue_kib} kB, linear ${facts.linear}, ${seconds.toFixed(0)} s`);
   };
   // The count uses a session of its own, with track_functions, which only an administrator sets.
   const counted = async (login, work) =>
@@ -318,7 +342,7 @@ export async function plv8Memory({ client: admin, container, limits, operations 
   const readerCalls = await counted('qa_memory_reader', async client => countCalls(client, () => sdk.eventRead(client, eventId)));
   const reader = await open('qa_memory_reader');
   await sdk.eventRead(reader, eventId);
-  await measure('control_read', reader, readerCalls, async (from, count) =>
+  if (runs('control_read')) await measure('control_read', reader, readerCalls, async (from, count) =>
   {
     for (let index = 0; index < count; index++) await sdk.eventRead(reader, eventId);
   });
@@ -327,6 +351,7 @@ export async function plv8Memory({ client: admin, container, limits, operations 
   // The writers.
   for (const [name, statements, reset] of [['control_append', DESIGNS.sequence_no_validation, null], ['writer', [], null], ['writer_sql_connection', DESIGNS.sequence, null], ['writer_client_reset', [], clientReset], ['writer_owner_reset', [], ownerReset]])
   {
+    if (!runs(name)) continue;
     await install(statements);
     const calls = await counted('qa_memory_writer', async client =>
     {
@@ -356,6 +381,7 @@ export async function plv8Memory({ client: admin, container, limits, operations 
   };
   for (const [name, statements, reset] of [['consumer', [], null], ['consumer_owner_reset', [], ownerReset], ['consumer_no_plv8', [sequenceConnection, checked], null]])
   {
+    if (!runs(name)) continue;
     await install(statements);
     const parts = await counted('qa_memory_writer', async client =>
     {
@@ -410,6 +436,12 @@ export async function plv8Memory({ client: admin, container, limits, operations 
       correct: connectionId === context.consumerId && facts.registrations === 1 && facts.finalizations === finished && facts.finalized === finished && !errors.length });
     console.log(`plv8-memory: ${name}: calls ${JSON.stringify(parts)}, correct ${sessions[name].correct}`);
     await consumer.stop();
+  }
+  if (selected)
+  {
+    await install([]);
+    await publisher.end();
+    return { plv8_memory: { operations, reset_interval: RESET_INTERVAL, selected, sessions } };
   }
   // The limit of the session lifetime for a consumer: the consumer stops while work waits, and starts
   // again as a new consumer. The gap is the time from the stop to the new registration.

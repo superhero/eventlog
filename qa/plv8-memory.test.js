@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { costFacts, medianSlope, sessionFacts } from './plv8-memory.js';
+import { costFacts, heapKib, medianSlope, sessionFacts, sessionList } from './plv8-memory.js';
 
 // Samples of a session: a warm-up step, then a growth in bytes for each operation.
 const session = (bytes, { warmup = 8000, change = kib => kib } = {}) => Array.from({ length: 101 }, (_, index) =>
@@ -48,6 +48,24 @@ test('a session is bounded when its largest memory does not increase from half t
   assert.equal(sessionFacts(cycles(4096), 2).bounded, true);
   assert.equal(sessionFacts(cycles(4097), 2).bounded, false);
   assert.equal(sessionFacts(session(64), 2).bounded, false);
+});
+
+test('the heap is separate from the growth outside it', () =>
+{
+  assert.equal(heapKib([{ user: 'a', total_heap_size: 2048 }, { user: 'b', total_heap_size: 1024 }]), 3);
+  assert.equal(heapKib([]), 0);
+  const samples = session(275).map(sample => ({ ...sample, heap_kib: sample.operations * 83 / 1024 }));
+  const facts = sessionFacts(samples, 6);
+  assert.ok(Math.abs(facts.outside_heap_bytes_per_call - 32) < 1e-6);
+  assert.equal(facts.as_predicted, false);
+  assert.equal(sessionFacts(session(64), 2).outside_heap_bytes, null);
+});
+
+test('only known sessions are selected', () =>
+{
+  assert.equal(sessionList(null), null);
+  assert.deepEqual(sessionList('writer, consumer'), ['writer', 'consumer']);
+  assert.throws(() => sessionList('writer,other'), /unknown session "other"/u);
 });
 
 test('the cost gives a verdict only with a valid control', () =>

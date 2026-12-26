@@ -186,7 +186,7 @@ bench-compare: node_modules/.package-lock.json
 
 # The step plv8-memory uses the SDK of dist/ (RFC 0072).
 bench-micro: qa-build sdk
-	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY)) $(if $(NEIGHBOR),--neighbor $(NEIGHBOR))
+	npm run qa:microbench -- $(OUTPUT) $(if $(MAX_CONNECTIONS),--max-connections $(MAX_CONNECTIONS)) $(if $(STEP),--step $(STEP)) $(if $(SIZES),--sizes $(SIZES)) $(if $(CPU),--cpu $(CPU)) $(if $(CELLS),--cells $(CELLS)) $(if $(BUDGET),--budget $(BUDGET)) $(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(MEMORY),--memory $(MEMORY)) $(if $(NEIGHBOR),--neighbor $(NEIGHBOR)) $(if $(SESSIONS),--sessions $(SESSIONS))
 
 bench-latency: qa-build
 	npm run qa:latency -- $(if $(OUTPUT),--output $(OUTPUT)) $(if $(BASELINE),--baseline $(BASELINE)) $(if $(CLASS),--class $(CLASS)) \
@@ -571,7 +571,7 @@ PERFORMANCE
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's
       median, so a single quick run flags two or three cells by noise alone.
-  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB] [NEIGHBOR=list]
+  make bench-micro [OUTPUT=file] [MAX_CONNECTIONS=n] [STEP=name[,name]] [SIZES=n[,n]] [CPU=n] [CELLS=DxK[,DxK]] [BUDGET=minutes] [CPUSET=list] [CGROUP_PARENT=slice] [MEMORY=GiB] [NEIGHBOR=list] [SESSIONS=name[,name]]
       Measures one step of the write path in isolation, inside a disposable
       database. The designs alternate in short rounds in one session. Steps:
         validation     the validator cache against find_function on every
@@ -718,7 +718,8 @@ PERFORMANCE
       SIZES sets the log sizes in millions of events (default 1,10): integers
       from 1 to 10. pace-read takes one such size (default 10). For
       plv8-memory, SIZES sets the operations of each session in thousands
-      (default 200): one integer from 1 to 1000.
+      (default 200): one integer from 1 to 1000. SESSIONS runs only the
+      named sessions of plv8-memory, with no cost and no probes.
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).

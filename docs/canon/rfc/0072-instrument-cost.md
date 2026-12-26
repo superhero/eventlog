@@ -819,6 +819,23 @@ limit changed.
   again as a new consumer. The step records the gap, the errors, and that each event is finalized
   and none is a dead letter.
 
+### Consumer above the prediction, and a longer run (2026-12-26, before the longer run)
+
+The first run (`plv8-memory-2026-12-26.json`, commit `eb3c573`) agrees with P1 for the writer: 32.3
+bytes for each plv8 call. The consumer does not agree: 45.9 bytes for each call, 275.5 for each
+event, against 192 at 32 bytes. Its control without plv8 has 0.2 bytes or less, so the
+difference of about 83 bytes comes with the use of plv8. The cause is not known.
+
+A longer run has the sessions `writer`, `consumer` and `consumer_no_plv8`, with `SIZES=1000`: 1,000,000
+appends, and 250,000 events. Each sample now also has the committed V8 heap of the session
+(`plv8_info ()`). The two possible results are fixed here:
+
+- **Heap:** the growth outside the V8 heap is 29 to 33 bytes for each call. Then the difference is
+  the heap, and it has a limit if the heap does not increase in the second half.
+- **Not the heap:** the growth outside it is above 33 bytes. Then the consumer keeps memory that the
+  probes did not find. Its cause stays open, and the measured value, not 32 bytes, sets each
+  limit below.
+
 ## Not measured
 
 Written before the runs:
