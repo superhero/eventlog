@@ -41,8 +41,9 @@ BEGIN
     -- The system queues the work of the group "index builder", and the builder gives the
     -- definition of each item to pg_cron, which runs it as the owner. A subscription of that
     -- group would let a client run any SQL as the owner (ADR C04, RFC 0031). The system
-    -- needs no subscription for it, so the name is refused for everyone.
-    IF event = 'consumer group subscription registered' AND expected_root = 'index builder' THEN
+    -- needs no subscription for it, so the name is refused for everyone. A limit could stop
+    -- the builds, because the builder finalizes with no assignment pass (RFC 0069).
+    IF event IN ('consumer group subscription registered', 'consumer group limited') AND expected_root = 'index builder' THEN
       RAISE EXCEPTION 'consumer group % is reserved for the system', expected_root
         USING ERRCODE = 'insufficient_privilege', HINT = 'The index builder is the only consumer of this group. Use a different name.';
     END IF;
@@ -62,9 +63,10 @@ BEGIN
     event_id := aggregate_root_event_id (aggregate, root, event);
   END IF;
   -- The pacer steps only paced groups, so an unpaced group gets its waiting work here, as
-  -- after a registration (developer). The projection only removes the pace, so a replay
-  -- assigns nothing (ADR B02).
-  IF aggregate = 'system consumer coordination' AND event = 'consumer group unpaced' THEN
+  -- after a registration (developer). A change of the limits can free slots, so it does the
+  -- same (RFC 0069). The projections only change the pace or the limits, so a replay assigns
+  -- nothing (ADR B02).
+  IF aggregate = 'system consumer coordination' AND event IN ('consumer group unpaced', 'consumer group limited', 'consumer group unlimited') THEN
     PERFORM
       consumer_queues_assign_waiting (ARRAY[normalize_lowercased_text (event_body ->> 'consumer_group_name')]);
   END IF;

@@ -246,6 +246,7 @@ portal (RFC 0051). Each read has its own permission role (ADR C04).
 | `structure_read_contracts()`                                         | `reader_structure`      | The contracts, with their format and schema. The system contracts too. |
 | `structure_read_subscriptions()`                                     | `reader_structure`      | The subscriptions: the consumer group and its patterns.                |
 | `structure_read_paces()`                                             | `reader_structure`      | The paces: the consumer group, its events and its seconds.             |
+| `structure_read_limits()`                                            | `reader_structure`      | The backpressure limits of each consumer group that has them.          |
 | `consumer_queue_read_consumers(group_filter, row_limit)`             | `reader_consumer_queue` | The online consumers, with the login of their connection.              |
 | `aggregate_read_roots(aggregate, after_root, descending, row_limit)` | `reader_aggregate`      | One page of the roots of an aggregate, in root order.                  |
 | `aggregate_read_events(aggregate, root, row_limit)`                  | `reader_aggregate`      | The events of one root, oldest first.                                  |

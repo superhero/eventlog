@@ -158,7 +158,7 @@ export async function charge(db: Queryable, work: Work): Promise<void>
 
 ```ts
 import pg from 'pg';
-import { completeNotification, connectionsIdentify, consumersConfirmWithRetry, consumersRegisterWithRetry, finalizeEvent, listen } from '@eventlog/sdk';
+import { completeNotification, connectionsIdentify, consumersConfirmWithRetry, consumersFinalizeWithRetry, consumersRegisterWithRetry, listen } from '@eventlog/sdk';
 import { charge } from './charge.js';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -175,7 +175,7 @@ consumer.on('error', stop);
 consumer.on('end', () => stop());
 
 await consumer.connect();
-const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
+const { channel } = await connectionsIdentify(consumer);
 
 await listen(consumer, channel, async notification =>
 {
@@ -183,7 +183,7 @@ await listen(consumer, channel, async notification =>
   // The side effect starts only after the confirmation commits.
   await consumersConfirmWithRetry(consumer, 'payment', work.eventId);
   await charge(pool, work);
-  await finalizeEvent(consumer, { consumerGroupName: 'payment', eventId: work.eventId, consumerId });
+  await consumersFinalizeWithRetry(consumer, 'payment', work.eventId);
 }, stop);
 await consumersRegisterWithRetry(consumer, 'payment');
 ```

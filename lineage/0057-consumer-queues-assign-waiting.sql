@@ -2,7 +2,8 @@
 -- name: consumer_queues_assign_waiting
 -- Gives each group's waiting work to its free consumers, oldest publication first (RFC 0023).
 -- It runs after each publication, registration, confirmation and unregister, so work waits
--- only while no consumer of the group is free.
+-- only while no consumer of the group is free. In a group with limits it also runs after each
+-- finalization and each change of the limits, because these free slots too (RFC 0069).
 -- A publication passes its event before `event queued` is appended, so the event has no
 -- queue row yet. It comes after the older waiting work, and its choices are returned as
 -- {group: consumer_id} for `event queued` (RFC 0019). Work probably waits then, so a free
@@ -25,6 +26,11 @@
 -- A paced group gets at most its pace of assignments in any window (RFC 0035). The clock is
 -- clock_timestamp(), or the step's clock, which a test sets. Only the step passes a clock, and
 -- only the step assigns due work.
+-- The limits of a group are read after the closure, which frees slots, and under the group
+-- lock, so concurrent calls cannot give the same slot two times (RFC 0069). The limits of the
+-- whole group reduce the allowance, together with the pace. The limits of each consumer decide which
+-- consumers are eligible (consumer_queues_select_limited). A consumer can then get more than
+-- one event in one call, so the closed consumers are kept apart from the chosen ones.
 CREATE FUNCTION consumer_queues_assign_waiting (group_names TEXT[], published_event_id NUMERIC DEFAULT NULL, clock TIMESTAMPTZ DEFAULT NULL)
   RETURNS JSONB
   LANGUAGE plpgsql
@@ -55,6 +61,7 @@ DECLARE
   consumer_first BOOLEAN;
   chosen_events NUMERIC[];
   chosen_consumers NUMERIC[];
+  closed_consumers NUMERIC[];
   -- For each event, the consumer of each group: {event_id: {group: consumer_id}}.
   assigned JSONB := '{}'::JSONB;
   listed RECORD;
@@ -62,8 +69,10 @@ DECLARE
   body JSONB;
   published_consumers JSONB := '{}'::JSONB;
   attempts JSONB;
-  -- The assignments that the group's pace still allows, or null when it is not paced.
+  -- The assignments that the group's pace and its limits still allow, or null when it has none.
   allowance BIGINT;
+  -- The limits of the group. Each value is null when the group has no limits.
+  limits RECORD;
 BEGIN
   FOR group_name IN
     SELECT DISTINCT
@@ -89,7 +98,8 @@ BEGIN
     due_after_at := '-infinity';
     due_after := 0;
     -- Consumers whose connection closed get no work (RFC 0026).
-    chosen_consumers := consumer_queues_release_closed (group_name);
+    closed_consumers := consumer_queues_release_closed (group_name);
+    chosen_consumers := closed_consumers;
     FOR other IN
       SELECT DISTINCT
         registered.consumer_group_name
@@ -134,11 +144,46 @@ BEGIN
         WHERE
           stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
       ) INTO allowance;
+    -- A group without a row has no limits. A row is updated before the queue is counted, for the
+    -- same reason as the pace: each call that can fill a slot updates the row, so an old snapshot
+    -- fails with 40001 and never counts old work. The read comes first, because most groups have
+    -- no row, and an update costs more than a read.
+    SELECT
+      limited.limit_consumer_unconfirmed,
+      limited.limit_consumer_unfinished,
+      limited.limit_group_unconfirmed,
+      limited.limit_group_unfinished INTO limits
+    FROM
+      consumer_group_limits AS limited
+    WHERE
+      limited.consumer_group_name = group_name;
+    IF FOUND THEN
+      UPDATE
+        consumer_group_limits AS limited
+      SET
+        limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
+      WHERE
+        limited.consumer_group_name = group_name;
+      -- The counts are not necessary when no work waits, as after most finalizations. LEAST
+      -- leaves out a null, so a limit that is not set changes nothing.
+      IF consumer_first OR clock IS NOT NULL OR consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
+        IF limits.limit_group_unconfirmed IS NOT NULL THEN
+          allowance := LEAST (allowance, limits.limit_group_unconfirmed - consumer_queues_held (group_name, FALSE, limits.limit_group_unconfirmed));
+        END IF;
+        IF limits.limit_group_unfinished IS NOT NULL THEN
+          allowance := LEAST (allowance, limits.limit_group_unfinished - consumer_queues_held (group_name, FALSE, limits.limit_group_unfinished) - consumer_queues_held (group_name, TRUE, limits.limit_group_unfinished));
+        END IF;
+      END IF;
+    END IF;
     LOOP
       -- The choices of this call count too, the published event's as well.
       EXIT WHEN allowance <= 0;
       IF consumer_first THEN
-        selected := consumer_queues_select_consumer (group_name, chosen_consumers);
+        selected := CASE WHEN limits.limit_consumer_unconfirmed IS NULL THEN
+          consumer_queues_select_consumer (group_name, chosen_consumers)
+        ELSE
+          consumer_queues_select_limited (group_name, closed_consumers, chosen_consumers, limits.limit_consumer_unconfirmed, limits.limit_consumer_unfinished)
+        END;
         EXIT WHEN selected IS NULL;
       END IF;
       waiting := NULL;
@@ -202,7 +247,11 @@ BEGIN
       END IF;
       EXIT WHEN waiting IS NULL;
       IF NOT consumer_first THEN
-        selected := consumer_queues_select_consumer (group_name, chosen_consumers);
+        selected := CASE WHEN limits.limit_consumer_unconfirmed IS NULL THEN
+          consumer_queues_select_consumer (group_name, chosen_consumers)
+        ELSE
+          consumer_queues_select_limited (group_name, closed_consumers, chosen_consumers, limits.limit_consumer_unconfirmed, limits.limit_consumer_unfinished)
+        END;
         EXIT WHEN selected IS NULL;
       END IF;
       allowance := allowance - 1;

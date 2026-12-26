@@ -21,6 +21,8 @@ The permission roles of this chapter:
   (see "Notifications").
 - **`pacer_consumer_group`, together with `writer_log`, `publisher_log` or
   `deriver_log`:** for a client that sets or removes a consumer group pace.
+- **`limiter_consumer_group`, together with `writer_log`, `publisher_log` or
+  `deriver_log`:** for a client that sets or removes backpressure limits.
 - **`reader_consumer_queue`:** for a client that reads the lists of the consumer group
   queues (see chapter 4, "Read from projections").
 
@@ -441,17 +443,14 @@ notification, on the connection of the consumer.
   - ```sql
     CALL consumers_confirm_with_retry('billing', '<event_id>', NULL);
     ```
-- **An `event finalized` event:** finalizes a queued event. The consumer appends it with
-  `log_insert_with_retry` (see chapter 3, "Write events").
+- **`consumers_finalize_with_retry`:** finalizes a queued event of the caller. In a consumer
+  group with backpressure limits, it also starts an assignment pass.
   - Roles: `writer_log` and `publisher_log`.
-  - Root: the normalized name of the consumer group.
-  - Body: `event_id`, `consumer_group_name` and `consumer_id`.
+  - Parameters: the name of the consumer group, then the event ID of the queued event.
+  - Result: the last parameter returns the event ID of the `event finalized` event, so the
+    caller gives `NULL` for it.
   - ```sql
-    CALL log_insert_with_retry('system consumer coordination', 'billing',
-      'event finalized', '1.0',
-      '{"event_id": "<event_id>", "consumer_group_name": "billing",
-        "consumer_id": "<consumer_id>"}'::JSONB,
-      NULL);
+    CALL consumers_finalize_with_retry('billing', '<event_id>', NULL);
     ```
 
 Rules for the confirmation:
@@ -467,6 +466,8 @@ A confirmation or a finalization fails in each of these conditions:
 
 - The queued event is not assigned to this consumer in the consumer group.
 - The call comes from a connection that is not the consumer.
+- For a confirmation: a limit of the ongoing queued events is full (see "Backpressure
+  limits"). The SQLSTATE is `53400`.
 
 A confirmation also fails if the queued event is already confirmed. A finalization also
 fails if the queued event is not confirmed, or is already finalized.
@@ -735,29 +736,118 @@ CALL log_insert_with_retry('system consumer coordination', 'billing',
   `consumer group unpaced` event starts an assignment pass.
 - The removal of a consumer group pace that does not exist changes nothing.
 
+## Backpressure limits
+
+A backpressure limit is a limit on a consumer group: at most a set number of queued events
+that its consumers hold at the same time. A queued event is in one of these states while a
+consumer holds it:
+
+- **Unconfirmed:** the queued event is assigned, and not confirmed.
+- **Ongoing:** the queued event is confirmed, and not finalized.
+- **Unfinished:** each of the two states.
+
+Without a backpressure limit, a consumer has at most one unconfirmed queued event in the
+consumer group, and no limit of the ongoing queued events.
+
+A client sets and removes the backpressure limits with a system event of the aggregate
+`system consumer coordination`. The client appends the system event with
+`log_insert_with_retry` (see chapter 3, "Write events").
+
+- **Roles:** `limiter_consumer_group`, together with `writer_log`, `publisher_log` or
+  `deriver_log`.
+- **Root:** the normalized name of the consumer group.
+
+The read entry point `structure_read_limits` returns the backpressure limits (see chapter 4,
+"Read from projections").
+
+### Set the backpressure limits
+
+A `consumer group limited` event sets all backpressure limits of a consumer group. Its body has
+`consumer_group_name` and at least one of these values. Each is a whole number from 1 to 1000:
+
+- **`consumer_unconfirmed`:** the unconfirmed queued events of each consumer. Without it, the
+  limit is 1.
+- **`consumer_ongoing`:** the ongoing queued events of each consumer.
+- **`consumer_unfinished`:** the unfinished queued events of each consumer.
+- **`group_unconfirmed`:** the unconfirmed queued events of all consumers of the consumer group.
+- **`group_ongoing`:** the ongoing queued events of all consumers.
+- **`group_unfinished`:** the unfinished queued events of all consumers.
+
+A new event replaces all backpressure limits of the consumer group. Thus a value that the body
+does not have is no limit, except `consumer_unconfirmed`.
+
+This call lets each consumer of `billing` process four queued events at the same time, and
+have one more ready:
+
+```sql
+CALL log_insert_with_retry('system consumer coordination', 'billing',
+  'consumer group limited', '1.0',
+  '{"consumer_group_name": "billing", "consumer_ongoing": 4,
+    "consumer_unfinished": 5}'::JSONB, NULL);
+```
+
+### The effect
+
+- **Assignment:** an assignment pass stays within the limits of the unconfirmed and the
+  unfinished queued events, and within the consumer group pace. A free slot does not permit
+  more event assignments than the consumer group pace.
+- **Confirmation:** a confirmation fails with the SQLSTATE `53400` when a limit of the ongoing
+  queued events is full. It appends no event, and the queued event stays with the consumer.
+  Do not start the processing. Confirm again after a finalization of this consumer. If the
+  limit is `group_ongoing`, also try again after a pause, because another consumer can
+  finalize.
+- **Free slot:** a finalization, a release, an event recovery and a dead letter each free one
+  slot. The next queued event is assigned in the same call.
+- **Consumer that unregisters:** its ongoing queued events still count for the consumer group
+  until it finalizes them.
+- **Lower limit:** a new, lower limit takes no queued event back. The consumer group gets no
+  queued event until it is below the limit.
+- **Consumer that does not finalize:** its ongoing queued event keeps its slot while its
+  connection is open. With `group_unfinished` or `group_ongoing`, such a consumer can stop
+  the consumer group.
+- **`REPEATABLE READ` and `SERIALIZABLE`:** a transaction whose snapshot is older than the first
+  `consumer group limited` event of the consumer group does not see the limits.
+
+### Remove the backpressure limits
+
+A `consumer group unlimited` event removes all backpressure limits. Its body has one value,
+`consumer_group_name`.
+
+```sql
+CALL log_insert_with_retry('system consumer coordination', 'billing',
+  'consumer group unlimited', '1.0', '{"consumer_group_name": "billing"}'::JSONB, NULL);
+```
+
+- Each `consumer group limited` event and each `consumer group unlimited` event starts an
+  assignment pass. Thus a free slot gets a queued event in the same call.
+- The removal of backpressure limits that do not exist changes nothing.
+
 ## System events
 
-This chapter has fifteen system events. Each of them has the aggregate
+This chapter has seventeen system events. Each of them has the aggregate
 `system consumer coordination`, except `connection closed`.
 
-A client appends five of them with `log_insert_with_retry`. The root of each is the
+A client appends six of them with `log_insert_with_retry`. The root of each is the
 normalized name of the consumer group:
 
 - `consumer group subscription registered` and `consumer group subscription removed`.
   - Roles: `writer_log`, `publisher_log` and `deriver_log`.
-- `event finalized`.
-  - Roles: `writer_log` and `publisher_log`.
 - `consumer group paced` and `consumer group unpaced`.
   - Roles: `pacer_consumer_group`, together with `writer_log`, `publisher_log` or
     `deriver_log`.
+- `consumer group limited` and `consumer group unlimited`.
+  - Roles: `limiter_consumer_group`, together with `writer_log`, `publisher_log` or
+    `deriver_log`.
 
-The entry points append five of them. `log_insert_with_retry` rejects them:
+The entry points append six of them. `log_insert_with_retry` rejects them:
 
 - `consumer registered`: `consumers_register_with_retry` appends it.
   - Roles: `writer_log` and `publisher_log`.
 - `consumer unregistered`: `consumers_unregister_with_retry` appends it.
   - Roles: `writer_log` and `publisher_log`.
 - `event confirmed`: `consumers_confirm_with_retry` appends it.
+  - Roles: `writer_log` and `publisher_log`.
+- `event finalized`: `consumers_finalize_with_retry` appends it.
   - Roles: `writer_log` and `publisher_log`.
 - `dead letter handled`: `consumers_handle_dead_letter_with_retry` appends it.
   - Roles: `writer_log` and `publisher_log`.
@@ -825,11 +915,7 @@ event where a statement has a placeholder:
   ```
   - The result is one row, with one event ID.
 - ```sql
-  CALL log_insert_with_retry('system consumer coordination', 'shipping',
-    'event finalized', '1.0',
-    '{"event_id": "<event_id>", "consumer_group_name": "shipping",
-      "consumer_id": "<consumer_id>"}'::JSONB,
-    NULL);
+  CALL consumers_finalize_with_retry('shipping', '<event_id>', NULL);
   ```
   - The result is one row, with one event ID.
 - ```sql

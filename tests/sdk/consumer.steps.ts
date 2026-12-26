@@ -227,7 +227,7 @@ When('the consumer confirms the event in group {string}', async (world: SdkWorld
 
 When('the consumer finalizes the event in group {string}', async (world: SdkWorld, group: string) =>
 {
-  await world.attempt(async () => sdk.finalizeEvent(await world.as('consumer'), { consumerGroupName: world.name(group), eventId: world.id, consumerId: consumerId(world) }));
+  await world.attempt(async () => sdk.consumersFinalizeWithRetry(await world.as('consumer'), world.name(group), world.id));
 });
 
 When('the consumer handles the event as a dead letter in group {string}', async (world: SdkWorld, group: string) =>
@@ -435,7 +435,7 @@ Given('the consumer listens with handlers that complete, confirm and finalize ea
   {
     const work = await sdk.completeNotification(consumer, reader, notification);
     const confirmed = await sdk.consumersConfirmWithRetry(consumer, group, work.eventId);
-    const finalized = await sdk.finalizeEvent(consumer, { consumerGroupName: group, eventId: work.eventId, consumerId: id });
+    const finalized = await sdk.consumersFinalizeWithRetry(consumer, group, work.eventId);
     state.results.push({ eventId: work.eventId, groups: work.groups, confirmed, finalized });
   }, error => void state.errors.push(error));
 });
@@ -537,4 +537,63 @@ Then('the test reports the cost of the chain for each call', (world: SdkWorld) =
   assert.ok(cost, 'the test did not measure the chain');
   const show = (values: { direct: number; empty: number; full: number }): string => `without the chain ${values.direct.toFixed(2)} µs, empty chain ${values.empty.toFixed(2)} µs, full chain ${values.full.toFixed(2)} µs`;
   console.log(`the chain of a client, for each call: isolated: ${show(cost.isolated)}; overall: ${show(cost.overall)}`);
+});
+
+// The two events of a scenario of the admission, and what its wait did.
+const admissions = new WeakMap<SdkWorld, { first: string; second: string; waits: number; error?: unknown }>();
+const admission = (world: SdkWorld): { first: string; second: string; waits: number; error?: unknown } =>
+{
+  const state = admissions.get(world);
+  assert.ok(state, 'the scenario published no events');
+  return state;
+};
+
+Given('the publisher publishes 2 events {string} to aggregate {string}, and the consumer confirms the first', async (world: SdkWorld, event: string, aggregate: string) =>
+{
+  const publisher = await world.as('publisher');
+  const publish = () => sdk.logInsertAndQueueWithRetry(publisher, { aggregate: world.name(aggregate), root: '1', event, version: '1.0', eventBody: {} });
+  const [first, second] = [await publish(), await publish()];
+  await sdk.consumersConfirmWithRetry(await world.as('consumer'), world.name('billing'), first);
+  admissions.set(world, { first, second, waits: 0 });
+});
+
+When('the consumer confirms the second when it is admitted, and finalizes the first during the wait', async (world: SdkWorld) =>
+{
+  const state = admission(world);
+  const consumer = await world.as('consumer');
+  await world.append(async () =>
+  {
+    await sdk.confirmWhenAdmitted(consumer, world.name('billing'), state.second, {
+      wait: async () =>
+      {
+        state.waits += 1;
+        await sdk.consumersFinalizeWithRetry(consumer, world.name('billing'), state.first);
+      },
+    });
+    return state.second;
+  });
+});
+
+Then('the confirmation waited one time', (world: SdkWorld) =>
+{
+  assert.equal(admission(world).waits, 1);
+});
+
+When('the consumer confirms the second when it is admitted, and its signal stops the wait', async (world: SdkWorld) =>
+{
+  const state = admission(world);
+  const controller = new AbortController();
+  // The default wait gets the signal, so its long pause ends at once.
+  const pending = sdk.confirmWhenAdmitted(await world.as('consumer'), world.name('billing'), state.second, { pauseMilliseconds: 600_000, signal: controller.signal })
+    .then(() => undefined, (error: unknown) => error);
+  setImmediate(() => controller.abort());
+  state.error = await pending;
+});
+
+Then('the wait ends with an abort, and the second event is unconfirmed', async (world: SdkWorld) =>
+{
+  const state = admission(world);
+  assert.equal((state.error as Error | undefined)?.name, 'AbortError');
+  const unconfirmed = await sdk.consumerQueueReadUnconfirmed(await world.as('reader'), { groupFilter: world.name('billing') });
+  assert.deepEqual(unconfirmed.map(work => work.eventId), [state.second]);
 });

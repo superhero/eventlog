@@ -198,7 +198,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `watcher-idle` 20, `schedule-skip` 4.6, `watcher-lock` 2.6, `watcher-xact` 0.8,
      `watcher-loop` 101, `watcher-setting` 2.4, `setting-read` 5.4, `setting-cache` 4.1,
      `job-interval` 14, `setting-retry` 1.6, `attempt-checkpoint` 9.2, `dead-letter-sort` 57
-     with `SIZES=1` and 129 with `SIZES=10`.
+     with `SIZES=1` and 129 with `SIZES=10`. `backpressure-limits` has no such time yet
+     (RFC 0069).
      `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
      Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
@@ -267,8 +268,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
      `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
      `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
-     `roots`, `aggregates`, `attempt-checkpoint` and `dead-letter-sort` steps have a
-     control. The `registration` control's range is 0.95 to
+     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort` and
+     `backpressure-limits` steps have a control. The `registration` control's range is 0.95 to
      1.05, because of catalog churn and few operations per round (RFC 0038, "Registration
      cost"). Three steps measure a CPU share of one core, not a ratio. In `watcher-loop`,
      the run is valid when the control's median share is from -0.10 % to +0.10 % of one core

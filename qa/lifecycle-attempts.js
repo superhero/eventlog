@@ -32,7 +32,7 @@ export async function validateLifecycleAttempts(client, connectionUri)
   const register = (consumer, group) => consumer.connection.query('CALL consumers_register_with_retry ($1, NULL);', [group]);
   const owner = async (group, event) => (await client.query("SELECT\n  consumer_id,\n  consumer_recoveries\nFROM\n  consumer_queues\nWHERE\n  consumer_group_name = $1\n  AND event_id = $2;", [group, event])).rows[0];
   const confirm = (consumer, group, event) => consumer.connection.query('CALL consumers_confirm_with_retry ($1, $2, NULL);', [group, event]);
-  const finalize = (consumer, group, event) => consumer.connection.query("CALL log_insert_with_retry ('system consumer coordination', $1::TEXT, 'event finalized', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'consumer_id', $2::TEXT, 'event_id', $3::TEXT), NULL);", [group, consumer.id, event]);
+  const finalize = (consumer, group, event) => consumer.connection.query('CALL consumers_finalize_with_retry ($1, $2, NULL);', [group, event]);
   const report = async group =>
   {
     // A second session reads the committed events.

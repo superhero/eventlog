@@ -2,6 +2,8 @@ CREATE ROLE deriver_log nologin;
 
 CREATE ROLE indexer_log nologin;
 
+CREATE ROLE limiter_consumer_group nologin;
+
 CREATE ROLE pacer_consumer_group nologin;
 
 CREATE ROLE publisher_log nologin;

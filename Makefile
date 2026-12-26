@@ -645,6 +645,11 @@ PERFORMANCE
                        the checkpoint of option E2: a queue item with an
                        appended and with a projected checkpoint, against no
                        checkpoint and one confirmation (RFC 0057, question 5)
+        backpressure-limits
+                       the lifecycle of a queued event through the entry
+                       points: before the limits, with the lineage in a group
+                       with no limits, and with all limits and 100 ongoing
+                       events (RFC 0069)
         due-drain      the drain of a due backlog after downtime: the step
                        alone, with the pacer paused, for D due rows and k
                        free consumers (RFC 0035); only with STEP
@@ -678,7 +683,8 @@ PERFORMANCE
       4.6, watcher-lock 2.6, watcher-xact 0.8, watcher-loop 101,
       watcher-setting 2.4, setting-read 5.4, setting-cache 4.1, job-interval
       14, setting-retry 1.6, attempt-checkpoint 9.2, dead-letter-sort 57 with
-      SIZES=1 and 129 with SIZES=10.
+      SIZES=1 and 129 with SIZES=10. backpressure-limits has no such time yet
+      (RFC 0069).
       The on-demand steps: due-drain about 70 and due-drain-pacer about 70
       (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
       and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about

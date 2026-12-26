@@ -23,7 +23,7 @@ Feature: Bounded event publication capacity curves
   so the seeded history belongs to a connection that is open (RFC 0027). The consumer then listens and
   registers through consumers_register_with_retry. It confirms each notification through
   consumers_confirm_with_retry, one at a time on its own connection. In a lifecycle workload,
-  the consumer also appends "event finalized" through log_insert_with_retry, and a
+  the consumer also calls consumers_finalize_with_retry, and a
   call counts only when its event is finalized.
   VARIANT=check runs the closed-connection check (RFC 0026). VARIANT=none replaces it with a check that
   finds nothing. VARIANT=check,none runs both, in alternating order in each repetition.

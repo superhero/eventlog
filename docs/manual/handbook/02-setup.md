@@ -110,7 +110,7 @@ When a structure event is appended:
 
 ### Permission roles and access
 
-The kernel creates thirteen permission roles. A permission role cannot log in:
+The kernel creates fourteen permission roles. A permission role cannot log in:
 
 - **`writer_log`:** append events. The consumer groups do not get these events.
 - **`publisher_log`:** publish events. An event publication appends the event and makes a
@@ -120,8 +120,8 @@ The kernel creates thirteen permission roles. A permission role cannot log in:
 - **`reader_log`:** read one event by its event ID.
 - **`reader_consumer_queue`:** read the queued events of the consumer groups, and the
   online consumers.
-- **`reader_structure`:** read the contracts, the subscriptions and the consumer group
-  paces.
+- **`reader_structure`:** read the contracts, the subscriptions, the consumer group paces
+  and the backpressure limits.
 - **`reader_aggregate`:** read the roots of an aggregate, and the events of one root.
 - **`reader_statistics`:** read the statistics of the log and the queues, for example the
   events of each day.
@@ -131,6 +131,9 @@ The kernel creates thirteen permission roles. A permission role cannot log in:
 - **`pacer_consumer_group`:** set or remove a consumer group pace, together with
   `writer_log`, `publisher_log` or `deriver_log`. The consumer group pace limits how many
   event assignments the consumer group gets in a time range.
+- **`limiter_consumer_group`:** set or remove the backpressure limits of a consumer group,
+  together with `writer_log`, `publisher_log` or `deriver_log`. The backpressure limits tell
+  how many queued events the consumers can hold at the same time.
 - **`writer_profile`:** save and read the own profile: the name, the title and the email
   of the login, for the admin portal (RFC 0051). The profiles are private: no other login
   reads them.
@@ -363,10 +366,10 @@ PostgreSQL, which each login can read. Run each statement:
   WHERE NOT rolcanlogin
     AND rolname IN ('writer_log', 'publisher_log', 'reader_log', 'reader_consumer_queue',
       'reader_aggregate', 'reader_statistics', 'reader_structure', 'deriver_log',
-      'indexer_log', 'pacer_consumer_group', 'scheduler_log', 'writer_profile',
-      'writer_setting');
+      'indexer_log', 'limiter_consumer_group', 'pacer_consumer_group', 'scheduler_log',
+      'writer_profile', 'writer_setting');
   ```
-  - The result is `13`.
+  - The result is `14`.
 - ```sql
   SELECT pg_catalog.has_function_privilege('owner_log', p.oid, 'EXECUTE')
   FROM pg_catalog.pg_proc AS p

@@ -40,13 +40,13 @@ Use one client for each consumer, because the connection ID is the consumer ID (
 
 ```ts
 import pg from 'pg';
-import { listen, connectionsIdentify, completeNotification, consumersConfirmWithRetry, finalizeEvent, consumersRegisterWithRetry } from '@eventlog/sdk';
+import { listen, connectionsIdentify, completeNotification, consumersConfirmWithRetry, consumersFinalizeWithRetry, consumersRegisterWithRetry } from '@eventlog/sdk';
 
 // The reader must see the committed state of the primary.
 const readerPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const consumer = new pg.Client({ connectionString: process.env.DATABASE_URL, keepAlive: true, keepAliveInitialDelayMillis: 30000 });
 await consumer.connect();
-const { connectionId: consumerId, channel } = await connectionsIdentify(consumer);
+const { channel } = await connectionsIdentify(consumer);
 await listen(consumer, channel, async notification =>
 {
   const work = await completeNotification(consumer, readerPool, notification);
@@ -54,7 +54,7 @@ await listen(consumer, channel, async notification =>
   {
     await consumersConfirmWithRetry(consumer, group, work.eventId);
     // Do the work.
-    await finalizeEvent(consumer, { consumerGroupName: group, eventId: work.eventId, consumerId });
+    await consumersFinalizeWithRetry(consumer, group, work.eventId);
   }
 }, error =>
 {
@@ -124,6 +124,30 @@ When the connection of a consumer closes, a system job, the connection watcher, 
 within a few seconds. Then its work goes back to the group, or becomes a dead letter, as the
 recovery mode says, also when no new event comes. Nothing in the SDK starts it.
 
+### Limit the work in progress
+
+`limitConsumerGroup` sets the limits of the work that a consumer group holds (RFC 0069). They apply
+together, and together with a pace. A limit that is left out is no limit, except
+`consumerUnconfirmed`, which is then 1.
+
+```ts
+// Each consumer runs at most 4 tasks, and can have one more assigned event ready.
+await limitConsumerGroup(limiter, { consumerGroupName: 'billing', consumerOngoing: 4, consumerUnfinished: 5 });
+```
+
+When a limit of the ongoing work is full, `consumersConfirmWithRetry` fails with SQLSTATE 53400
+(`isOngoingLimitError`). The event stays assigned to the consumer. `confirmWhenAdmitted` waits for a
+slot: it tries again after a pause (100 ms by default), and no statement runs during the pause.
+Thus another handler of the same consumer can finalize and free the slot. Give it the signal of the
+helper, so that a lost connection ends the wait:
+
+```ts
+await confirmWhenAdmitted(client, 'billing', work.eventId, { signal });
+```
+
+If your code runs the handlers one at a time, call it only from the handler that runs. The earlier
+handler has then finalized its event.
+
 ### Connect again after a loss
 
 `startConsumer` keeps a consumer online (RFC 0057, option G). It connects, identifies the
@@ -133,19 +157,19 @@ does not complete, confirm or finalize: the handler does.
 
 ```ts
 import pg from 'pg';
-import { completeNotification, consumerClientDefaults, consumersConfirmWithRetry, finalizeEvent, startConsumer } from '@eventlog/sdk';
+import { completeNotification, consumerClientDefaults, consumersConfirmWithRetry, consumersFinalizeWithRetry, startConsumer } from '@eventlog/sdk';
 
 const readerPool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const consumer = await startConsumer({
   createClient: () => new pg.Client({ ...consumerClientDefaults, connectionString: process.env.DATABASE_URL }),
   groups: ['billing'],
-  handler: async (notification, { client, consumerId, signal }) =>
+  handler: async (notification, { client, signal }) =>
   {
     const work = await completeNotification(client, readerPool, notification);
     await consumersConfirmWithRetry(client, 'billing', work.eventId);
     // Give the signal to the side effect: it aborts when this connection is lost.
     await chargeOrder(work, signal);
-    await finalizeEvent(client, { consumerGroupName: 'billing', eventId: work.eventId, consumerId });
+    await consumersFinalizeWithRetry(client, 'billing', work.eventId);
   },
   onError: error => console.error(error),
 });
@@ -207,25 +231,25 @@ or runs two times (RFC 0057).
 
 ## Functions
 
-| Function                                                                                                                                                             | Routine                                                     | Roles                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
-| `logInsertWithRetry`                                                                                                                                                 | `log_insert_with_retry`                                     | writer, publisher, deriver                                   |
-| `logInsertAndQueueWithRetry`                                                                                                                                         | `log_insert_and_queue_with_retry`                           | publisher                                                    |
-| `logInsertAndQueueDueWithRetry`                                                                                                                                      | `log_insert_and_queue_due_with_retry`                       | publisher                                                    |
-| `logInsertBatchWithRetry`                                                                                                                                            | `log_insert_batch_with_retry`                               | writer, publisher, deriver                                   |
-| `logInsertAndQueueBatchWithRetry`                                                                                                                                    | `log_insert_and_queue_batch_with_retry`                     | publisher                                                    |
-| `logInsertAndQueueDueBatchWithRetry`                                                                                                                                 | `log_insert_and_queue_due_batch_with_retry`                 | publisher                                                    |
-| `eventRead`                                                                                                                                                          | `event_read`                                                | reader                                                       |
-| `connectionsIdentify`, `connectionsCurrent`                                                                                                                          | `connections_identify`, `connections_current`               | writer, publisher (and the readers for `connectionsCurrent`) |
-| `consumersRegisterWithRetry`, `consumersUnregisterWithRetry`, `consumersUnregisterOtherWithRetry`, `consumersConfirmWithRetry`, `consumersHandleDeadLetterWithRetry` | `consumers_*_with_retry`                                    | writer, publisher                                            |
-| `consumerQueueReadGroups`                                                                                                                                            | `consumer_queue_read_groups`                                | writer, publisher                                            |
-| `consumerQueueReadOngoing`, `…Unconfirmed`, `…Unassigned`, `…DeadLetters`, `…Expired`, `…Consumers`                                                                  | `consumer_queue_read_*`                                     | `reader_consumer_queue`                                      |
-| `structureReadContracts`, `…Subscriptions`, `…Paces`                                                                                                                 | `structure_read_*`                                          | `reader_structure`                                           |
-| `aggregateReadRoots`, `aggregateReadEvents`                                                                                                                          | `aggregate_read_*`                                          | `reader_aggregate`                                           |
-| `statisticsReadEvents`, `…DeadLetters`, `…Assignment`, `…Paces`, `…LogGrowth`                                                                                        | `statistics_read_*`                                         | `reader_statistics`                                          |
-| `loginProfilesSaveWithRetry`, `loginProfilesRead`                                                                                                                    | `login_profiles_save_with_retry`, `login_profiles_read`     | `writer_profile`, for the own login                          |
-| `systemSettingsChangeWithRetry`, `systemSettingsRead`                                                                                                                | `system_settings_change_with_retry`, `system_settings_read` | `writer_setting` (RFC 0058)                                  |
-| `concurrentIndexesScheduleWithRetry`                                                                                                                                 | `concurrent_indexes_schedule_with_retry`                    | indexer                                                      |
+| Function                                                                                                                                                                                           | Routine                                                     | Roles                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
+| `logInsertWithRetry`                                                                                                                                                                               | `log_insert_with_retry`                                     | writer, publisher, deriver                                   |
+| `logInsertAndQueueWithRetry`                                                                                                                                                                       | `log_insert_and_queue_with_retry`                           | publisher                                                    |
+| `logInsertAndQueueDueWithRetry`                                                                                                                                                                    | `log_insert_and_queue_due_with_retry`                       | publisher                                                    |
+| `logInsertBatchWithRetry`                                                                                                                                                                          | `log_insert_batch_with_retry`                               | writer, publisher, deriver                                   |
+| `logInsertAndQueueBatchWithRetry`                                                                                                                                                                  | `log_insert_and_queue_batch_with_retry`                     | publisher                                                    |
+| `logInsertAndQueueDueBatchWithRetry`                                                                                                                                                               | `log_insert_and_queue_due_batch_with_retry`                 | publisher                                                    |
+| `eventRead`                                                                                                                                                                                        | `event_read`                                                | reader                                                       |
+| `connectionsIdentify`, `connectionsCurrent`                                                                                                                                                        | `connections_identify`, `connections_current`               | writer, publisher (and the readers for `connectionsCurrent`) |
+| `consumersRegisterWithRetry`, `consumersUnregisterWithRetry`, `consumersUnregisterOtherWithRetry`, `consumersConfirmWithRetry`, `consumersFinalizeWithRetry`, `consumersHandleDeadLetterWithRetry` | `consumers_*_with_retry`                                    | writer, publisher                                            |
+| `consumerQueueReadGroups`                                                                                                                                                                          | `consumer_queue_read_groups`                                | writer, publisher                                            |
+| `consumerQueueReadOngoing`, `…Unconfirmed`, `…Unassigned`, `…DeadLetters`, `…Expired`, `…Consumers`                                                                                                | `consumer_queue_read_*`                                     | `reader_consumer_queue`                                      |
+| `structureReadContracts`, `…Subscriptions`, `…Paces`, `…Limits`                                                                                                                                    | `structure_read_*`                                          | `reader_structure`                                           |
+| `aggregateReadRoots`, `aggregateReadEvents`                                                                                                                                                        | `aggregate_read_*`                                          | `reader_aggregate`                                           |
+| `statisticsReadEvents`, `…DeadLetters`, `…Assignment`, `…Paces`, `…LogGrowth`                                                                                                                      | `statistics_read_*`                                         | `reader_statistics`                                          |
+| `loginProfilesSaveWithRetry`, `loginProfilesRead`                                                                                                                                                  | `login_profiles_save_with_retry`, `login_profiles_read`     | `writer_profile`, for the own login                          |
+| `systemSettingsChangeWithRetry`, `systemSettingsRead`                                                                                                                                              | `system_settings_change_with_retry`, `system_settings_read` | `writer_setting` (RFC 0058)                                  |
+| `concurrentIndexesScheduleWithRetry`                                                                                                                                                               | `concurrent_indexes_schedule_with_retry`                    | indexer                                                      |
 
 `aggregateReadRoots` returns the roots of an aggregate in root order, a page at a time. To
 get the next page, give the last root of a page as `afterRoot`. With `descending`, the order
@@ -233,14 +257,14 @@ is the reverse (RFC 0055).
 
 The helpers append system events with `logInsertWithRetry`: `registerContract`,
 `removeContract`, `registerSubscription`, `removeSubscription`, `paceConsumerGroup`,
-`unpaceConsumerGroup`, `registerSchedule`, `removeSchedule`, `finalizeEvent` and
-`appendStructureEvent`.
+`unpaceConsumerGroup`, `limitConsumerGroup`, `unlimitConsumerGroup`, `registerSchedule`,
+`removeSchedule` and `appendStructureEvent`.
 
 Each helper has a bulk form that takes a list and appends one batch with
 `logInsertBatchWithRetry` (RFC 0052): `registerContracts`, `removeContracts`,
 `registerSubscriptions`, `removeSubscriptions`, `paceConsumerGroups`,
-`unpaceConsumerGroups`, `registerSchedules`, `removeSchedules`, `finalizeEvents` and
-`appendStructureEvents`.
+`unpaceConsumerGroups`, `limitConsumerGroups`, `unlimitConsumerGroups`, `registerSchedules`,
+`removeSchedules` and `appendStructureEvents`.
 
 ## Catalog and logins
 

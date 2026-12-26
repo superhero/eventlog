@@ -193,7 +193,7 @@ test('the render step writes each build setting as a literal, and only its own',
   const render = values => new Map(lineage.map(({ file, source }) => [file, renderBuildSettings(source, values, file)]));
   const defaultsRendered = render(fixture());
   const readers = key => lineage.filter(({ source }) => buildSettingReads(source).some(read => read.key === key)).map(({ file }) => file);
-  const expected = { 'limits.event_body_bytes': 1, 'limits.batch_items': 3, 'limits.read_rows': 8, 'writes.retry_attempts': 14, 'writes.retry_pause_ms': 14,
+  const expected = { 'limits.event_body_bytes': 1, 'limits.batch_items': 3, 'limits.read_rows': 8, 'writes.retry_attempts': 15, 'writes.retry_pause_ms': 15,
     'recovery.default_mode': 4, 'recovery.default_limit': 4, 'connection_watcher.end_second': 1, 'connection_watcher.run_log_seconds': 1,
     'pacer.failure_pause_ms': 1, 'pacer.failure_pause_max_ms': 1, 'pacer.round_schedules': 1, 'pacer.run_log_seconds': 1,
     'index_builder.build_interval_seconds': 1, 'index_builder.wait_poll_ms': 1, 'index_builder.run_log_seconds': 1 };

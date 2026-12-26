@@ -19,6 +19,7 @@ import { validateJobsAfterSetup } from './jobs-after-setup.js';
 import { validateGroupLockOrder } from './group-lock-order.js';
 import { validateDeadLetterLock, validateDeadLetterSnapshot } from './dead-letter-lock.js';
 import { validatePaceSnapshot } from './pace-snapshot.js';
+import { validateBackpressureLimits } from './backpressure-limits.js';
 import { validatePacer } from './pacer.js';
 import { validatePacerBackOff } from './pacer-back-off.js';
 import { validatePacerFailingSchedule } from './pacer-failing-schedule.js';
@@ -47,6 +48,7 @@ const probes = [
   ['dead-letter-lock', (client, network, uri) => validateDeadLetterLock(client, uri)],
   ['dead-letter-snapshot', (client, network, uri) => validateDeadLetterSnapshot(client, uri)],
   ['pace-snapshot', (client, network, uri) => validatePaceSnapshot(client, uri)],
+  ['backpressure-limits', (client, network, uri) => validateBackpressureLimits(client, uri)],
   ['pacer', (client, network, uri) => validatePacer(client, uri)],
   ['pacer-back-off', (client, network, uri, container) => validatePacerBackOff(client, uri, container)],
   ['pacer-failing-schedule', (client, network, uri, container) => validatePacerFailingSchedule(client, uri, container)],

@@ -29,6 +29,15 @@ Then('the administrator reads the pace of group {string}: {int} events in {int} 
   assert.deepEqual(paces.filter(pace => pace.consumerGroupName === world.name(group)), [{ consumerGroupName: world.name(group), paceEvents: events, paceSeconds: seconds }]);
 });
 
+Then('the administrator reads the limits of group {string}: {int} ongoing and {int} unfinished events for each consumer', async (world: SdkWorld, group: string, ongoing: number, unfinished: number) =>
+{
+  const limits = await sdk.structureReadLimits(await world.as('administrator'));
+  assert.deepEqual(limits.filter(limit => limit.consumerGroupName === world.name(group)), [{
+    consumerGroupName: world.name(group), consumerUnconfirmed: 1, consumerOngoing: ongoing, consumerUnfinished: unfinished,
+    groupUnconfirmed: null, groupOngoing: null, groupUnfinished: null,
+  }]);
+});
+
 Then('the administrator reads the consumer of group {string} as online, with the login {string}', async (world: SdkWorld, group: string, user: string) =>
 {
   const consumers = await sdk.consumerQueueReadConsumers(await world.as('administrator'), { groupFilter: world.name(group) });

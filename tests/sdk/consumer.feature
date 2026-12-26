@@ -52,6 +52,20 @@ Feature: Consume events with the SDK
     When the consumer finalizes the event in group "billing"
     Then the ongoing list of group "billing" is empty
 
+  # The test gives its own clock to the wait, so no time decides the result (SOP 0021).
+  Scenario: The consumer waits for a slot of the ongoing work, and does not block itself
+    Given the limiter limits group "billing" to 1 ongoing and 2 unfinished events for each consumer
+    And the publisher publishes 2 events "placed" to aggregate "order", and the consumer confirms the first
+    When the consumer confirms the second when it is admitted, and finalizes the first during the wait
+    Then the confirmation waited one time
+    And the ongoing list of group "billing" has the event of this consumer
+
+  Scenario: A signal stops the wait for a slot
+    Given the limiter limits group "billing" to 1 ongoing and 2 unfinished events for each consumer
+    And the publisher publishes 2 events "placed" to aggregate "order", and the consumer confirms the first
+    When the consumer confirms the second when it is admitted, and its signal stops the wait
+    Then the wait ends with an abort, and the second event is unconfirmed
+
   Scenario: The consumer completes a notification without its body
     When the publisher publishes event "placed" to aggregate "order" with root "123" and a body of 9000 bytes
     Then the consumer gets a notification without its body

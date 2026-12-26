@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (34);
+  plan (36);
 -- The server log is the record of a failed write, so the database keeps none (RFC 0041).
 SELECT
   hasnt_extension ('dblink', 'no extension writes over a second connection');
@@ -209,6 +209,12 @@ SELECT
   throws_ok ($$CALL consumers_confirm_with_retry ('qa-retry-group', '1000000000000', NULL)$$, '55P03', 'qa forced failure', 'a confirmation raises a lock timeout after the retries');
 SELECT
   results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a confirmation is attempted three times');
+SELECT
+  setval('qa_attempts', 1, FALSE);
+SELECT
+  throws_ok ($$CALL consumers_finalize_with_retry ('qa-retry-group', '1000000000000', NULL)$$, '55P03', 'qa forced failure', 'a finalization raises a lock timeout after the retries');
+SELECT
+  results_eq ($$SELECT last_value FROM qa_attempts$$, ARRAY[3]::BIGINT[], 'a finalization is attempted three times');
 SELECT
   setval('qa_attempts', 1, FALSE);
 SELECT

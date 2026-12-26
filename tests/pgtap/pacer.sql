@@ -88,7 +88,7 @@ $$;
 SELECT
   is_empty ($$SELECT pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.clock_timestamp())) AS consumer_group_name INTERSECT SELECT pg_catalog.unnest(ARRAY['qa-pacer-due', 'qa-pacer-late'])$$, 'work that is not due, and a deadline that has not passed, are not stepped');
 SELECT
-  results_eq ($$SELECT consumer_group_name FROM pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.now() + INTERVAL '61 seconds')) AS listed (consumer_group_name) WHERE consumer_group_name LIKE 'qa-pacer-%'$$, $$VALUES ('qa-pacer-paced')$$, 'a paced group is stepped when its window has room');
+  results_eq ($$SELECT consumer_group_name FROM pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.clock_timestamp() + INTERVAL '61 seconds')) AS listed (consumer_group_name) WHERE consumer_group_name LIKE 'qa-pacer-%'$$, $$VALUES ('qa-pacer-paced')$$, 'a paced group is stepped when its window has room');
 SELECT
   results_eq ($$SELECT consumer_group_name FROM pg_catalog.unnest(consumer_queues_step_groups (pg_catalog.now() + INTERVAL '3 hours')) AS listed (consumer_group_name) WHERE consumer_group_name LIKE 'qa-pacer-%'$$, $$VALUES ('qa-pacer-due'), ('qa-pacer-late'), ('qa-pacer-paced')$$, 'groups with due work or a passed deadline are stepped, each once, in name order');
 SELECT
