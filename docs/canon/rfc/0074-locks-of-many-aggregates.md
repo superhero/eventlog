@@ -161,6 +161,28 @@ aggregates; the database had 20 to 92 partitions more.
   because no design was faster at each number of aggregates. A slower skipped append is a small
   cost. An append that fails is not.
 
+## Run on reserved CPUs (2026-12-26)
+
+Report `probe-plan-custom-2026-12-26`, commit `8de7803`, receipt `2f199900`, sds-01, label
+`reserved`, no environment problem. Each control is valid, and each design gives correct results.
+The design `custom` is the function that is built, and `today` is the function before.
+
+| Other aggregates, large root | `today`, skipped append (µs) | `custom` (µs) | Ratio | Locks of a probe, `custom` |
+| ---------------------------- | ---------------------------- | ------------- | ----- | -------------------------- |
+| 0, no                        | 146                          | 242           | 1.65  | 8                          |
+| 0, yes                       | 240                          | 243           | 1.01  | 8                          |
+| 100, no                      | 168                          | 243           | 1.44  | 8                          |
+| 100, yes                     | 242                          | 243           | 1.01  | 8                          |
+| 500, no                      | 264                          | 245           | 0.92  | 8                          |
+| 500, yes                     | 241                          | 244           | 1.00  | 8                          |
+| 1,000, no                    | 242                          | 247           | 1.00  | 8                          |
+| 1,000, yes                   | 242                          | 248           | 1.02  | 8                          |
+
+- **C1 passes:** at most 47 µs more for each probe than the best design (limit 150 µs).
+- **C2 passes:** at most 1.02 in the 5 cells in which `today` has custom plans (limit 1.05).
+- The first seven calls of a session, in one transaction, also hold 8 locks in each cell. Before,
+  they held 2,032 with 1,000 other aggregates.
+
 ## Registration in one transaction
 
 A different limit, found here. A batch that registers 450 new aggregates in one transaction passes
@@ -171,6 +193,4 @@ gives the limit, and the backlog item `registration-batch-locks` holds the work.
 ## Not proven
 
 - Nothing ran on RDS. The routines use only a setting that each user can set.
-- The design `custom` itself did not run on reserved CPUs. C1 and C2 use an equal plan and an equal
-  `SET` clause from the run of RFC 0057.
 - More than 1,128 partitions, and more than 100 connections.
