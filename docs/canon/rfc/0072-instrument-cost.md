@@ -717,6 +717,90 @@ sds-01.
 - **AI work:** stage 4 about 250k tokens, an estimate of the session (the meter was not read).
   The total of the item is unknown.
 
+## Memory of a real session (backlog item `plv8-procedure-call-memory`)
+
+### Method (2026-12-26, written before the first run)
+
+**Question:** does a real session of a writer and of a consumer, through the SDK, keep about 32
+bytes for each plv8 call, and which option keeps the memory of the session below a limit?
+
+**Step:** `make bench-micro STEP=plv8-memory`, only when `STEP` names it. `SIZES=<n>` gives the
+operations of each session in thousands (default 200). It gives sizes and ratios, so it needs no
+reserved CPUs.
+
+**Measure:** `RssAnon` of `/proc/<pid>/status` of the server process, read by another session
+that runs no plv8 code, at 100 equal intervals while the session has no statement in progress.
+The plv8 calls of one operation are counted with `pg_stat_xact_user_functions` in a separate
+session, so the count adds nothing to the measured session.
+
+**Sessions**, each with a new connection:
+
+| Session                                                      | Routines                                                                               | Expected plv8 calls |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------- |
+| `control_read`: `eventRead`                                  | product                                                                                | 0                   |
+| `control_append`: `logInsertWithRetry`                       | stand-ins in plpgsql for `connections_record` and `contract_validate`                  | 0                   |
+| `writer`: `logInsertWithRetry`                               | product                                                                                | 2                   |
+| `writer_sql_connection`: the same                            | the stand-in for `connections_record` only                                             | 1                   |
+| `writer_client_reset`: the same                              | product; the login of the writer runs `SELECT plv8_reset ()` each 10,000 operations    | 2                   |
+| `writer_owner_reset`: the same                               | product; a `SECURITY DEFINER` routine of the owner runs it at the same interval        | 2                   |
+| `consumer`: `startConsumer`, confirm and finalize each event | product, with work that waits                                                          | 6                   |
+| `consumer_owner_reset`: the same                             | product, with the reset of the owner                                                   | 6                   |
+| `consumer_no_plv8`: the same                                 | the stand-in, and no validation of the coordination events that only the system writes | 0                   |
+
+An operation of a consumer is one event: one confirmation and one finalization.
+
+**Warm-up and slope:** the first 20 % of the samples are the warm-up. The report gives their
+growth apart. The slope is the median of the slopes of all pairs of the later samples, in bytes
+for each operation, so one step of the V8 heap does not set it. The growth is linear when the
+slopes of the two halves of the later samples differ by at most 20 % of the slope.
+
+**Why 200,000 operations and not 1,000,000:** the expected growth of a writer is 12.8 MB, about
+100 times the 128 kB step of `malloc`. If a session is not linear, or a control is not valid,
+the run is repeated with `SIZES=1000`.
+
+#### Predictions
+
+- **P1:** a writer and a consumer keep 29 to 33 bytes for each plv8 call (the range of the
+  probes, rounded). A value outside it is a finding, not an error of the run.
+- **P2:** each control has a slope from -4 to 4 bytes for each operation. Otherwise, the run
+  proves nothing about plv8.
+- **P3:** `plv8_reset ()` by the login of the writer does **not** stop the growth. The source of
+  plv8 3.2.4 keeps one isolate for each user ID, and the reset ends only that of the current
+  user. The routines run as `owner_log`. The backlog item says that the login can use it: this
+  tests that.
+- **P4:** the cause, from the same source: each new execution environment makes a persistent
+  handle to the context, and the end of the transaction resets only its handle to the receiver.
+  A global handle of V8 has 32 bytes.
+
+#### Limit that a selected option must meet
+
+- **L1, memory:** the growth of a session after its warm-up stays at 64 MiB or less for any
+  number of operations (the limit of `memoryGrowth` above). For an option with an interval, the
+  interval gives the growth, and the memory after a reset must not increase from reset to reset:
+  at most 4 MiB between the largest sample of the first half and that of the second half.
+- **L2, cost:** at most 5 % more time for a median append, with the cost of the interval divided
+  by its operations. The product is measured two times as `product` and `control`, and the
+  comparison is valid only when the median of their ratio is from 0.95 to 1.05.
+- **L3, correctness:** the connection ID and the consumer stay the same, each event is finalized
+  once, and no event is stored with a validator or a connection of a transaction that rolled
+  back.
+
+**Probes of L3**, each in a new session, in a server of its own, because a probe can stop the
+server:
+
+1. A reset between transactions, on a consumer that is online: the same ID, and no second
+   "connection registered".
+2. A reset in the transaction that registers the connection, then a rollback, then an append.
+3. A reset in the transaction that registers a contract, then a rollback. Another session
+   registers another contract with the same key. Then the first session appends a body that only
+   the contract of the rollback accepts.
+4. A reset in a transaction that already called a plv8 routine, then a commit.
+5. Probes 2, 3 and 4 with a guard: the routine resets only when the transaction has no ID
+   (`pg_current_xact_id_if_assigned () IS NULL`).
+
+**Costs:** the time of a reset, of the first append after it, and of a new connection with its
+first append (20 times each); and the time of an append with each stand-in, in a balanced order.
+
 ## Not measured
 
 Written before the runs:
