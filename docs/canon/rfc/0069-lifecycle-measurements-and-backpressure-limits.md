@@ -96,10 +96,10 @@ positions apart is at least 1 s apart, and this agrees with `above_pace`.
 
 ### Finding: the admin read of the paces
 
-`statistics_read_paces` (`lineage/0167`) counts the assignments of the queue rows in fixed
-windows. It misses a peak across two windows. It also misses each released or recovered
+Before 2026-12-26, `statistics_read_paces` (`lineage/0167`) counted the assignments of the queue rows
+in fixed windows. It missed a peak across two windows. It also missed each released or recovered
 assignment, because the row keeps only its last assignment time. The pace counts those
-assignments (RFC 0035). Question 9 has the options.
+assignments (RFC 0035). Question 9 has the options, and "Admin read of the paces" has the change.
 
 ### Results (2026-12-22)
 
@@ -126,6 +126,156 @@ assignments (RFC 0035). Question 9 has the options.
 - **Review:** two rounds. The second `make check` passed in 741 s.
 - **Token use:** about 290k tokens for the plan, about 250k for the implementation, and about
   65k for the two review rounds.
+
+### Admin read of the paces: method and limits (2026-12-26)
+
+Claude Code decided the points of this section and the next one. The developer did not review
+them, and can change each one. This part was written before any run.
+
+**Outcome.** Option B is built: `statistics_read_paces` reads the assignments from the log. The cost
+passes the limits ("Result 2").
+
+**Question.** What does option B of question 9 cost, and which way of reading it is best?
+
+**What the read must know.**
+
+- The log is one table, with the primary key `event_id` and no index on the aggregate or the time.
+  The projection `aggregates` is partitioned by the aggregate, with the primary key
+  `(aggregate, root, event_id)`.
+- An assignment is an `event queued` that names a consumer for the group, or an `event assigned`.
+  Both have the ID of the queued event as their root, not the group.
+- The peak uses `recorded_at` with its microseconds, as the check of the pace does. The window is
+  `[t, t + seconds)`.
+- **Peak in one sort.** Each assignment gives a step of +1 at its time, and a step of -1 at its time
+  plus the seconds of the pace. The -1 comes first at the same time. The largest running sum is the
+  peak. It needs one read of the log for all groups, also with different seconds. A sort that is
+  larger than `work_mem` goes to disk, so the memory has a limit.
+
+**Step.** `pace-read` in `qa/microbench.js`, with the designs in `qa/pace-read-designs.sql`. The
+seed has 10 million log events over 14 days, and about 2.4 million queue rows in 10 groups. One
+group has 50 % of the queue. 20 % of the work waits and gets an `event assigned`. 1 % is released
+and assigned again.
+
+| Design    | Read                                                                                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `log`     | The range of the log from the first day on (`event_id_lower_bound`), one time for all groups                                                                                   |
+| `control` | The same as `log`                                                                                                                                                              |
+| `queue`   | The queue rows of each paced group, then the coordination events of each by their root in `aggregates`, then those events in the log. A row with no assignment time counts too |
+| `fixed`   | The read before the change: the queue rows in fixed windows                                                                                                                    |
+| `events`  | `statistics_read_events(14)`, as the overview of the portal calls it                                                                                                           |
+| `growth`  | `statistics_read_log_growth(8)`, as the overview of the portal calls it                                                                                                        |
+
+Four cells: one small paced group (5.6 % of the queue), or three paced groups with the large one,
+each with 7 days (the default, and the call of the portal) and 14 days (the whole log). One warm-up
+round and 6 measured rounds, in a balanced order: each design runs one time in each place. The step
+fails when `log` and `queue` return different peaks.
+
+**Limits.** Each value is the median of the ratios of the rounds. No limit changes after a run.
+
+| ID  | Rule                                                                                                                                                       |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1  | A cell is valid when the report has no environment problem, and `control` over `log` is from 0.98 to 1.02. Repeat a run with a cell that is not valid once |
+| P2  | With 7 days, the read is at most 1.00 times `events`. Then it is not the slowest part of the overview                                                      |
+| P3  | With 14 days, the same period as `events`, the read is at most 1.50 times `events`                                                                         |
+| P4  | No new index, column or trigger. RFC 0057 permits no load on the hot path with no benchmark                                                                |
+
+- **Selection:** of the designs that meet P2 to P4 in each cell, the one with the shortest time in
+  its slowest cell. Inside the spread (p25 to p75), the simpler design.
+- **No design passes:** the read stays as it is, and this RFC records the best alternative.
+- **Not a reference.** The runs are local, with other work on the machine, so they are an
+  indication. The ratios are from one run, so the load hits each design about equally.
+
+```sh
+make bench-micro STEP=pace-read SIZES=1 OUTPUT=<file>    # smoke, not the result
+make bench-micro STEP=pace-read SIZES=10 OUTPUT=<file>   # the result
+```
+
+**Changes after the smoke runs (2026-12-26), before the result.** No limit changed.
+
+- At 1 million events, `log` took 1.78 times `events` in the cell of three groups and 14 days, above
+  P3. A function scan for each event expanded the two lists. Now both designs expand them in the
+  select list, and the ratio is 1.40.
+- The plan of `log` compared each assignment with each paced group. The planner cannot estimate the
+  number of assignments. Now the routine has nested loops off, so it uses a hash join.
+- A fifth cell shows this: `many`, with all 10 groups and 990 paced groups with no work, and 7 days.
+  P1, P2 and P4 apply to it.
+- `log` is now the routine of the lineage itself. A first run at 10 million events was stopped in
+  its first cell for these changes. It gave no value.
+
+| Resource | Configured limit  | Expected peak    | Observed use                                      |
+| -------- | ----------------- | ---------------- | ------------------------------------------------- |
+| CPU      | 0.5 CPU (default) | 0.5 CPU          | at the quota                                      |
+| RAM      | 1 GiB (default)   | below 1 GiB      | 1 GiB with the page cache, no OOM, 44 MiB of anon |
+| Storage  | none              | below 10 GiB     | log 3.2 GiB and queue 0.8 GiB, with their indexes |
+| Time     | none              | 30 to 90 minutes | result 1: 144 minutes, result 2: 70 minutes       |
+| I/O      | none              | unknown          | result 2: 872 GB read, 109 GB written             |
+
+#### Result 1: `log` misses P3 (2026-12-26)
+
+Commit `924d4bd`, 10,000,246 log events, 2 hours 24 minutes, load 8 to 14 on 4 CPUs, no environment
+problem. Each cell is valid: the control is from 0.981 to 1.010. Ratios to `events` (median), and the
+time of `log`:
+
+| Cell        | `log`     | `queue` | `fixed` | Time of `log` | Limit    |
+| ----------- | --------- | ------- | ------- | ------------- | -------- |
+| `small_7d`  | 0.501     | 1.213   | 0.005   | 12.3 s        | P2: 1.00 |
+| `large_7d`  | 0.751     | 1.797   | 0.053   | 18.5 s        | P2: 1.00 |
+| `many_7d`   | 0.798     | 2.203   | 0.149   | 19.5 s        | P2: 1.00 |
+| `small_14d` | 1.061     | 1.988   | 0.011   | 26.5 s        | P3: 1.50 |
+| `large_14d` | **1.652** | 3.297   | 0.121   | 41.1 s        | P3: 1.50 |
+
+- **`queue` fails P2 and P3.** Its plan in `large_14d` joins the queue, `aggregates` and the log, with
+  304,000 temporary blocks and 561,000 shared buffers. `log` has 27,000 and 467,000. The root is the
+  queued event, so the projection has no range for a group. At 1 million events, with one small group,
+  `queue` was as fast as `log`. The step does not have `queue` any more.
+- **`log` passes P2 and fails P3.** It reads the range of the primary key one time (`log_pkey`), as
+  `events` does. Then it sorts two steps for each assignment, 2.9 million rows with the name of the
+  group as the first key.
+
+**Change before run 2.** The key of the sort is now a number for each group. At 2 million events,
+`large_14d` took 0.82 times the earlier form. A `RANGE` window with one row for each assignment took
+0.81 times, but it reads all assignments again for each different length of a pace. Thus the number
+is the selection. The limits stay. Run 2 has the same five cells, with `log`, `control`, `fixed` and
+`events`, and 8 measured rounds, so each design runs two times in each place.
+
+#### Result 2: `log` passes (2026-12-26)
+
+Commit `b0906a6`, 10,000,246 log events, 70 minutes, load 11 to 14 on 4 CPUs, no environment problem.
+Each cell is valid: the control is from 0.990 to 1.000. Ratios to `events` (median, p25 to p75):
+
+| Cell        | `log`                | `fixed` | Time of `log` | Limit    |
+| ----------- | -------------------- | ------- | ------------- | -------- |
+| `small_7d`  | 0.515 (0.49 to 0.53) | 0.006   | 12.3 s        | P2: 1.00 |
+| `large_7d`  | 0.699 (0.70 to 0.70) | 0.054   | 16.5 s        | P2: 1.00 |
+| `many_7d`   | 0.825 (0.82 to 0.84) | 0.151   | 19.6 s        | P2: 1.00 |
+| `small_14d` | 1.091 (1.08 to 1.09) | 0.012   | 25.8 s        | P3: 1.50 |
+| `large_14d` | 1.469 (1.46 to 1.48) | 0.131   | 34.7 s        | P3: 1.50 |
+
+- **Selection: `log`.** It passes P2, P3 and P4, so the read is built (`lineage/0167`). It adds no
+  index, column or trigger.
+- **P3 has a small margin** (1.469 of 1.50).
+- **The read is not cheap.** It takes 5 to 89 times the time of the earlier read, because it reads
+  each log event of the days. In the overview, the call with 7 days takes 12 to 20 s at 10 million
+  events and 0.5 CPU, where `events` takes 24 s. Without a paced group, it does not read the log.
+- **Limits of the read.** As the other statistics, it can miss an event whose ID is below the bound
+  of the first day (`event_id_lower_bound`). It uses the pace of now for all days.
+- **If the read becomes too slow:** a partial index on the assignment events of the log is the next
+  option. It costs time in each publication, so it needs a benchmark of the write path first.
+- **Not verified:** a run on reserved CPUs, and a log above 10 million events.
+
+**Tests.** `tests/pgtap/pace-peak.sql`, with chosen times and no clock: the peak of 101, the end of
+the window, the groups of one event with different paces, a released and reassigned event (2), a recovered
+event, and the days.
+
+**Mutations,** each in `lineage/0167`, then removed. Each failed `make check-integration`:
+
+| Mutation                                            | Failed assertions of `pace-peak.sql` |
+| --------------------------------------------------- | ------------------------------------ |
+| The queue rows in fixed windows, as before          | 4, 5, 10 and 11                      |
+| No `event assigned`                                 | 4, 5 and 10                          |
+| The +1 before the -1 at the same time               | 6                                    |
+| A group with no consumer counts                     | 8                                    |
+| No condition on the time, only the range of the IDs | 1 and 5                              |
 
 ## Backpressure limits (issues #25 and #26)
 

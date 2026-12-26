@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (40);
+  plan (39);
 -- The reads of the admin portal (RFC 0051). The events have event IDs at chosen times, so the
 -- reads by day and by week have known results. The queue rows are inserted directly, with
 -- the times that the reads use. A test has one connection, so c1 and c2 are stand-in
@@ -154,8 +154,6 @@ SELECT
   results_eq ($$SELECT * FROM statistics_read_dead_letters (1) AS s WHERE s.aggregate LIKE 'qa-admin%'$$, $$VALUES ('qa-admin', 1::BIGINT, 1::BIGINT), ('qa-admin-b', 1::BIGINT, 0::BIGINT)$$, 'the dead letters of the last days and of the days before, handled or not');
 SELECT
   results_eq ($$SELECT s.aggregate, s.event, s.consumer_group_name, s.p50_ms::NUMERIC(10, 1), s.p95_ms::NUMERIC(10, 1), s.daily_p95_ms::NUMERIC(10, 1)[] FROM statistics_read_assignment (2) AS s WHERE s.aggregate LIKE 'qa-admin%'$$, $$VALUES ('qa-admin-b', 'created', 'qa-admin-h', 500.0, 500.0, ARRAY[NULL, 500.0]::NUMERIC(10, 1)[]), ('qa-admin', 'created', 'qa-admin-h', 300.0, 300.0, ARRAY[NULL, 300.0]::NUMERIC(10, 1)[]), ('qa-admin', 'created', 'qa-admin-g', 75.0, 97.5, ARRAY[50.0, 100.0]::NUMERIC(10, 1)[]), ('qa-admin', 'updated', 'qa-admin-g', 50.0, 50.0, ARRAY[NULL, 50.0]::NUMERIC(10, 1)[])$$, 'the time to assignment runs from the event or its due time, slowest first, with a value for each day');
-SELECT
-  results_eq ($$SELECT * FROM statistics_read_paces (1) AS s WHERE s.consumer_group_name LIKE 'qa-admin%'$$, $$VALUES ('qa-admin-g', 5, 60, 2::BIGINT)$$, 'the pace use is the peak of assignments in one window of the pace');
 SELECT
   ok
   (

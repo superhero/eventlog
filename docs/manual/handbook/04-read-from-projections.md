@@ -277,8 +277,9 @@ Rules for these reads:
   - `days` is a whole number from 1 to 90, and `weeks` from 1 to 52.
   - The time to assignment runs from the event, or from its assignment due time when that
     is later, to the event assignment.
-  - The peak use of a pace counts the event assignments in fixed windows of the pace
-    seconds. The pace itself counts a sliding window.
+  - The peak use of a pace is the largest number of event assignments in any window of the pace
+    seconds, as the pace counts them. An event that is released or recovered and assigned again
+    counts each time.
 - **Cost.** The roots and the timeline read the projection of the aggregates, so a page of
   roots and a timeline stay fast in a large log. The statistics scan the queues and the
   recent events. Call the reads for an administrator, not for each request of an
