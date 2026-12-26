@@ -14,6 +14,7 @@ import { cacheVolumeName, capacityOptions, controlReference, scheduleLagLimit, d
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer, volumeUsers } from './database-container.js';
 import { cgroupDirectory, coreCount, counterReader, environmentProblems, expand, finishEnvironment, finishGenerator, generatorFacts, generatorRecord, hostCounters, hostSettings, ownCgroup, signalCounters, signalInterval, volumeProblems } from './environment.js';
 import { DRAIN_MS, controlRatios, controlResult, controlSeconds, fourRates, holdBudgetMs, holdReport, holdTimes, isPilot, openLoop, openRefusals, reservationFacts, queueSize, quiet, runLoop, runSweep, sampleTimes, stepCounts } from './capacity-open.js';
+import { SEED, SLOTS, arrivalTimes, backlogSize, cellValues, designs, judgePrefetch, judgementText, requiredWorkloads, limitsExceeded, prefetchFlags, processingTimes, roundOrder, statePeaks, workerSlots } from './capacity-prefetch.js';
 
 const options = capacityOptions(process.argv.slice(2));
 const output = options.output ?? `.agents/benchmarks/capacity/${new Date().toISOString().replaceAll(':', '-')}.json`;
@@ -35,7 +36,7 @@ const report = { format_version: 2, status: 'running', profile: options.profile,
   scope: options.plansOnly ? 'plans of each list read filter, with no load' : 'closed-loop producer, assignment and notification capacity; no consumer acknowledgment or drain',
   plans_only: options.plansOnly, random_page_cost: options.randomPageCost, sla: null, config: options, database_limits: options.limits, measurements: [], curves: [],
   environment: { cpu_model: cpus()[0]?.model, visible_cpus: availableParallelism(), kernel: release(), shared_host_load_start: loadavg() },
-  source_sha256: Object.fromEntries([...structure, 'qa/capacity.js', 'qa/capacity-core.js'].map(file => [file, fingerprint(file)])), cache: { volume: cacheVolume, templates_built: [] } };
+  source_sha256: Object.fromEntries([...structure, 'qa/capacity.js', 'qa/capacity-core.js', 'qa/capacity-prefetch.js'].map(file => [file, fingerprint(file)])), cache: { volume: cacheVolume, templates_built: [] } };
 let container, admin, client, context, readConsumers = [], stop = false;
 const writers = new Set();
 // Each consumer listens, confirms and finalizes on its own connection, one call at a time,
@@ -79,7 +80,10 @@ function receive(notice)
     const event = context.events.get(tuple[0]);
     if (event) event.notices.push(item);
     else context.pending.set(tuple[0], [...(context.pending.get(tuple[0]) ?? []), item]);
-    for (const group of tuple[7]) progress(channels.get(notice.channel), tuple[0], group);
+    // A prefetch workload has its own handler, because it processes several events of one consumer
+    // at the same time (RFC 0069, question 8).
+    if (context.prefetch) context.prefetch.assigned(channels.get(notice.channel), tuple[0], tuple[5]);
+    else for (const group of tuple[7]) progress(channels.get(notice.channel), tuple[0], group);
   }
   catch (error)
   {
@@ -1104,6 +1108,7 @@ async function openDatabase(test, count, variant, copy)
   const cloneStarted = performance.now();
   await admin.query({ query_timeout: 900000, text: `CREATE DATABASE ${database} TEMPLATE ${copy.template} STRATEGY FILE_COPY;` });
   copy.clone_seconds = (performance.now() - cloneStarted) / 1000;
+  if (options.jobs && test.prefetch) await startJobs(database);
   client = connect(databaseUri(null, database));
   await client.connect();
   await applyVariant(variant);
@@ -1130,6 +1135,7 @@ async function closeDatabase(database, connections)
   await Promise.allSettled([...connections, ...consumerConnections, client].filter(Boolean).map(connection => connection.end()));
   for (const connection of [...connections, ...consumerConnections]) writers.delete(connection);
   client = null;
+  if (options.jobs) await cronDatabase('capacity');
   await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE);`);
 }
 // One S2 control before or after a hold (RFC 0065), on its own copy, so that the work that a
@@ -1294,6 +1300,203 @@ async function measureOpen(test)
     limit: swept.limit, lower_bound: swept.lower_bound, lower_bound_reason: swept.lower_bound_reason };
   report.open.runs.push(summary);
   console.log(`${test.name}: open loop ${pilot ? 'pilot' : 'sweep'} end: limit=${swept.limit} lower_bound=${swept.lower_bound ?? 'none'}${swept.lower_bound_reason ? ` (${swept.lower_bound_reason})` : ''}`);
+}
+// The two rounds of one repetition of a prefetch workload (RFC 0069, question 8), one in the smoke
+// form. Each round runs each design one time.
+async function measurePrefetch(test, repetition)
+{
+  const { rounds, designs: names } = test.prefetch;
+  for (let round = (repetition - 1) * rounds; round < repetition * rounds; round++)
+  {
+    for (const design of roundOrder(names, round)) await prefetchCell(test, design, round);
+  }
+}
+// One design in one round, on a new copy of the seed. The rules are pure functions in
+// qa/capacity-prefetch.js: this code only sends the calls and collects the records.
+async function prefetchCell(test, design, round)
+{
+  const { processing, load, rate, warm_seconds: warm, window_seconds: window } = test.prefetch;
+  const group = 'capacity-group-0', drain = load === 'drain', pace = test.paces?.[0] ?? null;
+  const seed = SEED + round;
+  const arrivals = drain ? null : arrivalTimes(rate, (warm + window) * 1000, seed);
+  const published = drain ? backlogSize(processing, test.consumersPerGroup, warm + window, pace) : arrivals.length;
+  const times = processingTimes(processing, published, seed + 1_000_000);
+  const copy = newCopy();
+  try
+  {
+    await openDatabase(test, drain ? 1 : 2, 'check', copy);
+    const { limits, most } = designs[design];
+    const lower = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now;
+    if (limits) await client.query("CALL log_insert_with_retry ('system consumer coordination', $1, 'consumer group limited', '1.0', $2::JSONB, NULL);", [group, JSON.stringify({ consumer_group_name: group, ...limits })]);
+    context = newContext(test);
+    const active = context;
+    const pools = new Map([...consumers.keys()].map(id => [id, workerSlots()]));
+    const work = new Set(), numbers = new Map();
+    let running = false;
+    // The calls of one consumer go one after the other on its connection (SOP 0010).
+    const send = (id, text, event) =>
+    {
+      const consumer = consumers.get(id);
+      const call = consumer.queue.then(() => consumer.connection.query(text, [group, event]));
+      consumer.queue = call.catch(() =>
+      {});
+      return call;
+    };
+    const handle = async (id, event) =>
+    {
+      const pool = pools.get(id);
+      try
+      {
+        await send(id, 'CALL consumers_confirm_with_retry ($1, $2::NUMERIC, NULL);', event);
+      }
+      catch (error)
+      {
+        // The client confirms only with a free slot, so a refusal is an error of the run. It gets
+        // the flag confirmation_refused, and the event is confirmed again after a pause.
+        if (error.code !== '53400') throw error;
+        pool.refused(event);
+        await delay(100);
+        return;
+      }
+      const k = numbers.get(event);
+      pool.started(event, times[k], performance.now());
+      await delay(times[k]);
+      pool.ended(event, performance.now());
+      await send(id, 'CALL consumers_finalize_with_retry ($1, $2::NUMERIC, NULL);', event);
+      pool.finalized(event, performance.now());
+    };
+    const pump = id =>
+    {
+      const pool = pools.get(id);
+      for (let event = running ? pool.admit() : null; event !== null; event = pool.admit())
+      {
+        const handled = handle(id, event).catch(error =>
+        {
+          active.consumer_errors++;
+          if (active.errors.length < 10) active.errors.push({ code: error.code ?? 'CLIENT', message: `consumer: ${error.message.slice(0, 240)}` });
+        }).finally(() =>
+        {
+          work.delete(handled);
+          pump(id);
+        });
+        work.add(handled);
+      }
+    };
+    active.prefetch = { assigned: (id, event, body) =>
+    {
+      numbers.set(event, body.k);
+      pools.get(id).assigned(event, body.k, performance.now());
+      pump(id);
+    } };
+    const bodyOf = k => JSON.stringify({ phase: active.id, k, padding: 'x'.repeat(test.paddingBytes) });
+    if (drain)
+    {
+      for (let first = 0; first < published; first += 100)
+      {
+        check();
+        const batch = Array.from({ length: Math.min(100, published - first) }, (_, index) => first + index);
+        await client.query("CALL log_insert_and_queue_batch_with_retry ($1, $2::TEXT[], 'created', '1.0', $3::JSONB[], NULL);", [aggregates[0], batch.map(String), batch.map(bodyOf)]);
+      }
+      await client.query("VACUUM (ANALYZE) log,\naggregates,\nconsumer_queues;");
+    }
+    const pacerRunning = pace ? await waitForPacer(warm + window + 5) : null;
+    const t0 = performance.now(), from = t0 + warm * 1000, to = from + window * 1000;
+    const until = async time =>
+    {
+      while (performance.now() < time)
+      {
+        check();
+        await delay(Math.max(1, Math.min(250, time - performance.now())));
+      }
+    };
+    running = true;
+    for (const id of pools.keys()) pump(id);
+    // The open loop: each arrival goes to a free writer, or waits for one, in its order.
+    const late = [];
+    const publish = async () =>
+    {
+      const free = copy.connections.map((connection, index) => ({ connection, index })), queue = [], sent = new Set();
+      const start = (k, writer) =>
+      {
+        const call = writer.connection.query("CALL log_insert_and_queue_with_retry ($1, $2, 'created', '1.0', $3::JSONB, NULL);", [aggregates[writer.index], String(k), bodyOf(k)]).catch(error =>
+        {
+          active.sql_errors++;
+          if (active.errors.length < 10) active.errors.push({ code: error.code ?? 'CLIENT', message: error.message.slice(0, 250) });
+        }).finally(() =>
+        {
+          sent.delete(call);
+          if (queue.length) start(queue.shift(), writer);
+          else free.push(writer);
+        });
+        sent.add(call);
+      };
+      for (let k = 0; k < arrivals.length;)
+      {
+        for (const now = performance.now(); k < arrivals.length && t0 + arrivals[k] <= now; k++)
+        {
+          late.push(now - t0 - arrivals[k]);
+          if (free.length) start(k, free.shift());
+          else queue.push(k);
+        }
+        check();
+        await delay(1);
+      }
+      while (sent.size) await delay(1);
+    };
+    const publishing = drain ? null : publish();
+    // An error of the loop stops the cell below, where it is awaited.
+    publishing?.catch(() =>
+    {});
+    const sample = async () => ({ resources: await sampleResources(), cpu: process.cpuUsage(), at: performance.now() });
+    await until(from);
+    const before = await sample();
+    await until(to);
+    const after = await sample();
+    // A backlog stays, so only the open work ends. An open loop ends all its work.
+    if (drain) for (const pool of pools.values()) pool.stop();
+    await publishing;
+    const all = () => [...pools.values()].flatMap(pool => pool.records());
+    const settled = () => !work.size && (drain || all().filter(record => record.finalized !== null).length === published);
+    for (const end = performance.now() + DRAIN_MS; !settled() && performance.now() < end;) await delay(10);
+    active.prefetch = { assigned: () =>
+    {} };
+    const records = all();
+    // A failed call and work that did not end make only this cell not valid, so a long run goes on.
+    const errors = active.consumer_errors + active.sql_errors + active.notification_errors.length, ended = settled();
+    const queues = (await client.query("SELECT\n  COUNT(*)::INTEGER AS count,\n  COUNT(consumer_finalized_queued_event)::INTEGER AS finalized\nFROM\n  consumer_queues;")).rows[0];
+    if (!errors && ended) assert.deepEqual(queues, { count: published, finalized: records.filter(record => record.finalized !== null).length }, 'the log has each event one time, and each finalization of the client');
+    const rows = (await client.query({ query_timeout: 30000, text: lifecycleEventsQuery, values: [[group], lower] })).rows;
+    const { attempts, unpaired } = lifecycleAttempts(rows);
+    const wall = time => performance.timeOrigin + time;
+    const lifecycle = lifecycleReport(attempts, unpaired, { group, from: wall(from), to: wall(to), seconds: pace?.[1] ?? 1, pace });
+    const peaks = statePeaks(rows);
+    const databaseCpu = cpuUse(before.resources, after.resources, report.environment.allocation);
+    const cpuUsec = databaseCpu ? after.resources.usage_usec - before.resources.usage_usec : null;
+    const measured = cellValues({ records, arrivals: arrivals?.map(at => t0 + at) ?? null, from, to, slots: SLOTS * pools.size, finalizedFrom: before.at, finalizedTo: after.at, cpuUsec });
+    for (const pool of pools.values()) assert.ok(cellValues({ records: pool.records(), from, to, slots: SLOTS }).slot_peak <= SLOTS, 'a consumer never has more work than slots');
+    const generatorCores = (after.cpu.user + after.cpu.system - before.cpu.user - before.cpu.system) / 1000 / (after.at - before.at);
+    const paced = pace ? paceDelivery((await pacedTimes(test))[0], pace, wall(from), wall(to)) : null;
+    const refusals = [...pools.values()].reduce((sum, pool) => sum + pool.refusals(), 0);
+    const flags = prefetchFlags({ load, paced: Boolean(pace), most, peaks, started: records.filter(record => record.started !== null).length, published, timerLateP99: measured.timer_late.p99_ms,
+      arrivalLateP99: drain ? null : percentiles(late).p99_ms, delays: measured.queue_delay?.samples ?? null, generatorCores, databaseCpu, refusals, errors, ended });
+    if (pacerRunning === false) flags.push('pacer_not_running');
+    const measurement = { kind: 'prefetch', workload: test, design, limits, round, seed, variant: 'check', writers: copy.connections.length, window_seconds: window, warm_seconds: warm, slots: SLOTS, published, template: copy.template, clone_seconds: copy.clone_seconds,
+      ...measured, arrival_late: drain ? null : percentiles(late), peaks, limits_exceeded: limitsExceeded(limits, peaks), refusals, paced, flags, generator_cpu_cores: generatorCores, database_resources: databaseCpu, sql_errors: active.sql_errors, consumer_errors: active.consumer_errors, error_examples: [...active.errors, ...active.notification_errors.slice(0, 10)], lifecycle: [lifecycle] };
+    report.measurements.push(measurement);
+    const number = (value, digits = 1) => value === null ? 'n/a' : value.toFixed(digits);
+    console.log(`${test.name}: design=${design} round=${round} use=${number(measured.worker_use * 100)}% finalized/s=${number(measured.finalized_per_second)} delay p50/p95/p99=${number(measured.queue_delay?.p50_ms ?? null)}/${number(measured.queue_delay_p95_ms)}/${number(measured.queue_delay?.p99_ms ?? null)}ms cpu/event=${number(measured.database_cpu_usec_per_event, 0)}us peaks=${peaks.consumer.unconfirmed}+${peaks.consumer.ongoing}, unfinished ${peaks.consumer.unfinished}${paced ? ` window max=${paced.window_maximum} delivered=${number(paced.delivered_fraction * 100)}%` : ''} exceeded=${measurement.limits_exceeded.join(',') || 'none'} flags=${flags.join(',') || 'none'}`);
+    check();
+  }
+  catch (error)
+  {
+    // The cleanup can fail for the same cause, and its error would hide this one.
+    console.error(`${test.name}: design=${design} round=${round} failed: ${error.stack}`);
+    throw error;
+  }
+  finally
+  {
+    await closeDatabase(copy.database, copy.connections);
+  }
 }
 // The plv8 version of the run, once, from the first run database. A run of recovery workloads
 // alone also records it, so its report has each condition (issue #14).
@@ -1541,9 +1744,19 @@ try
       const levels = repetition % 2 ? options.writers : [...options.writers].reverse();
       const variants = repetition % 2 ? options.variants : [...options.variants].reverse();
       if (repetition > test.repetitions) continue;
-      if (test.recover) for (const variant of variants) await measureRecovery(test, repetition, variant);
+      if (test.prefetch) await measurePrefetch(test, repetition);
+      else if (test.recover) for (const variant of variants) await measureRecovery(test, repetition, variant);
       else for (const count of levels) for (const variant of variants) await measure(test, count, repetition, variant);
     }
+  }
+  // The rules of the prefetch workloads (RFC 0069, question 8). The decision needs each workload
+  // with no pace, so a part of them gives none.
+  const prefetched = report.measurements.filter(row => row.kind === 'prefetch');
+  if (prefetched.length)
+  {
+    report.scope = 'consumers that process 4 events at the same time, with a backlog or with random arrivals (RFC 0069, question 8)';
+    report.prefetch = judgePrefetch(prefetched, requiredWorkloads());
+    for (const line of judgementText(report.prefetch)) console.log(line);
   }
   // The CPU list of the generator again at the end (RFC 0065): a change refuses a measured run,
   // and flags each hold of a pilot.
@@ -1581,7 +1794,7 @@ finally
   });
   report.environment.shared_host_load_end = loadavg();
   report.completed_at = new Date().toISOString();
-  report.curves = options.plansOnly || options.rates ? [] : workloads(options.profile, options.only).filter(test => !test.recover).flatMap(test => options.variants.map(variant => ({ workload: test.name, variant, points: options.writers.map(count =>
+  report.curves = options.plansOnly || options.rates ? [] : workloads(options.profile, options.only).filter(test => !test.recover && !test.prefetch).flatMap(test => options.variants.map(variant => ({ workload: test.name, variant, points: options.writers.map(count =>
   {
     const samples = report.measurements.filter(row => row.workload.name === test.name && row.variant === variant && row.writers === count);
     const rates = samples.map(row => row.committed_events_per_second);

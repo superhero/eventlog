@@ -319,6 +319,12 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      window. The peaks are absolute times in milliseconds. `publish-paced` also stores a
      timeline of the three rolling counts, with each row at its offset from the start of the
      period. Above 5,000 rows, the report stores only their number.
+   - The `prefetch-*` workloads run only when `ONLY` names them. They compare the backpressure
+     limits of a consumer that processes 4 events at the same time. Each repetition has two
+     rounds of all designs, and `prefetch-paced` needs `JOBS=1`. The run prints the ratios, and
+     `make bench-compare MODE=prefetch REFERENCE=<first run> REPORT=<next runs>` applies the
+     rules of RFC 0069 ("Defaults of the limits") to all runs together. A report that is not
+     complete counts for no workload.
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in

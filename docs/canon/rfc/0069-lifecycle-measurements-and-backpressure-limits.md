@@ -761,8 +761,8 @@ Decided by Claude Code, not reviewed by the developer.
 ## Defaults of the limits: benchmark of the prefetch (question 8)
 
 Backlog item `backpressure-prefetch-benchmark`. Claude Code decided the points below. The developer
-did not review them, and can change each one. This method and its limits were written before any run,
-also before the local ones.
+did not review them, and can change each one. This method and its limits were written before any
+run, also before the local ones.
 
 ### What question 8 can decide
 
@@ -852,13 +852,13 @@ same meaning, but a count of slow events has a step of up to 4 events at each en
 Each ratio is the median of the ratios of the 6 rounds, with both designs in the same round. No
 limit changes after a run that it judges.
 
-| ID  | Rule                                                                                                                                                                                                                                                                                                                                                                   |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| B1  | A workload is valid when the report has no environment problem, each cell has no flag, and all 6 rounds are complete. The flags: the generator above 90 % of one core, a timer or an arrival more than 5 ms late (p99), a backlog that ended, a backlog that did not reach the peak of its design, a database at its CPU quota, no CPU counters, fewer than 200 delays |
-| B2  | The control over `prefetch`: the use of the workers from 0.98 to 1.02, the database CPU from 0.95 to 1.05, and the p95 of the queue delay from 0.95 to 1.05 or at most 2.5 ms apart. Repeat a workload that fails B1 or B2 one time                                                                                                                                    |
-| B3  | No peak is above a limit that is set, in any cell. A design that breaks this is rejected, and it is a defect of the limits                                                                                                                                                                                                                                             |
-| B4  | `prefetch-paced`: no window of 1 s has more than 100 assignments, in any cell                                                                                                                                                                                                                                                                                          |
-| B5  | A **gain** of one design over another in one workload: 3 % more use of the workers, a p95 of the queue delay that is 10 % and 5 ms shorter, or 10 % less database CPU. A **loss** is the same in the other direction: a ratio of 0.97, of 1.10 and 5 ms, or of 1.10. A value on the limit counts                                                                       |
+| ID  | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| B1  | A workload is valid when the report has no environment problem, each cell has no flag, and all 6 rounds are complete. The flags: the generator above 90 % of one core, a timer or an arrival more than 5 ms late (p99), a backlog that ended, a backlog that did not reach the peak of its design, a database at its CPU quota, no CPU counters, fewer than 200 delays, a refused or failed call, open work that did not end in 10 s |
+| B2  | The control over `prefetch`: the use of the workers from 0.98 to 1.02, the database CPU from 0.95 to 1.05, and the p95 of the queue delay from 0.95 to 1.05 or at most 2.5 ms apart. Repeat a workload that fails B1 or B2 one time                                                                                                                                                                                                  |
+| B3  | No peak is above a limit that is set, in any cell. A design that breaks this is rejected, and it is a defect of the limits                                                                                                                                                                                                                                                                                                           |
+| B4  | `prefetch-paced`: no window of 1 s has more than 100 assignments, in any cell                                                                                                                                                                                                                                                                                                                                                        |
+| B5  | A **gain** of one design over another in one workload: 3 % more use of the workers, a p95 of the queue delay that is 10 % and 5 ms shorter, or 10 % less database CPU. A **loss** is the same in the other direction: a ratio of 0.97, of 1.10 and 5 ms, or of 1.10. A value on the limit counts                                                                                                                                     |
 
 **Decision.** It needs the seven workloads with no pace, each valid by B1 and B2, and B3 and B4.
 
@@ -884,13 +884,85 @@ work, so the recommendation needs no ongoing limit.
 
 ### Commands and resources
 
-The commands come with the workloads. The host is sds-01, with no other run on the CPUs of the run
-(SOP 0019).
+The host is sds-01, with no other run on the CPUs of the run (SOP 0019). The first two commands
+run the seven workloads with no pace, and the third runs the paced one. The last command judges all
+reports together, in the order of the runs. A repeat of a workload that is not valid is one more
+report at the end of the list: it replaces only a workload that was not valid, and only one time.
 
-| Resource | Configured limit                   | Expected peak                                     | Observed use |
-| -------- | ---------------------------------- | ------------------------------------------------- | ------------ |
-| CPU      | database `4,12`, no quota          | below 2 logical CPUs                              | unknown      |
-| RAM      | database 1 GiB                     | below 1 GiB                                       | unknown      |
-| Storage  | none                               | below 1 GiB: estimate                             | unknown      |
-| Time     | 2 hours for each run (the harness) | 1.5 hours, and 20 minutes with the pace: estimate | unknown      |
-| I/O      | none                               | unknown                                           | unknown      |
+```sh
+# in a clean checkout of main that has the workloads, with .agents
+node .agents/qa/swarm.js bench prefetch-drain-1 --profile capacity \
+  --only prefetch-short-drain,prefetch-slow-drain,prefetch-mixed-drain \
+  --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8 --memory 1
+node .agents/qa/swarm.js bench prefetch-open-1 --profile capacity \
+  --only prefetch-short-open,prefetch-slow-open,prefetch-mixed-open,prefetch-mixed-pair \
+  --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8 --memory 1
+node .agents/qa/swarm.js bench prefetch-paced-1 --profile capacity --jobs --only prefetch-paced \
+  --cpuset 4,12 --runner-cpuset 5,13 --cgroup-parent bench.slice --max-load 8 --memory 1
+D=.agents/benchmarks/capacity
+make bench-compare MODE=prefetch REFERENCE=$D/prefetch-drain-1.json \
+  REPORT=$D/prefetch-open-1.json,$D/prefetch-paced-1.json
+```
+
+The adapter reads the names of the workloads from the checkout that holds `.agents`. The equivalent
+make command of a run is
+`make bench PROFILE=capacity ONLY=<workloads> CPUSET=4,12 CGROUP_PARENT=bench.slice MEMORY=1`, with
+`JOBS=1` for the paced one.
+
+**Time:** about 40 minutes for the backlog (90 cells), 55 minutes for the open loop (120 cells) and
+10 minutes for the pace (8 cells). It is an estimate from the windows and the local cells below. The
+first run also builds the structure if its cache volume does not exist.
+
+| Resource | Configured limit                   | Expected peak         | Observed use |
+| -------- | ---------------------------------- | --------------------- | ------------ |
+| CPU      | database `4,12`, no quota          | below 2 logical CPUs  | unknown      |
+| RAM      | database 1 GiB                     | below 1 GiB           | unknown      |
+| Storage  | none                               | below 1 GiB: estimate | unknown      |
+| Time     | 2 hours for each run (the harness) | see above             | unknown      |
+| I/O      | none                               | unknown               | unknown      |
+
+### Build of the workloads
+
+- `qa/capacity-prefetch.js`: the designs, the random values, the slots of a consumer, the peaks, and
+  the rules B1 to B5 with the decision table, as pure functions.
+- `qa/capacity-core.js`: the workloads. They refuse the options that they do not use, for example
+  `WRITERS`. `qa/capacity.js`: the cells. The functions of the seed did not change.
+- `make bench-compare` leaves the prefetch cells out of its comparison with a reference.
+- **Smoke form:** `make bench ONLY=<workload>` runs one round with a window of 3 s, and only
+  `prefetch` and `deep` for `prefetch-paced`. It never gives a decision.
+- **Addition to the method after the first smoke, before a run on sds-01:** a failed call and open
+  work that did not end are flags of B1. At first they stopped the run. No limit changed.
+
+### Local smokes: only the function (2026-12-26)
+
+Development machine, with other work on it (load 9 to 12 on 4 CPUs), `CPU=2`. The times and the
+ratios are no result: a timer or an arrival was often late, and the database was slower than the
+arrivals of 90 and 100 events in each second.
+
+- Each workload with no pace ran one time in the smoke form. In all cells, no peak was above its
+  limit, no confirmation was refused, and no call failed.
+- Each backlog with no pace reached the peak of its design: 5 unfinished events for `none`,
+  `prefetch` and `control`, 4 for `strict`, and 8 for `deep`.
+- **In the full form,** `prefetch-short-drain` ran with one repetition: 2 rounds, 10 cells, 263
+  seconds. `prefetch-paced` ran complete: 8 cells, 458 seconds, valid by B1. The
+  largest window of each of its cells had 100 assignments, and it got 78 % to 92 % of its pace.
+- **Watch this in the result:** in `prefetch-short-drain`, the use of the workers was 0.73 times
+  the use with no limits, and the database CPU 1.46 times. The control was 1.036, outside B2. The
+  limits of the rules stay as they were set before.
+- **A defect of the benchmark, now fixed:** Docker can give the container another bridge address
+  at a restart, for example when another container stopped before. The harness kept the old
+  address, so a run with `--jobs` stopped with a connection error. Now it reads the address after
+  each restart.
+
+**Mutations,** each in a copy of `qa/capacity-prefetch.js`. Each failed the unit tests
+(`qa/capacity-prefetch.test.js`):
+
+| Part      | Mutations                                                                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The slots | A slot that is free at the end of the work, or that the confirmation does not take. One slot too many. A refused event that goes to the end, or that keeps its slot |
+| The peaks | Unfinished work with no ongoing work. A confirmation that adds before it removes. IDs in the order of text. A peak on the limit that counts as above it             |
+| The use   | Work after the window. The real end of a late timer. Slots that are free before the finalization                                                                    |
+| The rules | A repeat that replaces a valid workload                                                                                                                             |
+
+**Not verified:** the time and the resources on sds-01, the validity of a full run by B1 and B2, and
+the decision.
