@@ -1246,6 +1246,56 @@ The cell gives the other aggregates and the large root. The values are the media
 - `today` with no large root and 100 other aggregates holds 118 locks. This is the finding of the
   system that the text above names.
 
+#### Result for the custom plans of the probe (2026-12-26)
+
+Report `probe-plan-2026-12-26`, commit `0813587`, receipt `59962b72`, sds-01, label `reserved`, 23
+minutes, no environment problem. Each of the 24 controls is valid, and each design passes P3.
+
+The values are the median of `append_hit` over `today` (for `today`, µs), then the locks of one
+probe:
+
+| Other aggregates, large root | `today`  | `generic`   | `bounded` |
+| ---------------------------- | -------- | ----------- | --------- |
+| 0, no                        | 144, 18  | 1.02, 18    | 1.05, 18  |
+| 0, yes                       | 237, 8   | 0.62, 18    | 0.66, 18  |
+| 100, no                      | 166, 118 | 1.02, 118   | 1.73, 8   |
+| 100, yes                     | 240, 8   | 0.71, 118   | 1.20, 8   |
+| 500, no                      | 264, 518 | 1.01, 518   | 1.10, 8   |
+| 500, yes                     | 242, 8   | 1.10, 518   | 1.20, 8   |
+| 1,000, no                    | 242, 8   | 1.56, 1,018 | 1.19, 8   |
+| 1,000, yes                   | 241, 8   | 1.56, 1,018 | 1.20, 8   |
+
+| Rule | `generic`                                           | `bounded`                               |
+| ---- | --------------------------------------------------- | --------------------------------------- |
+| P4   | fails: 1.10 at 500 with a large root, 1.56 at 1,000 | fails in 7 of the 8 cells: 1.05 to 1.73 |
+| P5   | passes: 0.62                                        | passes: 0.66                            |
+| P6   | fails: 1,018 locks at 1,000, against 8              | passes                                  |
+
+- **P7 passes:** with a large root, `today` costs at most 31 µs more for each probe than the best
+  design (limit 150 µs).
+- **Decision (from the table of the method): accept the custom plans.** The function does not
+  change. A database with a large root pays about 90 µs for each skipped append, and no design is
+  better at each number of aggregates. The developer did not review this, and can change it.
+- **Finding of the system:** `today` holds 118 locks for one probe with 100 other aggregates and no
+  large root, and 518 with 500. The first seven calls of a session, in one transaction, hold 232,
+  1,032 and 2,032 locks with 100, 500 and 1,000 other aggregates. The backlog item
+  `locks-of-many-aggregates` holds it.
+
+**Run of the four steps (2026-12-26): it passes.** Report `probe-four-steps-2026-12-26b`, commit
+`5b77b14`, receipt `a0dfbd5f`, label `reserved`, no environment problem. `validation`,
+`closed-check`, `live-waiting` and `schedule-skip` took 452 s in all, in one database.
+
+| Comparison            | Control | Rounds 31 to 40 over rounds 1 to 10, all designs |
+| --------------------- | ------- | ------------------------------------------------ |
+| `live-waiting`        | 1.000   | 0.96 to 1.01                                     |
+| `schedule-skip`, hit  | 1.010   | 0.99 to 1.00                                     |
+| `schedule-skip`, miss | 1.012   | 0.99 to 1.00                                     |
+
+- No call grows, so the steps before `schedule-skip` do not slow it.
+- **First try:** the run at `0813587` (receipt `c6a08f9f`) stopped in `schedule-skip` with a syntax
+  error. The step made one `$` from each `$$` in design `w1`. This was a defect of the step, not
+  of the product, and `5b77b14` fixes it.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
