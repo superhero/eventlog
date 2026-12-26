@@ -106,7 +106,7 @@ const STEPS = {
   'attempt-checkpoint': 'the attempt checkpoint of option E2: a queue item with an appended checkpoint event and with a projected one, against no checkpoint and against one confirmation, and the cost of the projection trigger for items with no checkpoint (RFC 0057, question 5)',
   'backpressure-limits': 'the lifecycle of a queued event through the entry points, with the routines before the backpressure limits, with the lineage in a group with no limits, and with all limits in a group with 100 ongoing events (RFC 0069)',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
-  'pace-read': 'the admin read of the paces: the peak from the log events, by two ways, against the read of the queue rows and against the other statistics of the overview, on a log of 14 days (RFC 0069). Only when STEP names it',
+  'pace-read': 'the admin read of the paces: the peak from the log events, against the earlier read of the queue rows and against statistics_read_events, on a log of 14 days (RFC 0069). Only when STEP names it',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
@@ -4745,7 +4745,7 @@ WHERE
   const instrumentReport = {};
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
   // The first commit after an idle span (item 17), in the main server, before its end.
-  const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 6, balanced }) } : {};
+  const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 8, balanced }) } : {};
   const idleCommitReport = selected.has('idle-commit') ? { idle_commit: await idleCommitStep({ client, container, limits }) } : {};
   if (selected.has('idle-commit-4')) idleCommitReport.idle_commit_4 = await heldCommitStep({ client, container, limits });
   // The end of the main server, before the registration step.

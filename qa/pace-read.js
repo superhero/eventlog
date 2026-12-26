@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { pauseWatcher } from './watcher.js';
 
 // The admin read of the paces (RFC 0069, "Admin read of the paces"): the cost of a rolling peak
-// from the log events, by two ways, against the read of the queue rows and against the other
-// statistics of the overview of the admin portal, on the same log.
+// from the log events, against the earlier read of the queue rows and against another statistic
+// of the overview of the admin portal, on the same log.
 
 const GROUPS = Array.from({ length: 10 }, (_, index) => `qa-pace-g${index}`);
 const DAYS = 14;
@@ -20,10 +20,8 @@ const WARMUP = 1;
 const DESIGNS = {
   log: days => `SELECT * FROM statistics_read_paces (${days})`,
   control: days => `SELECT * FROM statistics_read_paces (${days})`,
-  queue: days => `SELECT * FROM qa_pace_read_queue (${days})`,
   fixed: days => `SELECT * FROM qa_pace_read_fixed (${days})`,
   events: () => `SELECT * FROM statistics_read_events (${DAYS})`,
-  growth: () => 'SELECT * FROM statistics_read_log_growth (8)',
 };
 
 const at = (values, fraction) => [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))];
@@ -197,9 +195,8 @@ export async function paceReadStep({ client, size, rounds, balanced })
       for (const name of names)
       {
         if (name !== 'control') plans[name] = await capturePlan(client, DESIGNS[name](days));
-        if (name !== 'events' && name !== 'growth') results[name] = (await client.query(`${DESIGNS[name](days)};`)).rows;
+        if (name !== 'events') results[name] = (await client.query(`${DESIGNS[name](days)};`)).rows;
       }
-      if (JSON.stringify(results.log) !== JSON.stringify(results.queue)) throw new Error(`pace-read: ${cell}: log and queue differ: ${JSON.stringify(results)}`);
       for (let round = 0; round < WARMUP + rounds; round++)
       {
         for (const name of balanced(names, round))
@@ -221,7 +218,7 @@ export async function paceReadStep({ client, size, rounds, balanced })
       console.error(`pace-read ${cell}: ${JSON.stringify(report.cells[cell].median_ms)}`);
     }
   }
-  await client.query("DROP FUNCTION qa_pace_read_fixed, qa_pace_read_queue;");
+  await client.query("DROP FUNCTION qa_pace_read_fixed;");
   await client.query("RESET statement_timeout;");
   return report;
 }

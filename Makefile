@@ -674,10 +674,9 @@ PERFORMANCE
                        rounds (item 17, RFC 0061, a one-time probe); only
                        with STEP, and with CPUSET
         pace-read      the admin read of the paces: the peak from the log
-                       events, by two ways, against the read of the queue
-                       rows and against the other statistics of the
-                       overview, on a log of 14 days (RFC 0069); only with
-                       STEP
+                       events, against the earlier read of the queue rows
+                       and against statistics_read_events, on a log of 14
+                       days (RFC 0069); only with STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 8.2 hours on reserved
       CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes

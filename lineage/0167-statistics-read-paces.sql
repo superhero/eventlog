@@ -10,6 +10,7 @@
 -- groups.
 -- Each assignment is a step of +1 at its time, and of -1 when its window ends. The -1 comes first
 -- at the same time, because a window does not include its end. The largest sum is the peak.
+-- The sort has a number for each group as its key, because a text key costs more (RFC 0069).
 -- Nested loops are off, because the planner cannot estimate the assignments: it would compare
 -- each of them with each paced group.
 CREATE FUNCTION statistics_read_paces (days INTEGER DEFAULT 7)
@@ -45,14 +46,24 @@ BEGIN
   first_day := (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 0, days - 1)) AT TIME ZONE 'UTC';
   -- The search runs one time, not for each row.
   bound := event_id_lower_bound (first_day);
-  RETURN QUERY WITH listed AS
+  RETURN QUERY WITH paced AS MATERIALIZED
+  (
+    SELECT
+      p.consumer_group_name AS paced_group,
+      p.pace_events AS paced_events,
+      p.pace_seconds AS paced_seconds,
+      pg_catalog.row_number() OVER () AS group_number
+    FROM
+    consumer_group_paces AS p
+  ),
+  listed AS
   (
     SELECT
       l.recorded_at AS assigned_at,
       pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names') AS group_name,
-      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids') AS consumer_id
+    pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids') AS consumer_id
     FROM
-      log AS l
+    log AS l
     WHERE
       l.event_id >= bound
       AND l.recorded_at >= first_day
@@ -63,16 +74,16 @@ BEGIN
   steps AS
   (
     SELECT
-      p.consumer_group_name AS paced_group,
+      p.group_number,
       s.step_at,
       s.step
     FROM
       listed AS a
-      INNER JOIN consumer_group_paces AS p ON p.consumer_group_name = a.group_name
+      INNER JOIN paced AS p ON p.paced_group = a.group_name
       CROSS JOIN LATERAL
       (
         VALUES (a.assigned_at, 1),
-          (a.assigned_at + pg_catalog.make_interval(secs => p.pace_seconds), -1)
+          (a.assigned_at + pg_catalog.make_interval(secs => p.paced_seconds), -1)
       ) AS s (step_at, step)
       WHERE
         a.consumer_id IS NOT NULL
@@ -80,30 +91,31 @@ BEGIN
   windows AS
   (
     SELECT
-      s.paced_group,
-      pg_catalog.sum(s.step) OVER (PARTITION BY s.paced_group ORDER BY s.step_at, s.step ROWS UNBOUNDED PRECEDING) AS window_events
+      s.group_number,
+      pg_catalog.sum(s.step) OVER (PARTITION BY s.group_number ORDER BY s.step_at,
+        s.step ROWS UNBOUNDED PRECEDING) AS window_events
     FROM
       steps AS s
   ),
   peaks AS
   (
     SELECT
-      w.paced_group,
+      w.group_number,
       pg_catalog.max(w.window_events) AS peak
     FROM
       windows AS w
     GROUP BY
-      w.paced_group
+      w.group_number
   )
   SELECT
-    p.consumer_group_name,
-    p.pace_events,
-    p.pace_seconds,
+    p.paced_group,
+    p.paced_events,
+    p.paced_seconds,
     COALESCE(k.peak, 0)
   FROM
-    consumer_group_paces AS p
-    LEFT JOIN peaks AS k ON k.paced_group = p.consumer_group_name
+    paced AS p
+    LEFT JOIN peaks AS k ON k.group_number = p.group_number
   ORDER BY
-    p.consumer_group_name;
+    p.paced_group;
 END;
 $$;

@@ -207,6 +207,34 @@ make bench-micro STEP=pace-read SIZES=10 OUTPUT=<file>   # the result
 | Time     | none              | 30 to 90 minutes | unknown      |
 | I/O      | none              | unknown          | unknown      |
 
+#### Result 1: `log` misses P3 (2026-12-26)
+
+Commit `924d4bd`, 10,000,246 log events, 2 hours 24 minutes, load 8 to 14 on 4 CPUs, no environment
+problem. Each cell is valid: the control is from 0.981 to 1.010. Ratios to `events` (median), and the
+time of `log`:
+
+| Cell        | `log`     | `queue` | `fixed` | Time of `log` | Limit    |
+| ----------- | --------- | ------- | ------- | ------------- | -------- |
+| `small_7d`  | 0.501     | 1.213   | 0.005   | 12.3 s        | P2: 1.00 |
+| `large_7d`  | 0.751     | 1.797   | 0.053   | 18.5 s        | P2: 1.00 |
+| `many_7d`   | 0.798     | 2.203   | 0.149   | 19.5 s        | P2: 1.00 |
+| `small_14d` | 1.061     | 1.988   | 0.011   | 26.5 s        | P3: 1.50 |
+| `large_14d` | **1.652** | 3.297   | 0.121   | 41.1 s        | P3: 1.50 |
+
+- **`queue` fails P2 and P3.** Its plan in `large_14d` joins the queue, `aggregates` and the log, with
+  304,000 temporary blocks and 561,000 shared buffers. `log` has 27,000 and 467,000. The root is the
+  queued event, so the projection has no range for a group. At 1 million events, with one small group,
+  `queue` was as fast as `log`. The step does not have `queue` any more.
+- **`log` passes P2 and fails P3.** It reads the range of the primary key one time (`log_pkey`), as
+  `events` does. Then it sorts two steps for each assignment, 2.9 million rows with the name of the
+  group as the first key.
+
+**Change before run 2.** The key of the sort is now a number for each group. At 2 million events,
+`large_14d` took 0.82 times the earlier form. A `RANGE` window with one row for each assignment took
+0.81 times, but it reads all assignments again for each different length of a pace. Thus the number
+is the selection. The limits stay. Run 2 has the same five cells, with `log`, `control`, `fixed` and
+`events`, and 8 measured rounds, so each design runs two times in each place.
+
 ## Backpressure limits (issues #25 and #26)
 
 ### Now
