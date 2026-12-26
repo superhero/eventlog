@@ -270,6 +270,13 @@ async function countCalls(client, operation)
   return after - before;
 }
 
+// The plv8 calls of each routine since the start of the server.
+async function totalCalls(admin)
+{
+  const { rows } = await admin.query("SELECT\n  p.proname AS name,\n  f.calls::INTEGER AS calls\nFROM\n  pg_catalog.pg_stat_user_functions AS f\n  INNER JOIN pg_catalog.pg_proc AS p ON p.oid = f.funcid\n  INNER JOIN pg_catalog.pg_language AS l ON l.oid = p.prolang\nWHERE\n  l.lanname = 'plv8';");
+  return Object.fromEntries(rows.map(row => [row.name, row.calls]));
+}
+
 // The step. client is the session of the administrator, operations the number for each session.
 export async function plv8Memory({ client: admin, container, limits, operations = 200_000, selected = null, balanced })
 {
@@ -399,6 +406,10 @@ export async function plv8Memory({ client: admin, container, limits, operations 
       await sdk.consumersUnregisterWithRetry(client, GROUP);
       return calls;
     });
+    // The calls of the measured session itself, from the counts of the server: only this login has
+    // track_functions, and the server process writes its counts when it is idle.
+    await admin.query("ALTER ROLE qa_memory_writer SET track_functions = 'pl';");
+    const callsBefore = await totalCalls(admin);
     const errors = [];
     let finished = 0, target = 0, wake, stop, online;
     const ready = new Promise(done => void (online = done));
@@ -436,6 +447,14 @@ export async function plv8Memory({ client: admin, container, limits, operations 
       correct: connectionId === context.consumerId && facts.registrations === 1 && facts.finalizations === finished && facts.finalized === finished && !errors.length });
     console.log(`plv8-memory: ${name}: calls ${JSON.stringify(parts)}, correct ${sessions[name].correct}`);
     await consumer.stop();
+    await admin.query('ALTER ROLE qa_memory_writer RESET track_functions;');
+    // The end of the server process writes the last counts.
+    while ((await admin.query('SELECT\n  pg_catalog.count(*)::INTEGER AS open\nFROM\n  pg_catalog.pg_stat_activity AS a\nWHERE\n  a.pid = $1;', [context.client.processID])).rows[0].open) await new Promise(done => setTimeout(done, 50));
+    const callsAfter = await totalCalls(admin);
+    const inRun = Object.fromEntries(Object.entries(callsAfter).map(([routine, calls]) => [routine, (calls - (callsBefore[routine] ?? 0)) / finished]).filter(([, calls]) => calls > 0));
+    const total = Object.values(inRun).reduce((sum, calls) => sum + calls, 0);
+    Object.assign(sessions[name], { calls_in_run: inRun, calls_in_run_total: total, bytes_per_call_in_run: sessions[name].calls ? sessions[name].slope_bytes / total : null });
+    console.log(`plv8-memory: ${name}: calls for each event in the run ${JSON.stringify(inRun)}, total ${total.toFixed(3)}, ${sessions[name].bytes_per_call_in_run?.toFixed(1)} bytes/call`);
   }
   if (selected)
   {
