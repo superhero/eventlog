@@ -560,6 +560,9 @@ The text below is the revised plan. "Revision of the plan" gives each change and
     and `merge` and `merge_desc` (F4). In each candidate, the aggregate filter is an equality.
     The merge finds the groups with one index lookup for each group, and limits the merged rows
     before the join with the log.
+  - In the cell of the small aggregate, `index2_ties` and the two merges get only the row check and
+    the plan, with no timed rounds: 8 designs have rounds. The merge reads 2.4 times the blocks of
+    the index forms there (see the local check), so it is not fit there when no index form is fit.
   - Not in the step, from the round times of run b: the built `_serial` designs and the built
     `dead_lettered_desc` in the three handled cells with no group filter. The records show
     them not fit, and they cost about 22 to 26 minutes at 14 rounds.
@@ -570,7 +573,8 @@ The text below is the revised plan. "Revision of the plan" gives each change and
   - A built design and `index2_ties` must be equal on the event IDs, as now. The report
     records `total_order_equal` as true or false. This is the evidence for F1.
 - **S7. Plans,** as now, plus the names of the indexes, and whether the plan has a Sort or
-  an Incremental Sort. The control has its own plan, to prove equal work.
+  an Incremental Sort. The control has its own plan, to prove equal work. `jit_ms` gives the
+  time of the JIT compiler in that one call. It is recorded and not judged.
 - **S8. Method.** The rounds of this RFC after smoke 4: the calls in two stages, a round of
   1200 ms, and a balanced order. A cell is valid only when all of these are true:
   1. The median ratio of the control is from 0.98 to 1.02 (no change).
@@ -579,8 +583,8 @@ The text below is the revised plan. "Revision of the plan" gives each change and
   3. The reference and the control have no throttled round (the throttle rule of runs a to c).
   4. The control has the indexes and the sorts of the reference in its plan.
 
-  The rounds are whole sets of the balanced order: 44 for 11 designs, 28 for 7 and 30 for 6, also
-  when a call is slow. The median of an even number of rounds is the mean of the two middle
+  The rounds are whole sets of the balanced order: 44 for 11 designs, 32 for 8, 28 for 7 and 30 for
+  6, also when a call is slow. The median of an even number of rounds is the mean of the two middle
   values. The environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
   0019, no quota, 1 GiB. A report with `environment.problems` is not evidence. A run with
   the label `pinned` is not evidence.
@@ -605,15 +609,17 @@ The text below is the revised plan. "Revision of the plan" gives each change and
        group filter, `index3` reads the index of `lineage/0147` with no sort. The
        `total_incremental*` designs have an Incremental Sort and no full Sort in the open cells
        with no group filter, and no sort in the open cells with one.
-    5. The minutes of the smoke (the adapter run) plus 35 are at most 125. If not, do not start
+    5. The minutes of the smoke (the adapter run) plus 60 are at most 140. If not, do not start
        run a: the developer decides.
   - Run a, then run b:
 
     ```sh
     node .agents/qa/swarm.js micro dead-letter-history rfc0053-history-a --sizes 10 \
-      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 140
+      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 165 \
+      --deadline 190
     node .agents/qa/swarm.js micro dead-letter-history rfc0053-history-b --sizes 10 \
-      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 140
+      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 165 \
+      --deadline 190
     ```
 
     Run c only by the rule of this RFC ("Runs"). All runs have the same commit.
@@ -672,10 +678,13 @@ higher. Do not compare a run on `4-6` with a run on `4,12`.
 
 **Estimate (RFC 0064).** From the records, for the runs on `4-6`:
 
-- The step has 2,956 design rounds of 1.2 s: 59 minutes. The three cells with a slow reference
+- The step has 2,728 design rounds of 1.2 s: 55 minutes. The three cells with a slow reference
   add about 24 minutes at size 10, because 3 calls of 2.2 s are longer than a round.
-- Smoke: about 65 minutes. Run a and run b: about 100 minutes each. `make check` about 10
-  minutes, 2 runs. S10 and stages 2 and 3: unknown.
+- In the cells with an aggregate, some candidates read 29,000 to 87,000 blocks in each call at size
+  10 (see the local check). On the workstation, such a call took 2.3 to 3.5 s, and the reference
+  3.1 to 3.8 s. On sds-01, the reference took 2.2 s, so these calls can add 25 to 50 minutes.
+- Smoke: about 60 to 65 minutes. Run a and run b: about 100 to 135 minutes each. `make check` about
+  10 minutes, 2 runs. S10 and stages 2 and 3: unknown.
 - AI work: 350k to 600k tokens.
 
 #### Revision of the plan (2026-12-26, before any run)
@@ -689,7 +698,7 @@ causes of controls that were not valid. No limit that judges a result is less st
 | The limit of 57.8 ms stays                      | It was set before the runs, and the reference of each run gives its own limit with the present keys. A read must be below both.                                                                                                                                                                                              |
 | Jobs paused, a wait for snapshots, a check      | The sleep of a job holds a snapshot. A vacuum then cannot mark the new pages all-visible, and the work of a read can change in the run (RFC 0070). The step writes nothing after its vacuum, so each round reads the same rows.                                                                                              |
 | Whole sets of the balanced order                | 28 or 14 rounds are not whole sets for 11 or 6 designs (22 and 6 orders). Then the control follows some designs more often.                                                                                                                                                                                                  |
-| 44, 28 and 30 rounds, never 14                  | With 14 rounds, the interval of the control was up to 0.047 wide at size 10 (`handled_large_aggregate`, `4,12`). In a resample of the reference and the control of that cell as equal designs, 27 % of the runs are out of the range with 14 rounds and 6 % with 44. In runs a and b of 2026-12-12: 0 % with 44.             |
+| 44, 32, 28 and 30 rounds, never 14              | With 14 rounds, the interval of the control was up to 0.047 wide at size 10 (`handled_large_aggregate`, `4,12`). In a resample of the reference and the control of that cell as equal designs, 27 % of the runs are out of the range with 14 rounds and 6 % with 44. In runs a and b of 2026-12-12: 0 % with 44.             |
 | The width of the interval is a validity rule    | A control with a wide interval cannot be judged (SOP 0006).                                                                                                                                                                                                                                                                  |
 | Place in an index (RFC 0070, second cause)      | No change. It makes inserts cheaper, and the rounds only read. The reference and the control are the same call on the same rows.                                                                                                                                                                                             |
 | `total_incremental*` with a group filter        | The built order of these cells starts with the group. PostgreSQL removes the second group key, so the plan has no Incremental Sort. The first gate line 4 expected one.                                                                                                                                                      |
@@ -697,7 +706,35 @@ causes of controls that were not valid. No limit that judges a result is less st
 | Ties only in the groups 1 to 8                  | Then the cells with a group filter keep the rows of the seed.                                                                                                                                                                                                                                                                |
 | One size in each run, only when `STEP` names it | A second size would move the ranks of the first ties. A full micro run takes 8.2 hours without this step.                                                                                                                                                                                                                    |
 | The exact commands, and `alone`                 | The default load limit and timeout of the adapter are not sufficient. SOP 0019 refuses a comparison of "alone" with "with neighbors".                                                                                                                                                                                        |
-| Gate line 5: 125 minutes, not 110               | The rounds increased. The value sets only the start of run a, not the judgment of a result.                                                                                                                                                                                                                                  |
+| Gate line 5: 140 minutes, not 110               | The rounds increased. The value sets only the start of run a, not the judgment of a result.                                                                                                                                                                                                                                  |
+
+#### Local check of the step (2026-12-26, not evidence)
+
+The step ran on the workstation with `CPU=4`, one set of rounds of 100 ms (a local change of the two
+values, not committed), and other load. The times and the controls are not evidence. The rows, the
+plans and the blocks do not depend on the load.
+
+- **Size 1:** no error in 11 cells. Gate lines 3 and 4 pass. Lines 1 and 2 fail, as short
+  rounds under load must do.
+- **Size 10:** no error in 11 cells, and gate lines 3 and 4 pass. The step took 105 minutes, and 63
+  of them were the small aggregate with 11 timed designs and 22 rounds. So that cell now has 8
+  timed designs. This change was made before any run on sds-01.
+- **The ties work:** `total_order_equal` is true for each design with the group key. It is false for
+  the built designs and `index2_ties` in the cells with no group filter, with one exception: at size
+  10 with no filter, the reference had another order than the control, which is the same call. So
+  the built order can change from call to call. The seed added 18 rows at size 1 and 20 at size 10.
+- **Blocks of one call at size 10,** handled list. The built read is `dead_lettered`:
+
+| Cell            | Built read | `index2_incremental` | `index3_serial` | `merge` |
+| --------------- | ---------- | -------------------- | --------------- | ------- |
+| No filter       | 104,945    | 5,020                | 5,012           | 14,155  |
+| Large aggregate | 104,952    | 6,484                | 6,477           | 29,040  |
+| Small aggregate | 104,961    | 35,844               | 35,869          | 86,702  |
+
+- **The small aggregate is the cell in doubt.** Each candidate reads the timeline until it has 1001
+  rows of the aggregate, 3 % of the rows.
+- **`merge` uses the JIT compiler** at size 10, because the planner expects about 100 groups and not
+  10. The compiler took 16 to 830 ms of a call under load. The other designs do not use it.
 
 ### Decision on the issue
 
