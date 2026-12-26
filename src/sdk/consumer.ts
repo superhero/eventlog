@@ -60,6 +60,12 @@ export interface ConsumerOptions
   // ConsumerUnregisteredError. The helper does not register again.
   onUnregistered?: (notification: UnregisteredNotification, context: ConsumerContext) => void | Promise<void>;
   reconnect?: ReconnectOptions;
+  // The number of events after which the helper replaces the connection. It bounds the memory of
+  // the server process, which increases by about 280 bytes for each event (RFC 0072). The helper
+  // stops the consumer as stop() does, then connects at once as a new consumer with a new ID. It
+  // gets no work until the handlers of the old connection end, so a handler needs a time limit.
+  // A whole number from 1. Default: no replacement.
+  renewAfterEvents?: number;
 }
 
 export interface StopOptions
@@ -149,11 +155,16 @@ class Connection
   closing = false;
   private markLost!: (reason: ConsumerConnectionLostError) => void;
   private markExpired!: () => void;
+  // Resolves when the connection got the number of events of renewAfterEvents.
+  readonly full: Promise<void>;
+  private markFull!: () => void;
+  private events = 0;
 
-  constructor(readonly client: Client)
+  constructor(readonly client: Client, private readonly limit: number)
   {
     this.lost = new Promise(resolve => void (this.markLost = resolve));
     this.expired = new Promise(resolve => void (this.markExpired = resolve));
+    this.full = new Promise(resolve => void (this.markFull = resolve));
     // node-postgres can emit "error" two times and then "end" for one loss. The "error"
     // listener stays, so that no later error stops the process.
     client.on('error', error => this.lose(error));
@@ -163,6 +174,13 @@ class Connection
   get signal(): AbortSignal
   {
     return this.controller.signal;
+  }
+
+  // Counts one event of the connection.
+  count(): void
+  {
+    this.events += 1;
+    if (this.events >= this.limit) this.markFull();
   }
 
   // The loss starts at the first sign. The signal aborts at once, in the same call.
@@ -207,6 +225,8 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
   if (!options.groups.length) throw new RangeError('a consumer needs one or more groups');
   if (!(base > 0)) throw new RangeError(`the base wait must be above 0 ms: ${base}`);
   if (!(cap >= base)) throw new RangeError(`the cap of the wait must be the base wait or more: ${cap} < ${base}`);
+  const limit = options.renewAfterEvents ?? Infinity;
+  if (limit !== Infinity && !(Number.isSafeInteger(limit) && limit > 0)) throw new RangeError(`the events of a connection must be a whole number from 1: ${limit}`);
   const random = options.reconnect?.random ?? Math.random;
   const wait = options.reconnect?.wait ?? ((milliseconds: number, signal: AbortSignal) => sleep(milliseconds, undefined, { signal }));
   const stopping = new AbortController();
@@ -259,7 +279,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
   // registered, ends the client and rejects.
   const open = async (): Promise<Connection> =>
   {
-    const connection = new Connection(options.createClient());
+    const connection = new Connection(options.createClient(), limit);
     newest = connection;
     const { client } = connection;
     try
@@ -275,6 +295,7 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
           .catch((error: unknown) => fail(connection, error))
           .finally(() => void connection.handlers.delete(handled));
         connection.handlers.add(handled);
+        connection.count();
       };
       const onUnregistered = options.onUnregistered;
       connection.unlisten = await listen(client, channel, run, error => void fail(connection, error), onUnregistered ? notification => onUnregistered(notification, context) : undefined);
@@ -316,19 +337,24 @@ export async function startConsumer(options: ConsumerOptions): Promise<Consumer>
     let current = first;
     for (;;)
     {
-      const lost = await Promise.race([current.lost, stopRequested]);
-      if (!lost)
+      const next = await Promise.race([current.lost, stopRequested, current.full]);
+      let failures = 0;
+      if (next)
       {
-        await close(current);
-        return;
+        report(next);
+        await current.end();
+        failures = 1;
       }
-      report(lost);
-      await current.end();
-      let failures = 1;
+      else
+      {
+        // A stop, or a connection that is full. After a stop, the loop below returns.
+        await close(current);
+      }
       for (;;)
       {
         if (stopping.signal.aborted) return;
-        try
+        // A replacement connects at once. Only a failure makes the helper wait.
+        if (failures) try
         {
           await wait(reconnectDelay(failures, { baseMilliseconds: base, capMilliseconds: cap }, random), stopping.signal);
         }

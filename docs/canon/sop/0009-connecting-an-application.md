@@ -57,6 +57,11 @@ so every write and failure can be traced to who made it.
    The server log also records it, without the event body (ADR B03). A raise aborts an
    explicit transaction, so its earlier writes roll back. The entry point already made three
    attempts after a deadlock or a lock timeout; retry a serialization failure (`40001`) in a new transaction.
-5. **Write consumers** as in SOP 0010.
-6. **Use the SDK** from a TypeScript or JavaScript application: `src/sdk/` has a typed
+5. **Limit the use of each connection.** The memory of a server process increases by about 65 bytes
+   for each append, until its connection closes (RFC 0072, "Memory of a real session"). Thus an
+   application that writes for days closes its connections at an interval. With node-postgres,
+   set `maxUses: 500000` or less in the pool. If it writes batches, divide that number by the
+   events of a batch. Do not use `plv8_reset ()`: it frees nothing for a login.
+6. **Write consumers** as in SOP 0010.
+7. **Use the SDK** from a TypeScript or JavaScript application: `src/sdk/` has a typed
    function for each routine of these roles, and helpers for the system events (RFC 0046).

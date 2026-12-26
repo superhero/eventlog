@@ -254,11 +254,12 @@ async function started(
   world: SdkWorld,
   mode: Mode,
   values: Pick<sdk.ReconnectOptions, 'baseMilliseconds' | 'capMilliseconds'> = {},
+  overrides: Partial<sdk.ConsumerOptions> = {},
 ): Promise<void>
 {
   const state = helper(world);
   state.mode = mode;
-  await start(world, state, {}, values);
+  await start(world, state, overrides, values);
   assert.ok(!state.start, `the helper did not start: ${errorText([state.start?.error])}`);
   assert.equal(state.online.length, 1);
 }
@@ -942,4 +943,55 @@ Given('the helper waits for the answer of that server', async (world: SdkWorld) 
 {
   const { silent } = helper(world);
   await until(() => (silent?.sockets.length ?? 0) > 0, () => 'the helper did not connect to the server that does not answer');
+});
+
+When('the helper starts with a renewal after {float} events', async (world: SdkWorld, renewAfterEvents: number) =>
+{
+  await start(world, helper(world), { renewAfterEvents });
+});
+
+Given(/^the helper starts in group "tasks", with a renewal after (\d+) events? and a handler that (completes, confirms and finalizes each event|holds each event|confirms each event and then ignores its stop signal)$/u, async (world: SdkWorld, events: unknown, handler: string) =>
+{
+  const mode: Mode = handler.startsWith('completes') ? 'finalize' : handler.startsWith('holds') ? 'hold' : 'hang';
+  await started(world, mode, {}, { renewAfterEvents: Number(events) });
+  // A renewal ends no connection from the test, so the first online report is the mark.
+  helper(world).mark = { waits: 0, online: 1 };
+});
+
+When('the publisher publishes {int} events "placed" to aggregate "order"', async (world: SdkWorld, count: number) =>
+{
+  const publisher = await world.as('publisher');
+  for (let index = 0; index < count; index++)
+  {
+    await sdk.logInsertAndQueueWithRetry(publisher, { aggregate: world.name('order'), root: String(index), event: 'placed', version: '1.0', eventBody: {} });
+  }
+});
+
+Then('the handler gets each of the {int} events one time', async (world: SdkWorld, count: number) =>
+{
+  const state = helper(world);
+  const roots = (): string[] => state.calls.map(call => String(call.notification.eventId));
+  await until(() => new Set(roots()).size === count, () => `the handler got ${JSON.stringify(roots())}: ${errorText(state.errors)}`);
+  assert.equal(roots().length, count);
+});
+
+Then('no connection of the helper got more events than it can, and the helper made {int} connections', async (world: SdkWorld, connections: number) =>
+{
+  const state = helper(world);
+  await until(() => state.online.length === connections, () => `the helper was online ${state.online.length} times: ${errorText(state.errors)}`);
+  const counts = state.online.map(context => state.calls.filter(call => call.context.consumerId === context.consumerId).length);
+  assert.deepEqual(counts, [2, 2, 1]);
+  assert.equal(state.clients.length, connections);
+});
+
+Then('the helper did not wait before a connection, and onError got no error', (world: SdkWorld) =>
+{
+  const state = helper(world);
+  assert.deepEqual([state.waits.length, state.errors], [0, []], `onError got ${errorText(state.errors)}`);
+});
+
+Then('onError got only an error with SQLSTATE {string}', (world: SdkWorld, code: string) =>
+{
+  const { errors } = helper(world);
+  assert.deepEqual(errors.map(error => (error as { code?: string }).code), [code], `onError got ${errorText(errors)}`);
 });

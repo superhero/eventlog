@@ -949,6 +949,26 @@ developer must decide. The upstream report (the handle that is not reset, and th
 C3; L3 of C1 and C2 after a rollback; a session on RDS; a session with batches; and a session of
 `publisher_log`.
 
+### Decision (2026-12-26, Claude Code)
+
+**Option A, and a consumer renews only if its application asks for it.** The developer did not
+review this, and can change it.
+
+- **Writer:** SOP 0009 has the step for `maxUses`.
+- **Consumer:** `startConsumer` has the option `renewAfterEvents`. It has no default, so no
+  existing consumer gets a new ID that it does not expect. This differs from the recommendation
+  above, which has a default of 125,000. SOP 0010 and `src/sdk/README.md` give that value.
+- **L3 for a consumer:** the rule says that the consumer stays the same. A renewal does not meet
+  it, because a new connection is a new consumer (ADR B05). The application accepts this when it
+  sets the option.
+- **Limit of the solution:** a consumer with no renewal, and a client with no limit in its pool,
+  still increase. The growth is 64 MiB after about 238,000 events, or 1,040,000 appends.
+- **Tests:** five scenarios in `tests/sdk/consumer-helper.feature`, "A renewal after a number of
+  events". Three mutations failed them: a wait before each renewal, a count that is one too high,
+  and a renewal that does not unregister the consumer or wait for the handlers.
+- **Not done:** the report to plv8. It publishes text outside this project, so the developer
+  decides it. The stop of the server after `plv8_reset ()` was tested only with 3.2.4.
+
 ## Not measured
 
 Written before the runs:
