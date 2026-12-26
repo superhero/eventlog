@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (90);
+  plan (94);
 -- The limits of the unconfirmed, the ongoing and the unfinished work of a consumer group (RFC
 -- 0069). qa_state gives the published events of a group in order: "-" waits, "a1" is assigned to
 -- consumer 1, "c1" is confirmed, "f1" is finalized, and "d1" is a dead letter.
@@ -389,6 +389,32 @@ SELECT
     'consumer 1 finalizes');
 SELECT
   IS (pg_temp.qa_state ('qa-group-unfinished'), 'f1 a2 a3 -', 'the finalization assigns one event, and no more');
+-- The group holds exactly the limit of its one consumer, and is below its own limit. The work of the
+-- consumer is counted from this value on (consumer_queues_assign_waiting, consumers_confirm).
+CALL pg_temp.qa_group ('qa-bound', 'DLQ_RECOVERY');
+SELECT
+  pg_temp.qa_limit ('qa-bound', '{"consumer_unfinished": 1, "group_unfinished": 3}');
+CALL consumers_register ('qa-bound', 1000000000301);
+CALL pg_temp.qa_publish ('qa-bound', 2);
+SELECT
+  IS (pg_temp.qa_do ('qa-bound', 'confirm', 1, 1),
+    'ok',
+    'the only consumer confirms');
+SELECT
+  IS (pg_temp.qa_state ('qa-bound'), 'c1 -', 'a group below group_unfinished does not pass consumer_unfinished');
+CALL pg_temp.qa_group ('qa-bound-ongoing', 'DLQ_RECOVERY');
+SELECT
+  pg_temp.qa_limit ('qa-bound-ongoing', '{"consumer_ongoing": 1, "group_ongoing": 3}');
+CALL consumers_register ('qa-bound-ongoing', 1000000000301);
+CALL pg_temp.qa_publish ('qa-bound-ongoing', 2);
+SELECT
+  IS (pg_temp.qa_do ('qa-bound-ongoing', 'confirm', 1, 1),
+    'ok',
+    'the only consumer confirms its first event');
+SELECT
+  IS (pg_temp.qa_do ('qa-bound-ongoing', 'confirm', 1, 2),
+    '53400',
+    'a group below group_ongoing does not pass consumer_ongoing');
 -- A change of the limits.
 SELECT
   pg_temp.qa_limit ('qa-group-unfinished', '{"group_unfinished": 3}');
