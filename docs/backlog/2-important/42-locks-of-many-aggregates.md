@@ -9,6 +9,7 @@ connections (calculated). In a local test, 46 of 85 sessions with 1,009 locks ea
 
 - **Source:** [RFC 0057](../../canon/rfc/0057-consumers-that-die-with-work.md), "Result for the
   custom plans of the probe (2026-12-26)"
+- **Started:** 2026-12-26
 - **Next step:** Find each routine that reads `aggregates` with a generic plan, and count its locks
   with 100, 500 and 1,000 aggregates. Then compare a custom plan for these routines, a higher
   `max_locks_per_transaction`, and a documented limit for the number of aggregates.
