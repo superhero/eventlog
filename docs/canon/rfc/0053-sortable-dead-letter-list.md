@@ -1,9 +1,9 @@
 # RFC 0053: Sortable dead letter list
 
-2026-12-07 to 2026-12-21 · Developer and Claude Code · Outcome: option A built for the admin
+2026-12-07 to 2026-12-26 · Developer and Claude Code · Outcome: option A built for the admin
 portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
-groups comes first; stage 1 planned, not run; open items 1, 3 and 4 wait for the evidence and
-the developer
+groups comes first; the plan of stage 1 was revised before its first run (2026-12-26), not run;
+open items 1, 3 and 4 wait for the evidence and the developer
 
 ## Problem
 
@@ -470,11 +470,11 @@ lineage.
 
 - **F1 (fact).** The order of the read is not total. The key of `consumer_queues` is the
   group and the event ID, but the tie key of the read is the event ID only (`lineage/0083`,
-  lines 89 and 111). One event in two groups gives a tie on the aggregate, the root and the
+  the two order texts). One event in two groups gives a tie on the aggregate, the root and the
   event, and on the time when the two times are equal. The seed of `dead-letter-sort` has
   one queue row for each event, and its row check compares the event IDs only
-  (`qa/microbench.js`, lines 2593 and 2740 to 2753). pgTAP has no tie case. The portal shows
-  1000 rows of 1001 (`listLimit`, `src/portal/server/api.ts`, line 23).
+  (`deadLetterSeed` and `deadLetterReads` in `qa/microbench.js`). pgTAP has no tie case. The
+  portal shows 1000 rows of 1001 (`listLimit`, `src/portal/server/api.ts`).
 - **F2 (expectation, smoke gate line 4).** With an aggregate filter and no group filter,
   `consumer_queue_list_filters` (`lineage/0113`) makes a range on the aggregate and puts it
   first in the order. Then a time index cannot give the order. A candidate needs an equality
@@ -496,29 +496,36 @@ lineage.
 
 Each later stage gets its method in this RFC before its run.
 
-### Benchmark plan of stage 1 (set 2026-12-21, before the run; not run)
+### Benchmark plan of stage 1 (set 2026-12-21, revised 2026-12-26 before any run; not run)
+
+The text below is the revised plan. "Revision of the plan" gives each change and its reason.
 
 - **S1. Step.** A new step `dead-letter-history` in `qa/microbench.js`. The step
-  `dead-letter-sort` does not change: its seed checks exact counts. `SIZES` as for
-  `dead-letter-sort`, default 10.
+  `dead-letter-sort` does not change: its seed checks exact counts. `SIZES` is one size from 1
+  to 10 (millions of events), default 10. The step runs only when `STEP` names it. The step
+  pauses each job of pg_cron before its seed, and autovacuum is off on `log` and
+  `consumer_queues`.
 - **S2. Seed.** The seed of `dead-letter-sort`, with no change. Then tie rows, only for the
   cells of S4 with no group filter: the open list with no filter and with the large
   aggregate, and the handled list with no filter, the large aggregate and the small
   aggregate.
   - For each of these cells and each direction of the time order, the event at rank 1000
-    gets a queue row in two more groups. The rows have the same aggregate, dead-lettered
-    time, confirmed time and handled time. The tie covers ranks 1000 to 1002: the cut of the
-    portal (1000) and the cut of the read (1001).
+    gets a queue row in two more groups, from the groups 1 to 8. The large group and the small
+    group get no tie row. The rows have the same aggregate, dead-lettered time, confirmed time
+    and handled time. The tie covers ranks 1000 to 1002: the cut of the portal (1000) and the
+    cut of the read (1001).
   - In a cell with fewer than 2000 rows, the tie is at the middle rank.
     One tie then serves the two directions.
   - The seed makes the ties from the widest filter to the narrowest, each from the rows as
     they are then. If the ranks of an order are already one event in three groups, the seed
     adds no row.
   - The seed inserts the rows in descending group order, so the heap order is against the
-    tie-breaker. Then `VACUUM (FREEZE, ANALYZE)` one time.
+    tie-breaker. Then it makes the two indexes of S3, waits until no other session has a
+    snapshot, and runs `VACUUM (FREEZE, ANALYZE)` one time.
   - The seed check stops the run if the counts are not the base plus the tie rows, if a
-    handled row is not confirmed and dead-lettered, or if the tie ranks of an order (1000 to
-    1002, or the middle rank) are not one event in three groups.
+    handled row is not confirmed and dead-lettered, if the tie ranks of an order (1000 to
+    1002, or the middle rank) are not one event in three groups, or if a page of the two tables
+    is not all-visible after the vacuum.
 - **S3. Two indexes of the benchmark only, never in `lineage/`.** Each has a second term in
   its predicate that the built routine does not imply. Thus the built routine cannot use it,
   and the reference and the candidates run in one database, round by round (expectation,
@@ -543,18 +550,22 @@ Each later stage gets its method in this RFC before its run.
     `total_incremental_desc`. The last two are the built routine plus the group key, with the
     incremental sort on in the time branch.
   - Handled cells with a group filter (6): the five built designs and `index3`. With a group
-    filter, each candidate is the built text, so one candidate is sufficient to show no
-    regression.
+    filter, each candidate is the built text with the term of its index, so one candidate is
+    sufficient to show no regression.
   - Handled cells with no group filter (11): `dead_lettered`, `control`, `index2_ties` (the
     index with two keys and the built order: the proposal of the issue as written),
     `index2_incremental` and `index2_incremental_desc` (the index with two keys, and the
     group key by an incremental sort), `index3`, `index3_desc`, `index3_serial` and
     `index3_desc_serial` (the index with three keys, in the order time, event ID, group),
     and `merge` and `merge_desc` (F4). In each candidate, the aggregate filter is an equality.
+    The merge finds the groups with one index lookup for each group, and limits the merged rows
+    before the join with the log.
+  - In the cell of the small aggregate, `index2_ties` and the two merges get only the row check and
+    the plan, with no timed rounds: 8 designs have rounds. The merge reads 2.4 times the blocks of
+    the index forms there (see the local check), so it is not fit there when no index form is fit.
   - Not in the step, from the round times of run b: the built `_serial` designs and the built
     `dead_lettered_desc` in the three handled cells with no group filter. The records show
-    them not fit, and they cost about 22 to 26 minutes. If more time is necessary, remove the
-    two merge designs first (about 6 minutes).
+    them not fit, and they cost about 22 to 26 minutes at 14 rounds.
 - **S6. Row check,** before the timed rounds. The check compares the group and the event ID,
   in order, with a plain query: `ORDER BY` the time, the event ID and the group, each in the
   direction of the design, `LIMIT 1001`.
@@ -562,26 +573,56 @@ Each later stage gets its method in this RFC before its run.
   - A built design and `index2_ties` must be equal on the event IDs, as now. The report
     records `total_order_equal` as true or false. This is the evidence for F1.
 - **S7. Plans,** as now, plus the names of the indexes, and whether the plan has a Sort or
-  an Incremental Sort.
+  an Incremental Sort. The control has its own plan, to prove equal work. `jit_ms` gives the
+  time of the JIT compiler in that one call. It is recorded and not judged.
 - **S8. Method.** The rounds of this RFC after smoke 4: the calls in two stages, a round of
-  1200 ms, a balanced order, 28 or 14 rounds, and the control from 0.98 to 1.02. The
-  environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
+  1200 ms, and a balanced order. A cell is valid only when all of these are true:
+  1. The median ratio of the control is from 0.98 to 1.02 (no change).
+  2. The 95 % interval of that median (`medianInterval` in `qa/pace-window.js`) is at most 0.04
+     wide, the width of the range.
+  3. The reference and the control have no throttled round (the throttle rule of runs a to c).
+  4. The control has the indexes and the sorts of the reference in its plan.
+
+  The rounds are whole sets of the balanced order: 44 for 11 designs, 32 for 8, 28 for 7 and 30 for
+  6, also when a call is slow. The median of an even number of rounds is the mean of the two middle
+  values. The environment: `CPUSET=4-6`, `CGROUP_PARENT=bench.slice` with the CPU reservation of SOP
   0019, no quota, 1 GiB. A report with `environment.problems` is not evidence. A run with
   the label `pinned` is not evidence.
-- **S9. Runs,** through the adapter, one step only, with the defaults of the adapter.
-  - Smoke, not evidence: `node .agents/qa/swarm.js micro dead-letter-history
-    rfc0053-history-smoke --sizes 1 --cpuset 4-6 --cgroup-parent bench.slice`. The gate:
-    1. Each control is in its range in all 11 cells.
+- **S9. Runs,** through the adapter, one step only. No other QA run is on sds-01: the receipt
+  must have `isolation.label` = `alone`.
+  - Smoke, not evidence:
+
+    ```sh
+    node .agents/qa/swarm.js micro dead-letter-history rfc0053-history-smoke --sizes 1 \
+      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 110
+    ```
+
+    The report judges gate lines 1 to 4 (`gate`). The gate:
+    1. Each cell is valid by S8, in all 11 cells.
     2. A round of the reference takes 800 ms or more.
     3. No built design uses an index of the benchmark. In the 8 earlier cells, the built
-       designs have the index and the sort method of the records.
-    4. The `index3*` designs read the index with three keys and have no Sort. The
-       `index2_incremental*` and `total_incremental*` designs have an Incremental Sort and no
-       full Sort. `index2_ties` reads the index with two keys.
-    5. From the round times, a run of size 10 ends in 110 minutes. If not, do not start run
-       a: the developer decides.
-  - Run a and run b: the same command with `--sizes 10`, and the names `rfc0053-history-a`
-    and `rfc0053-history-b`. Run c only by the rule of this RFC ("Runs").
+       designs have the index of the records, and a sort only where the records have one.
+    4. In the cells with no group filter, the `index3*` designs read the index with three keys
+       and have no sort. The `index2_incremental*` designs have an Incremental Sort and no full
+       Sort. `index2_ties` reads the index with two keys and has no sort. The `merge*` designs
+       read the index of `lineage/0147` and no index of the benchmark. In the cells with a
+       group filter, `index3` reads the index of `lineage/0147` with no sort. The
+       `total_incremental*` designs have an Incremental Sort and no full Sort in the open cells
+       with no group filter, and no sort in the open cells with one.
+    5. The minutes of the smoke (the adapter run) plus 60 are at most 140. If not, do not start
+       run a: the developer decides.
+  - Run a, then run b:
+
+    ```sh
+    node .agents/qa/swarm.js micro dead-letter-history rfc0053-history-a --sizes 10 \
+      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 165 \
+      --deadline 190
+    node .agents/qa/swarm.js micro dead-letter-history rfc0053-history-b --sizes 10 \
+      --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 165 \
+      --deadline 190
+    ```
+
+    Run c only by the rule of this RFC ("Runs"). All runs have the same commit.
   - The local form: `make bench-micro STEP=dead-letter-history SIZES=10 CPUSET=4-6
     CGROUP_PARENT=bench.slice OUTPUT=.agents/benchmarks/micro/<name>.json`. No new make
     target. `make help` and SOP 0006 get the step.
@@ -597,21 +638,103 @@ the six accepted cells (open: no filter, large group, small group, large aggrega
 large group, small group), at the same size, in the same run. The reference is the built
 routine in the same run (SOP 0006). A candidate never gives the limit. The recorded limits
 (57.8 ms in run a, 57.9 ms in run b, at `CPU=8`) stay as records. A read is fit only when it
-is below the limit of its run and below 57.8 ms. The report gives both verdicts.
+is below the limit of its run and below 57.8 ms. The report gives both verdicts. The fixed limit
+of 57.8 ms is a limit of size 10, so a report of another size gives only the first verdict.
 
 **Comparison.** The ratio to the reference, round by round. Two designs are equally fit when
 the p25 to p75 of their ratio includes 1.00.
 
-**Environment.** RFC 0061 changed the environment to reserved CPUs with no quota. The record
-in that environment is `micro/isolation-accept-dead-letter-sort.json`: size 1, 57 minutes,
-8 of 8 controls valid. No record of size 10 exists in that environment.
+**What each result decides.** Set before the runs. A form is `index2_incremental`, `index3`,
+`index3_serial` or `merge`, with its two directions. A form is fit in a cell when its two
+directions are fit there in the two valid runs of size 10. `index2_ties` is not a form when its
+order is not total.
 
-**Estimate (RFC 0064).**
+| Result                                                              | Decides                                                                                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| The gate of the smoke passes                                        | Run a starts.                                                                                                                              |
+| A gate line fails                                                   | No run a. Find the cause, and write it and the change here first.                                                                          |
+| `total_order_equal` is false for a built design or `index2_ties`    | F1 is confirmed: the order needs the group key.                                                                                            |
+| `index2_incremental` or an `index3` form is fit with no filter      | The timeline is possible with an index. S10 (the write cost) is next.                                                                      |
+| `merge` is fit with no filter                                       | The timeline is possible with no new index, at 10 groups. Its cost for more groups is not measured: measure it before a choice of `merge`. |
+| No form is fit with no filter                                       | No timeline with these designs. The fallback, option A, goes to the developer.                                                             |
+| A form is fit with no filter, but not in a cell with an aggregate   | The developer decides if the timeline permits the aggregate filter without a group.                                                        |
+| `index3` is not fit in a cell with a group filter                   | An index makes the built reads worse. The index forms are not fit.                                                                         |
+| `dead_lettered_desc_serial` against `dead_lettered_desc`            | The missing part of open item 3: the descending order without workers.                                                                     |
+| `total_incremental*` against the built design of the same direction | If the total order costs time on the open list.                                                                                            |
 
-- Process time on `CPUSET=4-6`: no record. From the records, the smoke takes about 55 to 65
-  minutes. Run a and run b take about 65 to 90 minutes each. `make check` about 10 minutes,
-  2 runs. S10 and stages 2 and 3: unknown.
+The developer decides open items 1 and 3 with these results.
+
+**Environment.** RFC 0061 changed the environment to reserved CPUs with no quota. The records
+in that environment:
+
+| Report                                    | Size | CPUs   | Time    | Controls | Limit   |
+| ----------------------------------------- | ---- | ------ | ------- | -------- | ------- |
+| `isolation-accept-dead-letter-sort`       | 1    | `4-6`  | 57 min  | 8 of 8   | 3.54 ms |
+| `micro-full-dead-letter-sort-s1-...-22a`  | 1    | `4,12` | 57 min  | 8 of 8   | 3.43 ms |
+| `micro-full-dead-letter-sort-s10-...-22a` | 10   | `4,12` | 129 min | 8 of 8   | 87.9 ms |
+
+On `4,12`, one core, the start of the workers takes about 44 ms, not 29 ms, so the limit is
+higher. Do not compare a run on `4-6` with a run on `4,12`.
+
+**Estimate (RFC 0064).** From the records, for the runs on `4-6`:
+
+- The step has 2,728 design rounds of 1.2 s: 55 minutes. The three cells with a slow reference
+  add about 24 minutes at size 10, because 3 calls of 2.2 s are longer than a round.
+- In the cells with an aggregate, some candidates read 29,000 to 87,000 blocks in each call at size
+  10 (see the local check). On the workstation, such a call took 2.3 to 3.5 s, and the reference
+  3.1 to 3.8 s. On sds-01, the reference took 2.2 s, so these calls can add 25 to 50 minutes.
+- Smoke: about 60 to 65 minutes. Run a and run b: about 100 to 135 minutes each. `make check` about
+  10 minutes, 2 runs. S10 and stages 2 and 3: unknown.
 - AI work: 350k to 600k tokens.
+
+#### Revision of the plan (2026-12-26, before any run)
+
+The plan did not agree with the present code in some points, and RFC 0070 and RFC 0071 found
+causes of controls that were not valid. No limit that judges a result is less strict than before.
+
+| Change                                          | Reason                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event IDs and consumer IDs are `NUMERIC`        | Since `0470560` (2026-12-22). At the time of the plan, and in each report above, they were `UUID`. The read also returns the recorded time now. The indexes of S3 and the ties need no change. The records give the expected plans, not expected times, so gate line 3 compares the index and the sort, not the sort method. |
+| The limit of 57.8 ms stays                      | It was set before the runs, and the reference of each run gives its own limit with the present keys. A read must be below both.                                                                                                                                                                                              |
+| Jobs paused, a wait for snapshots, a check      | The sleep of a job holds a snapshot. A vacuum then cannot mark the new pages all-visible, and the work of a read can change in the run (RFC 0070). The step writes nothing after its vacuum, so each round reads the same rows.                                                                                              |
+| Whole sets of the balanced order                | 28 or 14 rounds are not whole sets for 11 or 6 designs (22 and 6 orders). Then the control follows some designs more often.                                                                                                                                                                                                  |
+| 44, 32, 28 and 30 rounds, never 14              | With 14 rounds, the interval of the control was up to 0.047 wide at size 10 (`handled_large_aggregate`, `4,12`). In a resample of the reference and the control of that cell as equal designs, 27 % of the runs are out of the range with 14 rounds and 6 % with 44. In runs a and b of 2026-12-12: 0 % with 44.             |
+| The width of the interval is a validity rule    | A control with a wide interval cannot be judged (SOP 0006).                                                                                                                                                                                                                                                                  |
+| Place in an index (RFC 0070, second cause)      | No change. It makes inserts cheaper, and the rounds only read. The reference and the control are the same call on the same rows.                                                                                                                                                                                             |
+| `total_incremental*` with a group filter        | The built order of these cells starts with the group. PostgreSQL removes the second group key, so the plan has no Incremental Sort. The first gate line 4 expected one.                                                                                                                                                      |
+| The merge limits its rows before the join       | The form of `lineage/0113` joins first. With 10 groups, that is 10,010 lookups in the log for 1,001 rows.                                                                                                                                                                                                                    |
+| Ties only in the groups 1 to 8                  | Then the cells with a group filter keep the rows of the seed.                                                                                                                                                                                                                                                                |
+| One size in each run, only when `STEP` names it | A second size would move the ranks of the first ties. A full micro run takes 8.2 hours without this step.                                                                                                                                                                                                                    |
+| The exact commands, and `alone`                 | The default load limit and timeout of the adapter are not sufficient. SOP 0019 refuses a comparison of "alone" with "with neighbors".                                                                                                                                                                                        |
+| Gate line 5: 140 minutes, not 110               | The rounds increased. The value sets only the start of run a, not the judgment of a result.                                                                                                                                                                                                                                  |
+
+#### Local check of the step (2026-12-26, not evidence)
+
+The step ran on the workstation with `CPU=4`, one set of rounds of 100 ms (a local change of the two
+values, not committed), and other load. The times and the controls are not evidence. The rows, the
+plans and the blocks do not depend on the load.
+
+- **Size 1:** no error in 11 cells. Gate lines 3 and 4 pass. Lines 1 and 2 fail, as short
+  rounds under load must do.
+- **Size 10:** no error in 11 cells, and gate lines 3 and 4 pass. The step took 105 minutes, and 63
+  of them were the small aggregate with 11 timed designs and 22 rounds. So that cell now has 8
+  timed designs. This change was made before any run on sds-01.
+- **The ties work:** `total_order_equal` is true for each design with the group key. It is false for
+  the built designs and `index2_ties` in the cells with no group filter, with one exception: at size
+  10 with no filter, the reference had another order than the control, which is the same call. So
+  the built order can change from call to call. The seed added 18 rows at size 1 and 20 at size 10.
+- **Blocks of one call at size 10,** handled list. The built read is `dead_lettered`:
+
+| Cell            | Built read | `index2_incremental` | `index3_serial` | `merge` |
+| --------------- | ---------- | -------------------- | --------------- | ------- |
+| No filter       | 104,945    | 5,020                | 5,012           | 14,155  |
+| Large aggregate | 104,952    | 6,484                | 6,477           | 29,040  |
+| Small aggregate | 104,961    | 35,844               | 35,869          | 86,702  |
+
+- **The small aggregate is the cell in doubt.** Each candidate reads the timeline until it has 1001
+  rows of the aggregate, 3 % of the rows.
+- **`merge` uses the JIT compiler** at size 10, because the planner expects about 100 groups and not
+  10. The compiler took 16 to 830 ms of a call under load. The other designs do not use it.
 
 ### Decision on the issue
 

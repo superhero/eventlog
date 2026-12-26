@@ -695,6 +695,11 @@ PERFORMANCE
                        tenth commit of a steady sequence of the 4, in 100
                        rounds (item 17, RFC 0061, a one-time probe); only
                        with STEP, and with CPUSET
+        dead-letter-history
+                       the handled dead letters of all groups in the order of
+                       the time: the built read against two indexes and a
+                       merge of the groups, with ties at the page cut
+                       (RFC 0053, stage 1); only with STEP, and alone
         pace-read      the admin read of the paces: the peak from the log
                        events, against the earlier read of the queue rows
                        and against statistics_read_events, on a log of 14
@@ -720,13 +725,15 @@ PERFORMANCE
       (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
       and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
       1.1 and idle-commit-4 about 0.7 (reserved CPUs, no CPU quota).
+      dead-letter-history about 65 with SIZES=1 and 100 to 135 with SIZES=10
+      (an estimate for CPUSET=4-6, RFC 0053).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
       ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
       SIZES sets the log sizes in millions of events (default 1,10): integers
-      from 1 to 10. pace-read takes one such size (default 10). For
-      idempotent-probe-plan, SIZES sets the numbers of other aggregates after
+      from 1 to 10. pace-read and dead-letter-history take one such size
+      (default 10). For idempotent-probe-plan, SIZES sets the numbers of other aggregates after
       0 (default 100,500,1000), and SIZES=0 runs only 0. For
       plv8-memory, SIZES sets the operations of each session in thousands
       (default 200): one integer from 1 to 1000. For instrument-idle and

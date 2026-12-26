@@ -21,6 +21,7 @@ import { memoryProblems } from './instrument-cost.js';
 import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { paceReadStep } from './pace-read.js';
+import { AGGREGATES as deadLetterAggregates, GROUPS as deadLetterGroups, deadLetterHistoryStep } from './dead-letter-history.js';
 import { idempotentProbePlanStep } from './idempotent-probe-plan.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName, spanChanges, spanCounters, withSiblings } from './environment.js';
@@ -112,6 +113,7 @@ const STEPS = {
   'backpressure-limits': 'the lifecycle of a queued event through the entry points, with the routines before the backpressure limits, with the lineage in a group with no limits, and with all limits in a group with 100 ongoing events (RFC 0069)',
   'backpressure-cost': 'the same lifecycle in a group with all limits: the first build of the limits, the same with one part of its cost less, the lineage, and stored counters (RFC 0069); only with STEP',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
+  'dead-letter-history': 'the list of the handled dead letters of all groups in the order of the time: the built read against two indexes and a merge of the groups, with a total order (RFC 0053, stage 1). Only when STEP names it, alone',
   'pace-read': 'the admin read of the paces: the peak from the log events, against the earlier read of the queue rows and against statistics_read_events, on a log of 14 days (RFC 0069). Only when STEP names it',
   'idempotent-probe-plan': 'the plan of the idempotent probe: the default plan cache against a forced generic plan and a statement form with a small estimate, with and without a large root in another aggregate, at different numbers of aggregates (RFC 0057). Only when STEP names it',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
@@ -126,7 +128,7 @@ const STEPS = {
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'pace-read', 'idempotent-probe-plan'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'dead-letter-history', 'pace-read', 'idempotent-probe-plan'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -159,6 +161,10 @@ const DEAD_LETTER_SIZES = selected.has('dead-letter-sort') ? deadLetterSizes(opt
 // The pace-read step has one size: the days of its seed end at the start of the run.
 const PACE_READ_SIZE = selected.has('pace-read') ? deadLetterSizes(option('--sizes') ?? '10') : [];
 if (PACE_READ_SIZE.length > 1) throw new Error('--sizes: the pace-read step takes one size');
+// The dead-letter-history step has one size too: a second one would move the ranks of its ties.
+const HISTORY_SIZE = selected.has('dead-letter-history') ? deadLetterSizes(option('--sizes') ?? '10') : [];
+if (HISTORY_SIZE.length > 1) throw new Error('--sizes: the dead-letter-history step takes one size');
+if (HISTORY_SIZE.length && selected.size > 1) throw new Error('--step: the dead-letter-history step runs alone, because it checks the exact rows of the queue');
 
 // The validator cache against find_function on every call, through the real validation
 // procedure, and the lookup alone: Map.get against find_function.
@@ -2746,8 +2752,6 @@ ORDER BY
 // letters, 1 % are handled, and the rest are finalized. One group has half of the rows, and
 // nine share the rest. One aggregate has 40 % of the rows. Five event names give many ties,
 // and the roots are almost unique. The dead-lettered time is not in the event order.
-const deadLetterGroups = Array.from({ length: 10 }, (_, index) => `qa-dl-g${index}`);
-const deadLetterAggregates = Array.from({ length: 20 }, (_, index) => `qa-dl-a${index}`);
 const deadLetterEvents = ['created', 'updated', 'paid', 'shipped', 'closed'];
 const deadLetterChunk = 1000000;
 const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGroups[0]], small_group: [null, deadLetterGroups[9]], large_aggregate: [deadLetterAggregates[0], null] };
@@ -2759,11 +2763,13 @@ const deadLetterDesigns = { dead_lettered: ['dead lettered', false], control: ['
   aggregate: ['aggregate', false], root: ['root', false], event: ['event', false], consumer_group: ['consumer group', false],
   dead_lettered_serial: ['dead lettered', false, true], aggregate_serial: ['aggregate', false, true], root_serial: ['root', false, true],
   event_serial: ['event', false, true], consumer_group_serial: ['consumer group', false, true] };
+// The text of the lineage routine. The database of the run has the build of the defaults (make
+// qa-build), so a copy has them too.
+const deadLetterSource = () => renderBuildSettings(readFileSync(new URL('../lineage/0083-consumer-queue-read-dead-letters.sql', import.meta.url), 'utf8'), loadSettings({ env: defaultsEnv }).values);
 // The copy of the lineage routine with no parallel workers. The rest of the routine is the same.
 const deadLetterSerialFunction = () =>
 {
-  // The database of the run has the build of the defaults (make qa-build), so the copy has them too.
-  const source = renderBuildSettings(readFileSync(new URL('../lineage/0083-consumer-queue-read-dead-letters.sql', import.meta.url), 'utf8'), loadSettings({ env: defaultsEnv }).values);
+  const source = deadLetterSource();
   const body = source.slice(source.indexOf('CREATE FUNCTION consumer_queue_read_dead_letters'), source.lastIndexOf('$$;') + 3);
   if (!body.includes('  SET enable_incremental_sort = OFF\n')) throw new Error('dead-letter-sort: the lineage routine changed; update its serial copy');
   return body.replace('CREATE FUNCTION consumer_queue_read_dead_letters', 'CREATE OR REPLACE FUNCTION qa_micro_dead_letters_serial')
@@ -4845,6 +4851,25 @@ WHERE
     await client.query("DROP FUNCTION qa_micro_dead_letters_serial;");
     deadLetterSort.dead_letter_sort = report;
   }
+  // The history of the handled dead letters of all groups (RFC 0053, stage 1): only when STEP names
+  // it. After each cell, a failed run keeps the report so far.
+  const history = {};
+  if (selected.has('dead-letter-history'))
+  {
+    await client.query(rootsReadFunction);
+    const throttledUsec = async () =>
+    {
+      const before = await readCounters();
+      return async () => counterDelta(before, await readCounters(), 'throttled_usec');
+    };
+    const { report, raw } = await deadLetterHistoryStep({ client, size: HISTORY_SIZE[0], source: deadLetterSource(), seed: to => deadLetterSeed(client, 0, to), planNumbers, balanced, throttledUsec,
+      checkpoint: (partial, rawSoFar) =>
+      {
+        checkpointed = { dead_letter_history: partial, raw: { dead_letter_history: rawSoFar } };
+      } });
+    history.dead_letter_history = report;
+    rounds.dead_letter_history = raw;
+  }
   // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
   // when STEP names them.
   const dueDrainReport = selected.has('due-drain') || selected.has('due-drain-pacer') || selected.has('due-read') || selected.has('due-read-vacuum')
@@ -5034,7 +5059,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...plv8MemoryReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...probePlan, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...history, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...plv8MemoryReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...probePlan, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;
