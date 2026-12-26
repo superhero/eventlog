@@ -630,6 +630,24 @@ with no limits set in the group. The consumers finalize with the new entry point
 385 and 405/s, so that the run can also give a closer value than the 344/s of before. The criteria and
 the signal limits do not change. A lower bound below 344/s is a regression to examine.
 
+#### Result with the consumer limits (2026-12-26)
+
+**The lower bound stays 344 events/s.** Run `sustainable-sweep-limits` (receipt `e4d2ad2e`), commit
+`b6a26f8`, 49 minutes, complete, no environment problem, no hold disturbed.
+
+| Hold (events/s)  | Result   | Finalizations/s | Finalization p99 | CPU of 2 | CPU for each event |
+| ---------------- | -------- | --------------- | ---------------- | -------- | ------------------ |
+| 284              | held     | 284.0           | 97 ms            | 0.94     | 3,318 µs           |
+| 344              | held     | 344.0           | 651 ms           | 1.35     | 3,917 µs           |
+| 365              | not held | 360.1           | 11,321 ms        | 1.77     | 4,838 µs           |
+| 344, second hold | held     | 344.0           | 508 ms           | 1.34     | 3,904 µs           |
+
+- The CPU for each event at 284 and 344/s is that of the run before RFC 0069 (3,338 µs, and 3,925
+  and 3,914 µs). So the new finalization has no measured cost here.
+- At 365/s only the backlog growth (1.30 %, limit 0.83 %) and the finalization p99 fail. The report
+  gives the limit `not known`, because the database is at 88 % of its CPUs, below the 90 % of the
+  rule. So the bound of this sweep is close: the limit is between 344 and 365/s.
+
 ## What stays open
 
 - Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
