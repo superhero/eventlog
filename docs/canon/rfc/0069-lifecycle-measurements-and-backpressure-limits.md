@@ -252,9 +252,25 @@ SQLSTATE 42501, and must call `consumers_finalize_with_retry`. In the SDK,
 | Plans, also with plans kept from an empty queue                             | `queue-plans-after-empty-analyze.sql`, the paths `limits: ...` and the settings of the two new routines                                 |
 | Many consumers and publishers, from notifications only                      | The probe, case 7                                                                                                                       |
 
+### Mutations (2026-12-26)
+
+Each mutation was made in a separate worktree, with
+`make check-integration ONLY=backpressure-limits`, and then removed. Each run failed.
+
+| Mutation                                                               | What found it                                                                                                                                                     |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No pass after a finalization                                           | `backpressure-limits.sql`, 5 tests, for example "the finalization of A assigns B"                                                                                 |
+| `consumer_queues_held` without its sort settings (in the same run)     | `queue-plans-after-empty-analyze.sql`, 3 tests: the plans of an empty queue, generic plans, and the settings                                                      |
+| `group_unfinished` leaves out the ongoing work                         | `backpressure-limits.sql`, 7 tests, for example "the confirmation frees no slot of group_unfinished"                                                              |
+| The confirmation counts with no group lock and no update of the limits | The probe, case 2: after the COMMIT of the first confirmation, the second was not refused                                                                         |
+| The pass does not update the row of the limits                         | The probe: a publication with an old snapshot did not fail                                                                                                        |
+| `group_unfinished` replaces the allowance of the pace                  | `backpressure-limits.sql`: "a free slot does not pass the pace" and the random transitions                                                                        |
+| The projection of `consumer group limited` runs a pass                 | `backpressure-replay.sql`: "the replay appends no event". The first form of the test did not find it, so the change of the limits in its history now assigns work |
+
 ### Benchmark: method and limits, set before any run (2026-12-26)
 
-No run exists. The run is on sds-01 with no other benchmark container (SOP 0019).
+No run on sds-01 exists. The run is there, with no other benchmark container (SOP 0019). The local
+runs below came after the method, and they changed no limit.
 
 **Step.** `backpressure-limits` in `qa/microbench.js`. One operation is one queued event through the
 public entry points: `log_insert_and_queue_with_retry`, `consumers_confirm_with_retry` and the
@@ -309,3 +325,24 @@ and it is not the result. The equivalent make command is
 | Storage  | none                      | below 1 GiB: estimate | unknown      |
 | Time     | none                      | unknown               | unknown      |
 | I/O      | none                      | unknown               | unknown      |
+
+#### Local runs: an indication only (2026-12-26)
+
+Two runs of `make bench-micro STEP=backpressure-limits` on the development machine, with other work
+on it (load 8 to 15 on 4 CPUs) and the default quota of 0.5 CPU for the database. They prove that the
+step works. They are not a result for L1 to L3. Each took 15 to 16 minutes, with a memory peak of
+113 MiB in the database container.
+
+| Ratio to `before` (median) | Run 1, commit `9380736` | Run 2, commit `dd713ae` |
+| -------------------------- | ----------------------- | ----------------------- |
+| `control`, item            | 1.004                   | 0.979                   |
+| `lineage`, item            | 1.037                   | 1.037                   |
+| `lineage`, publication     | 1.008                   | 0.996                   |
+| `lineage`, confirmation    | 1.023                   | 0.979                   |
+| `lineage`, finalization    | 1.146                   | 1.172                   |
+| `limited`, item            | 1.751                   | 1.515                   |
+
+Between the runs, the pass and the confirmation got a read of the limits before the update, and a
+pass counts only when work waits. The control of run 2 is outside L1. **L2 is at risk:** the
+finalization of a group with no limits costs more in both runs. It has one more routine call, builds
+the body in the database, and reads one key of the limits.
