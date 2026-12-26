@@ -66,29 +66,46 @@ CREATE FUNCTION qa_pace_read_log (days INTEGER)
 DECLARE
   first_day TIMESTAMPTZ := (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 0, days - 1)) AT TIME ZONE 'UTC';
   bound NUMERIC := event_id_lower_bound (first_day);
-BEGIN
-  RETURN QUERY WITH steps AS
+  paced TEXT[] := ARRAY
   (
     SELECT
-      p.consumer_group_name AS paced_group,
-      s.step_at,
-      s.step
+      p.consumer_group_name
+    FROM
+      consumer_group_paces AS p
+  );
+BEGIN
+  RETURN QUERY WITH listed AS
+  (
+    SELECT
+      l.recorded_at AS assigned_at,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names') AS group_name,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids') AS consumer_id
     FROM
       log AS l
-      CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids')) AS a (group_name, consumer_id)
-      INNER JOIN consumer_group_paces AS p ON p.consumer_group_name = a.group_name
-      CROSS JOIN LATERAL
-      (
-        VALUES (l.recorded_at, 1),
-          (l.recorded_at + pg_catalog.make_interval(secs => p.pace_seconds), -1)
-      ) AS s (step_at, step)
     WHERE
       l.event_id >= bound
       AND l.recorded_at >= first_day
       AND l.aggregate = 'system consumer coordination'
       AND l.event IN ('event queued', 'event assigned')
       AND l.event_body ? 'consumer_ids'
-      AND a.consumer_id IS NOT NULL
+      AND l.event_body -> 'consumer_group_names' ?| paced
+  ),
+  steps AS
+  (
+    SELECT
+      p.consumer_group_name AS paced_group,
+      s.step_at,
+      s.step
+    FROM
+      listed AS a
+      INNER JOIN consumer_group_paces AS p ON p.consumer_group_name = a.group_name
+      CROSS JOIN LATERAL
+      (
+        VALUES (a.assigned_at, 1),
+          (a.assigned_at + pg_catalog.make_interval(secs => p.pace_seconds), -1)
+      ) AS s (step_at, step)
+    WHERE
+      a.consumer_id IS NOT NULL
   ),
   windows AS
   (
@@ -141,24 +158,20 @@ DECLARE
   first_day TIMESTAMPTZ := (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') - pg_catalog.make_interval(0, 0, 0, days - 1)) AT TIME ZONE 'UTC';
   bound NUMERIC := event_id_lower_bound (first_day);
 BEGIN
-  RETURN QUERY WITH steps AS
+  RETURN QUERY WITH listed AS
   (
     SELECT
       p.consumer_group_name AS paced_group,
-      s.step_at,
-      s.step
+      p.pace_seconds AS paced_seconds,
+      l.recorded_at AS assigned_at,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names') AS group_name,
+      pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids') AS consumer_id
     FROM
       consumer_group_paces AS p
       INNER JOIN consumer_queues AS q ON q.consumer_group_name = p.consumer_group_name
       INNER JOIN aggregates AS r ON r.aggregate = 'system consumer coordination'
         AND r.root = q.event_id::TEXT
       INNER JOIN log AS l ON l.event_id = r.event_id
-      CROSS JOIN LATERAL ROWS FROM (pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_group_names'), pg_catalog.jsonb_array_elements_text(l.event_body -> 'consumer_ids')) AS a (group_name, consumer_id)
-      CROSS JOIN LATERAL
-      (
-        VALUES (l.recorded_at, 1),
-          (l.recorded_at + pg_catalog.make_interval(secs => p.pace_seconds), -1)
-      ) AS s (step_at, step)
     WHERE
       (q.consumer_assigned_queued_event >= first_day
         OR q.consumer_assigned_queued_event IS NULL)
@@ -166,7 +179,22 @@ BEGIN
       AND l.recorded_at >= first_day
       AND l.event IN ('event queued', 'event assigned')
       AND l.event_body ? 'consumer_ids'
-      AND a.group_name = p.consumer_group_name
+  ),
+  steps AS
+  (
+    SELECT
+      a.paced_group,
+      s.step_at,
+      s.step
+    FROM
+      listed AS a
+      CROSS JOIN LATERAL
+      (
+        VALUES (a.assigned_at, 1),
+          (a.assigned_at + pg_catalog.make_interval(secs => a.paced_seconds), -1)
+      ) AS s (step_at, step)
+    WHERE
+      a.group_name = a.paced_group
       AND a.consumer_id IS NOT NULL
   ),
   windows AS

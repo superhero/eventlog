@@ -187,6 +187,11 @@ make bench-micro STEP=pace-read SIZES=1 OUTPUT=<file>    # smoke, not the result
 make bench-micro STEP=pace-read SIZES=10 OUTPUT=<file>   # the result
 ```
 
+**Change after the smoke run (2026-12-26), before the result.** At 1 million events, `log` took 1.78
+times `events` in the cell of three groups and 14 days, above P3. A function scan for each event
+expanded the two lists. Now both designs expand them in the select list, and `log` first drops the
+events that name no paced group. No limit changed.
+
 | Resource | Configured limit  | Expected peak    | Observed use |
 | -------- | ----------------- | ---------------- | ------------ |
 | CPU      | 0.5 CPU (default) | 0.5 CPU          | unknown      |
