@@ -22,7 +22,9 @@ import { backpressureDesigns, counterColumns, counterRoutines } from './backpres
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { paceReadStep } from './pace-read.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
-import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName } from './environment.js';
+import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName, spanChanges, spanCounters, withSiblings } from './environment.js';
+import { levels, windowFacts } from './job-interval.js';
+import { blockFacts } from './pace-window.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -3183,9 +3185,24 @@ ${measure}$micro$;`);
   // before its round, or the empty control index, so every round runs the same DDL. Every
   // design must return an allowance of 0, a full window, in every round, or the designs do not
   // count the same.
+  // Each design must also have the same table state in each round (RFC 0070, "Change of the method
+  // of pace-window"). A snapshot of another session, such as the sleep of the connection watcher,
+  // keeps the dead versions of the pace rows. Then the pages fill, and each operation of the row
+  // design reads up to 100 blocks and more, not 8, until autovacuum removes them. So the watcher
+  // and the other jobs are paused, and autovacuum is off on the two tables. The blocks that each
+  // operation reads in the table of the paces are in the report.
   const pace = {};
   if (selected.has('pace-window'))
   {
+    await pauseWatcher(client);
+    const paceJobs = (await client.query("SELECT\n  j.jobid\nFROM\n  cron.job AS j\nWHERE\n  j.active;")).rows.map(row => row.jobid);
+    for (const jobid of paceJobs) await client.query("SELECT\n  cron.alter_job ($1, active => FALSE);", [jobid]);
+    for (const table of ['consumer_queues', 'consumer_group_paces']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    const paceBlocks = async () =>
+    {
+      await client.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
+      return Number((await client.query("SELECT\n  s.heap_blks_hit + s.heap_blks_read + s.idx_blks_hit + s.idx_blks_read AS blocks\nFROM\n  pg_catalog.pg_statio_user_tables AS s\nWHERE\n  s.relid = 'consumer_group_paces'::REGCLASS;")).rows[0].blocks);
+    };
     const paceGroup = (size, design) => `qa-micro-pace-${size}-${design}`;
     await client.query(paceProcedure);
     await client.query("SET session_replication_role = REPLICA;");
@@ -3205,6 +3222,7 @@ ${measure}$micro$;`);
     await client.query("SET plan_cache_mode = force_custom_plan;");
     for (const size of paceSizes) rounds[`pace_window_${size}`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     for (const size of paceSizes) rounds[`pace_window_${size}_throttled_us`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
+    for (const size of paceSizes) rounds[`pace_window_${size}_blocks`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     const allowances = Object.fromEntries(paceSizes.map(size => [size, {}]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
@@ -3219,12 +3237,15 @@ ${measure}$micro$;`);
         for (const size of paceSizes)
         {
           const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
+          const blocks = await paceBlocks();
           const before = await readCounters();
           const { microseconds, allowance } = (await client.query(call)).rows[0];
           const throttled = counterDelta(before, await readCounters(), 'throttled_usec');
+          const blocksEach = (await paceBlocks() - blocks) / paceOperations;
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
           if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled);
+          if (round >= 5) rounds[`pace_window_${size}_blocks`][design].push(blocksEach);
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -3246,11 +3267,14 @@ ${measure}$micro$;`);
       await client.query(`DROP INDEX ${paceIndex.name};`);
       // The measured rounds of each design with a quota pause in the timed span (null: no cgroup v2).
       const throttledRounds = Object.fromEntries(paceDesigns.map(design => [design, rounds[`pace_window_${size}_throttled_us`][design].some(value => value === null) ? null : rounds[`pace_window_${size}_throttled_us`][design].filter(value => value > 0).length]));
-      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
+      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, blocks_per_operation: blockFacts(rounds[`pace_window_${size}_blocks`]), plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
     }
     await client.query("RESET plan_cache_mode;");
     await client.query("RESET synchronous_commit;");
     await client.query("RESET session_replication_role;");
+    for (const table of ['consumer_queues', 'consumer_group_paces']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    for (const jobid of paceJobs) await client.query("SELECT\n  cron.alter_job ($1, active => TRUE);", [jobid]);
+    await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
   }
   // The batches and the shared checks (RFC 0052). Each kind has a control: its reference again.
   // The publications go to one consumer group with no consumer, so each event waits.
@@ -4130,6 +4154,11 @@ $seed$;`);
     const states = ['paused', 'control', 'alter_job', 'fixed_skip'];
     const shares = Object.fromEntries(states.map(state => [state, []]));
     const counts = Object.fromEntries(states.map(state => [state, []]));
+    // The span counters at each edge of a window give its frequency, so a run with two levels can
+    // show if the frequency separates them (RFC 0072, "Levels of job-interval"). They need CPUSET.
+    const windows = Object.fromEntries(states.map(state => [state, []]));
+    const runCpus = CPUSET ? withSiblings(CPUSET) : null;
+    const span = () => runCpus ? spanCounters(runCpus, { cgroupParent: CGROUP_PARENT }) : null;
     for (let repetition = 0; repetition < 8 + 1; repetition++)
     {
       for (const state of balanced(states, repetition))
@@ -4141,17 +4170,20 @@ $seed$;`);
         await new Promise(done => setTimeout(done, 3000));
         const opened = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS at;")).rows[0].at;
         const startCpu = await containerCpu(readCounters);
+        const startSpan = span();
         const startClock = process.hrtime.bigint();
         await new Promise(done => setTimeout(done, windowSeconds * 1000));
         const usage = await containerCpu(readCounters) - startCpu;
         const elapsed = Number(process.hrtime.bigint() - startClock) / 1000;
+        const facts = windowFacts(usage, elapsed, spanChanges(startSpan, span()));
         const { runs } = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\nWHERE\n  d.jobid = $1\n  AND d.start_time >= $2;", [jobid, opened])).rows[0];
-        console.log(`job-interval row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${runs} runs`);
+        console.log(`job-interval row ${repetition}, ${state}: ${(usage / elapsed * 100).toFixed(3)} % of one core, ${runs} runs${facts.mean_frequency_khz === null ? '' : `, ${(facts.mean_frequency_khz / 1e6).toFixed(2)} GHz`}`);
         // The first repetition is a warm-up.
         if (repetition >= 1)
         {
           shares[state].push(usage / elapsed);
           counts[state].push(runs);
+          windows[state].push(facts);
         }
       }
     }
@@ -4159,8 +4191,8 @@ $seed$;`);
     await client.query("DROP PROCEDURE qa_micro_interval_skip;\n\nDROP PROCEDURE qa_micro_interval_run;\n\nDROP TABLE qa_micro_interval_last;");
     for (const id of others) await setJob(id, { active: true });
     await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
-    rounds.job_interval = { ...shares, runs: counts };
-    jobInterval.job_interval = { paused_share_median: at(shares.paused, 0.5), window_seconds: windowSeconds };
+    rounds.job_interval = { ...shares, runs: counts, windows };
+    jobInterval.job_interval = { paused_share_median: at(shares.paused, 0.5), window_seconds: windowSeconds, levels: Object.fromEntries(states.map(state => [state, levels(windows[state])])) };
     for (const state of states.filter(name => name !== 'paused'))
     {
       const net = shares[state].map((share, index) => share - shares.paused[index]);
