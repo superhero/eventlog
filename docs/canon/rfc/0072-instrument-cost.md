@@ -801,6 +801,24 @@ server:
 **Costs:** the time of a reset, of the first append after it, and of a new connection with its
 first append (20 times each); and the time of an append with each stand-in, in a balanced order.
 
+### Changes after the smoke runs (2026-12-26, before the first measured run)
+
+The smoke runs had `SIZES=2` and gave no slope. They caused these changes. No prediction and no
+limit changed.
+
+- **Consumers:** a consumer session does a quarter of the operations, with a quarter of the reset
+  interval (2,500 events). An event has 6 plv8 calls and an append has 2, so 50,000 events have
+  300,000 plv8 calls, and 200,000 appends have 400,000.
+- **Commits:** the logins of the step have `synchronous_commit = OFF`. The flush of the disk is not
+  part of the question.
+- **The guard of the method is not sufficient:** probe `commit_after_read` stopped the server with
+  the guard, because a transaction can call plv8 and have no ID. The probes now also have the reset
+  by the login (`client`), a second guard that permits only the first statement of a transaction
+  (`first`), and a transaction in one message of the simple protocol (`one_message`).
+- **Session lifetime of a consumer:** 10 cycles in which a consumer stops while work waits and starts
+  again as a new consumer. The step records the gap, the errors, and that each event is finalized
+  and none is a dead letter.
+
 ## Not measured
 
 Written before the runs:

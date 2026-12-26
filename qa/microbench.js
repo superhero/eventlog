@@ -15,6 +15,7 @@ import { pauseWatcher } from './watcher.js';
 import { dueCells, dueDrain } from './due-drain.js';
 import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
+import { plv8Memory } from './plv8-memory.js';
 import { instrumentStep } from './instrument-steps.js';
 import { memoryProblems } from './instrument-cost.js';
 import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
@@ -114,13 +115,14 @@ const STEPS = {
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
   'due-read-vacuum': 'due-read with autovacuum on for consumer_queues, to show if it removes the cost of the assigned index entries (RFC 0062, diagnostic). Only when STEP names it',
   'plv8-threads': 'the threads and the memory of a plv8 connection: the tasks and the memory of each server process before and after one call, with no plv8, with plv8 alone, after one write, and with plv8.v8_flags, at 1, 10 and 100 connections (RFC 0068). Only when STEP names it. It needs MAX_CONNECTIONS=130 or more',
+  'plv8-memory': 'the growth of the memory of a real writer and a real consumer session through the SDK, against the plv8 calls of each operation, with controls, and the cost and the correctness of the options that limit it (RFC 0072). Only when STEP names it',
   'instrument-idle': 'the cost of each read of the counters in an idle database: none, a control, and 20 reads of the host, sql or exec collector or of the span counters in a window of 20 s (RFC 0072). Only when STEP names it. It needs CPUSET',
   'instrument-busy': 'the cost of each read of the counters while the database validates bodies with the cached validator: none, a control, and 40 reads of each collector or of the span counters in a window of 8 s (RFC 0072, "Rules of stage 2"). Only when STEP names it. It needs CPUSET',
   'idle-commit': 'the first commit after an idle span of 250 ms against the tenth commit of a steady sequence, in 200 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'pace-read'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'pace-read'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -131,6 +133,7 @@ if (unknown.length || !requested.length)
 }
 const selected = new Set(requested);
 if (NEIGHBOR && !selected.has('instrument-idle') && !selected.has('instrument-busy')) throw new Error('--neighbor: only the steps instrument-idle and instrument-busy have a neighbor');
+if (selected.has('plv8-memory') && option('--sizes') !== null && SIZES.length !== 1) throw new Error('--sizes: the step plv8-memory takes one number of thousands of operations, from 1 to 1000');
 // The log sizes of the dead-letter-sort step and the pace-read step, in millions of events (SIZES=...): integers from
 // 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
 const deadLetterSizes = value =>
@@ -4762,6 +4765,8 @@ WHERE
   // The threads and the memory of a plv8 connection (RFC 0068). It runs last in this server, so
   // the processes of the other steps are gone.
   const plv8ThreadsReport = selected.has('plv8-threads') ? await plv8Threads({ uri: container.getConnectionUri(), admin: client, memoryGiB: limits.memoryGiB }) : {};
+  // The memory of a real session (RFC 0072). SIZES gives the operations of each session in thousands.
+  const plv8MemoryReport = selected.has('plv8-memory') ? await plv8Memory({ client, container, limits, operations: (option('--sizes') === null ? 200 : SIZES[0]) * 1000, balanced }) : {};
   // The cost of each instrument (RFC 0072), in the main server, before its end.
   const instrumentReport = {};
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
@@ -4931,7 +4936,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...plv8MemoryReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;

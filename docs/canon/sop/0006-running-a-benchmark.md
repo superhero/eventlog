@@ -246,6 +246,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      counts the tasks and reads the memory of each server process before and after one call,
      at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs
      no CPU list. Its rules are in RFC 0068.
+   - `plv8-memory` runs only when `STEP` names it. It reads `RssAnon` of the server process of a
+     writer and a consumer session through the SDK, against the plv8 calls of each operation, with
+     controls. It also measures the options that limit the growth. `SIZES` gives the operations
+     of each session in thousands (default 200). It gives sizes and ratios, so it needs no CPU
+     list. Its rules are in RFC 0072, "Memory of a real session".
    - `backpressure-cost` runs only when `STEP` names it. It compares the designs of the
      backpressure limits, and removes one part of their cost at a time. `SIZES` gives the number of
      ongoing events (default 100). Its rules are in RFC 0069, "Cost of the limits".
