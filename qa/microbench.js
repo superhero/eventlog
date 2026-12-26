@@ -3905,8 +3905,9 @@ $seed$;`);
     // Design w1 gets the settings of the lineage routine (search_path, jit), so the designs differ
     // only in their code. pg_get_functiondef gives them to design inout.
     const lineageSettings = (await client.query("SELECT\n  COALESCE(p.proconfig, '{}') AS settings\nFROM\n  pg_catalog.pg_proc AS p\nWHERE\n  p.oid = 'schedules_run(TEXT,TIMESTAMPTZ,NUMERIC)'::REGPROCEDURE;")).rows[0].settings;
+    // The function keeps the $$: a text as the replacement makes it one $.
     if (!scheduleRunW1.includes('\nLANGUAGE plpgsql\nAS $$')) throw new Error('schedule-skip: the head of design w1 changed: update the step');
-    const w1 = scheduleRunW1.replace('\nLANGUAGE plpgsql\nAS $$', `\nLANGUAGE plpgsql\n${lineageSettings.map(setting => `SET ${setting.slice(0, setting.indexOf('='))} = ${setting.slice(setting.indexOf('=') + 1)}\n`).join('')}AS $$`);
+    const w1 = scheduleRunW1.replace('\nLANGUAGE plpgsql\nAS $$', () => `\nLANGUAGE plpgsql\n${lineageSettings.map(setting => `SET ${setting.slice(0, setting.indexOf('='))} = ${setting.slice(setting.indexOf('=') + 1)}\n`).join('')}AS $$`);
     const designs = { w1, control: w1, inout: lineageRun };
     await client.query(scheduleRunProcedure);
     // Each design records the skip of a hit and no skip for a miss.
