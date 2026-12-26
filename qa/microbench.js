@@ -2620,9 +2620,9 @@ async function aggregatesReads(client, size, measuredRounds)
   for (const [signature, name] of [['aggregate_read_roots(TEXT,TEXT,BOOLEAN,INTEGER)', 'aggregate_read_roots'], ['aggregate_read_events(TEXT,TEXT,INTEGER)', 'aggregate_read_events']])
   {
     const { definition } = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [signature])).rows[0];
-    if ((definition.match(/\blog AS l\b/gu) ?? []).length !== 1 || !/\baggregates AS a\b/u.test(definition)) throw new Error(`${name} changed: update the aggregates step`);
+    if (!/\blog AS [a-z]\b/u.test(definition) || !/\baggregates AS a\b/u.test(definition)) throw new Error(`${name} changed: update the aggregates step`);
     const copy = name.replace('aggregate_', 'qa_aggregates_e_');
-    await client.query(definition.replaceAll(name, copy).replace(/\blog AS l\b/u, 'qa_aggregates_read_log AS l').replaceAll(/\blog AS f\b/gu, 'qa_aggregates_read_log AS f').replaceAll(/\baggregates AS a\b/gu, 'qa_aggregates_read_e AS a'));
+    await client.query(definition.replaceAll(name, copy).replaceAll(/\blog AS ([a-z])\b/gu, 'qa_aggregates_read_log AS $1').replaceAll(/\baggregates AS a\b/gu, 'qa_aggregates_read_e AS a'));
     await client.query(`REVOKE ALL ON FUNCTION ${copy} FROM PUBLIC;`);
   }
   // The roots of the largest aggregate, a typical root from the middle of the log, and the
