@@ -757,3 +757,140 @@ Decided by Claude Code, not reviewed by the developer.
   sequential scan of it (RFC 0073). The same 9,000 events took 80 s with this plan and 73 s with
   the index: one run each, in this order, on a loaded machine. That is not enough evidence for a
   change. The row of the pace has the same form, and was not measured.
+
+## Defaults of the limits: benchmark of the prefetch (question 8)
+
+Backlog item `backpressure-prefetch-benchmark`. Claude Code decided the points below. The developer
+did not review them, and can change each one. This method and its limits were written before any run,
+also before the local ones.
+
+### What question 8 can decide
+
+A consumer has a number of slots: the events that it can process at the same time. The database
+does not know this number (question 4). Thus no result gives a limit to a group that has no
+`consumer group limited`. The benchmark decides these three points:
+
+- **Unfinished:** the recommended configuration for a consumer with 4 slots. It has no unfinished
+  limit (up to 5 unfinished events, one of them a prefetch), or it has an unfinished limit of 4.
+- **Unconfirmed:** the value when the event leaves it out. It stays 1, or it becomes higher.
+- **Ongoing:** if the recommended configuration has an ongoing limit at the number of slots, or if
+  the consumer alone keeps to its slots, as today.
+
+### Designs
+
+Each consumer has 4 slots. A limit is for each consumer.
+
+| Design     | Limits of the group             | Most unfinished events | Role                                        |
+| ---------- | ------------------------------- | ---------------------- | ------------------------------------------- |
+| `none`     | None                            | 5, kept by the client  | The behavior with no limits                 |
+| `prefetch` | `unconfirmed` 1, `ongoing` 4    | 5                      | The candidate of issue #26                  |
+| `control`  | The same as `prefetch`          | 5                      | The noise                                   |
+| `strict`   | `unconfirmed` 1, `unfinished` 4 | 4                      | No event waits behind a full consumer       |
+| `deep`     | `unconfirmed` 4, `ongoing` 4    | 8                      | Shows if one prefetched event is not enough |
+
+`strict` has no `ongoing` limit: ongoing work is a part of the unfinished work, so it cannot pass 4.
+A second limit would only add its cost.
+
+**The client is the same in all designs.** It confirms an event only when it has a free slot, and
+starts the work after the confirmation returns. The work is a timer, so it uses no CPU. After the
+timer, the client finalizes the event. The slot is free when the finalization returns. The calls of
+one consumer go one after the other on its one connection, as SOP 0010 tells. The timers run at the
+same time. Thus a confirmation is never refused. A refusal (SQLSTATE 53400) is an error of the run.
+
+### Workloads
+
+They are opt-in, so no profile and no existing result changes. One group, and one consumer if the
+table does not tell another number.
+
+| Workload               | Processing time                   | Load                                        |
+| ---------------------- | --------------------------------- | ------------------------------------------- |
+| `prefetch-short-drain` | 20 ms                             | A backlog                                   |
+| `prefetch-slow-drain`  | 200 ms                            | A backlog                                   |
+| `prefetch-mixed-drain` | 8 of 10 with 20 ms, 2 with 200 ms | A backlog                                   |
+| `prefetch-short-open`  | 20 ms                             | 100 events in each second                   |
+| `prefetch-slow-open`   | 200 ms                            | 14 events in each second                    |
+| `prefetch-mixed-open`  | As `prefetch-mixed-drain`         | 45 events in each second                    |
+| `prefetch-mixed-pair`  | As `prefetch-mixed-drain`         | 90 events in each second, two consumers     |
+| `prefetch-paced`       | 20 ms                             | A backlog, and a pace of 100 in each second |
+
+- **No closed loop.** A writer that waits for the finalization publishes less when the consumer is
+  slow, so it hides the queue delay. Two loads replace it:
+  - **A backlog** (`drain`) is published before the start and never ends in the window. It gives the
+    highest use of the workers. The queue delay has no meaning there, because it only shows the
+    length of the backlog.
+  - **An open loop** (`open`) has arrivals at random times (Poisson) with a mean rate of 50 % to
+    70 % of `slots / mean processing time`. It gives the queue delay. The use of the workers has no
+    meaning there, because the rate sets it.
+- **Two consumers** are necessary for a fair result. With one consumer, a prefetched event has no
+  other place to go. With two, it can wait behind a full consumer while the other has a free slot.
+- **Random values.** The seed is `20261226` plus the number of the round. Each design of a round
+  gets the same arrivals and the same processing time for the event with the same number. The mixed
+  times are shuffled in blocks of 10, so each block has the same sum.
+- **Rounds.** Each repetition has two rounds: the designs in one order, then in the reverse order.
+  The next repetition starts with the next design. Three repetitions give 6 rounds. `prefetch-paced`
+  has one repetition, and no `control`, because no ratio judges it.
+- **One cell** is one design in one round, on a new copy of the seed. The backlog is published and
+  vacuumed before the start. The warm-up is 2 s (backlog) or 3 s (open loop). The window is 15 s or
+  20 s.
+
+### Values
+
+| Value              | Definition                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Use of the workers | The processing time that is in the window, divided by the window and the slots. It uses the declared times, so a late timer does not add to it   |
+| Throughput         | The finalizations that returned in the window, for each second                                                                                   |
+| Queue delay        | From the scheduled arrival to the return of the confirmation, for the arrivals in the window: p50, p95 and p99                                   |
+| Peaks              | The largest number of unconfirmed, ongoing and unfinished events at one time, from the coordination events in the log, in the order of their IDs |
+| Database CPU       | The CPU time of the database container in the window, for each finalization in it. With a backlog, it has no publication                         |
+| Largest window     | The largest number of assignments in one window of the pace (RFC 0035)                                                                           |
+
+For a backlog, the rules judge the use of the workers, not the throughput. The two values have the
+same meaning, but a count of slow events has a step of up to 4 events at each end of the window.
+
+### Rules
+
+Each ratio is the median of the ratios of the 6 rounds, with both designs in the same round. No
+limit changes after a run that it judges.
+
+| ID  | Rule                                                                                                                                                                                                                                                                                                                                                                   |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B1  | A workload is valid when the report has no environment problem, each cell has no flag, and all 6 rounds are complete. The flags: the generator above 90 % of one core, a timer or an arrival more than 5 ms late (p99), a backlog that ended, a backlog that did not reach the peak of its design, a database at its CPU quota, no CPU counters, fewer than 200 delays |
+| B2  | The control over `prefetch`: the use of the workers from 0.98 to 1.02, the database CPU from 0.95 to 1.05, and the p95 of the queue delay from 0.95 to 1.05 or at most 2.5 ms apart. Repeat a workload that fails B1 or B2 one time                                                                                                                                    |
+| B3  | No peak is above a limit that is set, in any cell. A design that breaks this is rejected, and it is a defect of the limits                                                                                                                                                                                                                                             |
+| B4  | `prefetch-paced`: no window of 1 s has more than 100 assignments, in any cell                                                                                                                                                                                                                                                                                          |
+| B5  | A **gain** of one design over another in one workload: 3 % more use of the workers, a p95 of the queue delay that is 10 % and 5 ms shorter, or 10 % less database CPU. A **loss** is the same in the other direction: a ratio of 0.97, of 1.10 and 5 ms, or of 1.10. A value on the limit counts                                                                       |
+
+**Decision.** It needs the seven workloads with no pace, each valid by B1 and B2, and B3 and B4.
+
+| Point       | Comparison             | Result                                                                    | Decision                                                                                                     |
+| ----------- | ---------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Unfinished  | `prefetch` to `strict` | No gain in any workload                                                   | An unfinished limit at the number of slots: the prefetched event gives nothing                               |
+|             |                        | A gain, and no loss                                                       | No unfinished limit                                                                                          |
+|             |                        | A gain and a loss                                                         | No unfinished limit as the default, as today. SOP 0010 tells when each of the two is better, with the values |
+| Unconfirmed | `deep` to `prefetch`   | A gain, and no loss                                                       | The value 1 gets a new review, with the values between 1 and 4                                               |
+|             |                        | All other results                                                         | The value stays 1                                                                                            |
+| Ongoing     | `prefetch` to `none`   | No loss of use or delay, and a CPU ratio of at most 1.50 in each workload | The recommended configuration has an ongoing limit at the number of slots                                    |
+|             |                        | All other results                                                         | No ongoing limit in the recommendation. SOP 0010 gives its cost                                              |
+
+The value 1.50 is the limit L3. If the unfinished limit is the decision, it also limits the ongoing
+work, so the recommendation needs no ongoing limit.
+
+### Limits of the method
+
+- The client and the database are on one host, so the network delay is almost zero.
+- One group, one or two consumers, 4 slots, and an almost empty log. The cost with much ongoing work
+  is in "Cost of the limits".
+- The consumers are in one process. A timer replaces the work, so the work has no database calls.
+
+### Commands and resources
+
+The commands come with the workloads. The host is sds-01, with no other run on the CPUs of the run
+(SOP 0019).
+
+| Resource | Configured limit                   | Expected peak                                     | Observed use |
+| -------- | ---------------------------------- | ------------------------------------------------- | ------------ |
+| CPU      | database `4,12`, no quota          | below 2 logical CPUs                              | unknown      |
+| RAM      | database 1 GiB                     | below 1 GiB                                       | unknown      |
+| Storage  | none                               | below 1 GiB: estimate                             | unknown      |
+| Time     | 2 hours for each run (the harness) | 1.5 hours, and 20 minutes with the pace: estimate | unknown      |
+| I/O      | none                               | unknown                                           | unknown      |
