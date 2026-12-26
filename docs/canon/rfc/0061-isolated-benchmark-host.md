@@ -308,10 +308,8 @@ the date that it names:
   item 9"). Decided on
   2026-12-24 (M21): the harness computes the class of a latency result and measures the disk
   ("Session of 2026-12-24: decision of M21, the disk of a latency result"). The latency smoke can
-  still fail while a WAL flush stalls. Its report then says so. Open: 10
-  read-history cells are `generator_limited` in each measurement of the reference, and 3 of them are
-  in the profile `quick`, so a quick compare gives no verdict for them ("Capacity reference R", item
-  `capacity-generator-limited-reads`).
+  still fail while a WAL flush stalls. Its report then says so. No cell
+  of the reference `main-2026-12-26` is `generator_limited` ("Generator work of a list read").
 - A permanent reservation (M12): no, a reservation for each session. Open: the install of the
   service of `qa/host/`. The facts for the decision: all other work then has 8 of 16
   threads, the CPU stall of the host was 3 to 7 % against 1.7 %, and a session needs root
@@ -1254,7 +1252,7 @@ measured other seeds.
 - `main-2026-12-25` (`b36805e`, seeds `a6e6e1bc`, class A, 44.7 minutes) is the reference for that
   commit only. The token of the notification channel changed the text of the seeds in
   `qa/capacity.js`, so `make bench-compare` refuses it for a later `main`.
-- **`main-2026-12-25b` is the reference of `make bench-compare` now:** `fd79b95` (tag
+- **`main-2026-12-25b` was the reference of `make bench-compare` until 2026-12-26:** `fd79b95` (tag
   `run/channel-token-reference`), seeds `1b76426e`, class A, 378 measurements, no environment
   problem, no template built, 44.6 minutes, receipt `c6aa53bb`. The receipt of its pilot
   `main-pilot-2026-12-25b` is `fba50484`. Against the pilot: 136 cells, 1 flagged (the timeouts of the
@@ -1280,6 +1278,22 @@ Decided by Claude Code, not reviewed by the developer. Backlog item
 - **Effect on a comparison.** The latency of a read no longer contains this conversion. Thus the
   read cells of an older report are not comparable, and the change needs a new reference. The new
   reference must also show that the flag `generator_limited` is away.
+
+### The reference after the limits and the read of the paces (2026-12-26)
+
+- **`main-2026-12-26` is the reference of `make bench-compare` now:** `db8e06d` (tag
+  `run/limits-and-paces-reference`), seeds `1b76426e`, 378 measurements, no environment problem, no
+  template built, 44.5 minutes, receipt `d3645b1d`. Its pilot `main-pilot-2026-12-26` built the 35
+  templates and took 65.6 minutes (receipt `0a4c0de8`).
+- **Against its pilot:** 136 cells, 1 flagged, 0 with no valid rate or CPU for each event. The flagged
+  cell is the statistics read at 4 writers: each call has a timeout, as in each earlier run
+  (RFC 0056).
+- **No measurement of P or R has the flag `generator_limited`.** The generator used at most 0.72 CPU,
+  and up to 1.05 in the reference before. The list reads now have 11 % to 17 % more reads for each
+  second in the cells that had the flag for `ongoing` and `unconfirmed`: for example, 4,367 and 4,828
+  with 2 and 4 writers, against 3,911 and 4,328. This is not a change of the database.
+- **Against `main-2026-12-25b`:** no cell is slower by the margin of 25 %. The 7 cells with the flag
+  in the old report have no verdict.
 
 ## Session of 2026-12-24: decision of M21, the disk of a latency result
 
