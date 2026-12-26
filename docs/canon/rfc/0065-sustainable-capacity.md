@@ -1,6 +1,6 @@
 # RFC 0065: Sustainable capacity
 
-2026-12-16 to 2026-12-23 · Developer and Claude Code · Outcome: Accepted as a definition; the
+2026-12-16 to 2026-12-26 · Developer and Claude Code · Outcome: Accepted as a definition; the
 rules of a parallel run and of the steady-state criteria are set before the pilot, the values
 come from the pilot at the new seeds, and the measured run held no rate
 
@@ -648,8 +648,211 @@ the signal limits do not change. A lower bound below 344/s is a regression to ex
   gives the limit `not known`, because the database is at 88 % of its CPUs, below the 90 % of the
   rule. So the bound of this sweep is close: the limit is between 344 and 365/s.
 
+## CPU and RAM profiles: the pilot matrix (method set 2026-12-26, before any run)
+
+Backlog item `cpu-and-ram-profiles`,
+[issue #11](https://github.com/superhero/eventlog/issues/11). The pilot shows that the matrix works,
+and proposes the larger stage. It is not a regression verdict, and it claims no capacity.
+
+### What the harness can do for a profile
+
+| Part                                     | On another profile                                                                                                                                                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROFILE=quick`, closed loop             | Runs on each CPU list and memory size. Nothing refuses it.                                                                                                                                                 |
+| Closed loop of the independent workloads | Runs, with up to 16 writers. `quick` includes them only when `ONLY` names them.                                                                                                                            |
+| Open loop (`RATES`)                      | Refused by `openRefusals`: S1 has limits for the pairs `4,12` and `5,13` only, S2 has a reference for 2 logical CPUs and 1 GiB only, and `CONTROL` must have 101.                                          |
+| `make bench-compare MODE=profile`        | Compares two closed-loop reports, when `VARY` names each condition that differs.                                                                                                                           |
+| The record of the profile                | Sufficient. `environment.allocation` has the CPU list in effect, the logical CPUs, the cores and the quota, `environment.start.database` the memory and swap limits, and `host_settings` the state of SMT. |
+
+**Change:** `PILOT=1` (`--pilot`) runs the open loop with no criterion, no signal limit and no S2
+reference (`openRules` in `qa/capacity-core.js`). The committed values do not change, and a run
+without `PILOT=1` is refused as before. Each pilot hold has the result `recorded`, not `held`, and
+the limit that its measures show: the generator, the database (90 % of its logical CPUs or more), or
+the connections or the storage (dropped arrivals). A pilot gives no lower bound.
+
+### Profiles
+
+sds-01 has the reservation `4-7,12-15`: cores 4 to 7, two threads each. Core 7 (`7,15`) is the
+generator of each run. No profile has a CPU quota.
+
+| Profile | CPUs        | Cores | Threads of each core | Logical CPUs | RAM   | Its use                                       |
+| ------- | ----------- | ----- | -------------------- | ------------ | ----- | --------------------------------------------- |
+| `c1m4`  | `4,12`      | 1     | 2                    | 2            | 4 GiB | The base of the cores.                        |
+| `c2m4`  | `4-5,12-13` | 2     | 2                    | 4            | 4 GiB | The second core.                              |
+| `c3m4`  | `4-6,12-14` | 3     | 2                    | 6            | 4 GiB | The largest profile of this reservation.      |
+| `t2m4`  | `4,5`       | 2     | 1                    | 2            | 4 GiB | One thread of each core. 12 and 13 stay idle. |
+| `c2m1`  | `4-5,12-13` | 2     | 2                    | 4            | 1 GiB | The RAM at a fixed CPU size.                  |
+| `c1m1`  | `4,12`      | 1     | 2                    | 2            | 1 GiB | The selected pair: the capacity reference.    |
+
+- **4 cores are open.** They need a wider reservation, and it has no approval.
+- **RAM:** only the first experiment, with fixed PostgreSQL settings (`shared_buffers` 128 MB). The
+  added memory is page cache. The harness cannot change the settings, so profile-tuned settings are
+  open.
+
+### Runs and order
+
+One run at a time, with sds-01 alone, all from one commit and one cache volume (`--cache profiles`),
+so each profile has the same seeds.
+
+| Stage | Run                                                                                                                                               | Order                                                     | Runs | Time of one run |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---- | --------------- |
+| S     | `quick` on `c1m4`. It builds the seeds, so its values do not count.                                                                               | first                                                     | 1    | 15 minutes      |
+| K     | Closed loop, `append-independent` and `lifecycle-independent`, 1, 4, 8 and 16 writers, windows of 15 s.                                           | the 6 profiles in the order of the table, then in reverse | 12   | 3 minutes       |
+| O     | Open-loop pilot, `lifecycle-independent`, 16 writers, a hold of 120 s at `0.5K` and one at `1.2K`, each after a warm-up of 60 s, with no control. | the order of the table                                    | 6    | 8 minutes       |
+| Q     | `quick`: each workload below 10,000,000 rows, one time, 1 and 4 writers, windows of 5 s.                                                          | the order of the table                                    | 6    | 11 minutes      |
+
+- **Total:** about 2.8 hours, serial. S, K and O take about 1.7 hours and are one cycle. Q takes
+  about 1.1 hours and is a second cycle (SOP 0020, "Limits").
+- **Source of the times:** the 82 `quick` cells of `main-2026-12-26` took 552 s, and the `quick`
+  seeds of its pilot 242 s. `cap21-p1-c5` took 164 s for 10 cells of 15 s. `cap21-p3-c5` took 6.5
+  minutes for 2 holds of 120 s. Each time has 1 minute more for the adapter. All sources are from
+  `4,12` with 1 GiB.
+- **`K` of a profile:** the highest rate of `lifecycle-independent` over the writer counts, each the
+  mean of the two K runs. The rates of O are `0.5K` and `1.2K`, rounded to an integer.
+- **Contention apart:** K and O have independent aggregates and groups. In Q, `append-distinct` and
+  `publish-distinct-groups` are independent. `append-shared` and the workloads with one group
+  (`publish-single-group`, `publish-history-*`, `lifecycle-history-*`) are contention workloads.
+
+### Commands
+
+Run them in bash, in the main tree after the merge of this change: the adapter reads the options
+from `qa/capacity-core.js` of that tree, and before the merge it refuses `--pilot`.
+
+```sh
+order="c1m4 c2m4 c3m4 t2m4 c2m1 c1m1"
+back="c1m1 c2m1 t2m4 c3m4 c2m4 c1m4"
+declare -A cpus=([c1m4]=4,12 [c2m4]=4-5,12-13 [c3m4]=4-6,12-14 [t2m4]=4,5 [c2m1]=4-5,12-13 [c1m1]=4,12)
+declare -A ram=([c1m4]=4 [c2m4]=4 [c3m4]=4 [t2m4]=4 [c2m1]=1 [c1m1]=1)
+reports=.agents/benchmarks/capacity
+run() { # run <stage> <profile> <options>
+  local name=profile-$1-$2 profile=$2; shift 2
+  node .agents/qa/swarm.js bench "$name" --profile quick "$@" --memory "${ram[$profile]}" \
+    --cpuset "${cpus[$profile]}" --runner-cpuset 7,15 --cgroup-parent bench.slice --cache profiles
+}
+closed="--only append-independent,lifecycle-independent --writers 1,4,8,16 --seconds 15"
+
+# S
+run s c1m4
+# K
+for p in $order; do run k1 $p $closed || break; done
+for p in $back; do run k2 $p $closed || break; done
+# O
+rates() { # the two rates of a profile, from its two K reports
+  jq -rs '[.[].curves[] | select(.workload == "lifecycle-independent").points[]] | group_by(.writers)
+    | map(map(.median_committed_events_per_second) | add / length) | max
+    | "\(. * 0.5 | round),\(. * 1.2 | round)"' "$reports/profile-k1-$1.json" "$reports/profile-k2-$1.json"
+}
+for p in $order; do
+  run o $p --only lifecycle-independent --writers 16 --rates "$(rates $p)" --warm-seconds 60 \
+    --hold-seconds 120 --pilot || break
+done
+# Q
+for p in $order; do run q $p || break; done
+
+# The comparisons, for k1, k2 and q
+compare() { make bench-compare MODE=profile VARY=$1 REFERENCE=$reports/$2.json REPORT=$reports/$3.json; }
+for s in k1 k2 q; do
+  compare logical_cpus,cores profile-$s-c1m4 profile-$s-c2m4
+  compare logical_cpus,cores profile-$s-c1m4 profile-$s-c3m4
+  compare cores profile-$s-c1m4 profile-$s-t2m4
+  compare logical_cpus profile-$s-t2m4 profile-$s-c2m4
+  compare memory_bytes profile-$s-c2m4 profile-$s-c2m1
+  compare memory_bytes profile-$s-c1m4 profile-$s-c1m1
+done
+```
+
+### Validity
+
+- **V1, environment.** Exit 0, status `complete`, no `environment.problems`, the label `reserved` at
+  the start and the end, and the generator on `7,15` with the label `reserved`.
+- **V2, profile.** `environment.allocation` has the CPU list, the logical CPUs and the cores of the
+  table, and no quota. `memory_max` is the RAM of the table.
+- **V3, same work.** The runs have the same commit, seed version and image ID.
+  `cache.templates_built` is empty in Q.
+- **V4, alone.** The receipt has the label `alone`, and the neighbor CPU share is at most 0.05
+  (RFC 0061, R5).
+- **V5, heat.** More than 5 package throttle events for each minute give the mark `hot`. The run
+  stays valid, but its rates are lower bounds, and its CPU times and latencies are upper bounds.
+- **V6, cells.** The flags of a cell make its metrics not valid (SOP 0006, step 6). An O hold with a
+  flag is not used. `drain_abandoned` is permitted at `1.2K`, because it shows the overload.
+- **V7, repeat.** The two K runs of a profile must give rates at the writer count of `K` that differ
+  by at most 10 % (the known spread between runs, SOP 0006). If not, that profile has no scaling
+  factor.
+
+### Reading
+
+- **Limit of a K cell:** the database at 90 % of its logical CPUs or more, the generator with a
+  generator flag, else not known. When the limit at `K` is not the database, `K` is an observed
+  rate, and the 16 writers can be the limit. The hold at `1.2K` then shows if the database accepts
+  more.
+- **Cores:** the factor is `K` of the profile divided by `K` of `c1m4`. Give the same factor for
+  `append-independent`.
+- **Threads:** `t2m4` against `c1m4` compares two cores with one core, at 2 logical CPUs each.
+  `c2m4` against `t2m4` gives the gain of the second threads.
+- **RAM:** `c2m1` against `c2m4`, and `c1m1` against `c1m4`. Give the limit events, the reclaim, the
+  refaults, the memory and I/O pressure and the cgroup I/O of the two runs with each difference.
+- **A difference in K** counts only when each of the two runs of one profile is on the same side of
+  each run of the other, and the means differ by more than 10 %. **A difference in Q** is one
+  sample, so it is only a lead: name a cell when it differs by more than 25 %.
+- **Frequency:** work on another core changes the frequency of the package, and with it the CPU time
+  (RFC 0072, "Levels of job-interval"). More busy cores can lower the turbo, and an idle package is
+  slow for rare work. So give `environment.span.mean_frequency_khz` of each run. When two runs
+  differ by more than 5 %, compare the CPU time multiplied by the frequency, not the CPU time alone.
+  The report has one mean for a run, not for a cell, so this is an approximation. Do not compare the
+  CPU time of the cells with 1 writer or of the holds at `0.5K` between profiles as a cost of the
+  code.
+
+| Result                                            | It says                                                                                 | It cannot say                                                                                                 |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| A factor of the cores, with the database as limit | How the closed-loop rate of independent work changes with the cores of this host.       | The capacity of a machine or a cloud instance with that number of cores, or a factor for 4 cores.             |
+| The four rates of a hold (`0.5K`, `1.2K`)         | What the database does at that offered rate for 120 s, and what limits it.              | A sustainable rate: a hold is shorter than 600 s, and no criterion applies.                                   |
+| A contention cell with no gain on more cores      | The lock, and not the CPU, can be the limit of that workload.                           | The cause, without the waits.                                                                                 |
+| No difference between 1 and 4 GiB                 | These data sizes (at most about 0.8 GB for each database) do not show the memory limit. | That 1 GiB is sufficient for a larger history.                                                                |
+| A difference between 1 and 4 GiB                  | The limited memory costs time at these sizes, when the I/O and the pressure agree.      | That each read was from the disk. A page of an earlier run can be in the host cache and not count (RFC 0071). |
+
+The report has the PostgreSQL buffers of the list reads only, and `anon` for all processes together,
+not the plv8 memory of each process. `pg_stat_io` is not in it. A RAM result that needs them is work
+of the larger stage.
+
+### Stop rule
+
+1. Examine V1 to V6 after each stage. A run that fails V1 to V4 gets one new run, with `r` after its
+   stage (`run k1r c2m4 $closed`). The first report stays, and the new one takes its place in the
+   calculations. When the new run also fails, stop the matrix, and record the cause.
+2. An OOM kill, or a `generator_limited` cell at `K`, stops the runs of that profile, with no
+   new run. The other profiles continue.
+3. Stop a cycle at 2 hours of process time (SOP 0020), and give the runs that are not done.
+4. Do not change a rule, a rate rule or a limit after the first run. Do not add a profile.
+
+### Outcome of the pilot
+
+The matrix works when each profile has its valid K, O and Q reports. The record gives, for each
+profile: the four rates of the holds, the limit of each run, the effective limits, the frequency and
+the measured time. It then proposes the larger stage to the developer, by these rules:
+
+- **Cores:** keep only the profiles whose factor differs from that of the smaller one by the rule of
+  K.
+- **RAM:** add the history workloads of 10,000,000 rows (6.2 to 6.8 GB each, larger than each RAM
+  size), and the profile-tuned settings when the limit is the memory.
+- **Sustainable rate:** for each profile that the developer selects, a full pilot of this RFC (holds
+  of 600 s, quiet controls, S1 to S4), then committed values for that profile.
+- **4 cores:** only with the approval of a wider reservation.
+
+A profile with a CPU quota needs a change first: `limitOf` divides by the logical CPUs, not by the
+quota.
+
+### Not verified
+
+- No run on sds-01 exists for this method. On the workstation, `PILOT=1` ran at 40 and 2,000
+  events/s with a quota and no CPU list, and the closed loop and the comparison ran at 1 and 4 GiB.
+  These runs show the mechanics only.
+- A pilot with a CPU list passed its refusals there, but the start gate stopped it, because the CPUs
+  were busy. So no hold ran on a CPU list.
+
 ## What stays open
 
+- The runs of the pilot matrix, the profile with 4 cores and the profile-tuned PostgreSQL settings
+  (backlog item `cpu-and-ram-profiles`).
 - Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
   (backlog item `queue-plan-steady-cost`).
 - The compare of reports from different profiles (issue #14) is a separate topic.

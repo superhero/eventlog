@@ -1,40 +1,45 @@
 As the developer of this project, I want the capacity and the latency of the current code on
 a matrix of CPU and RAM profiles, so that a result is not bound to one size of the database.
 
-Now the capacity benchmark has one default profile of 0.5 CPU and 1 GiB. No target runs a
-matrix of profiles. The capacity reference of main (RFC 0061, "Capacity reference R",
-2026-12-23, class A) gives one reference size, not a matrix.
+Now the pilot matrix has its method and its commands (RFC 0065, "CPU and RAM profiles"), and no
+run. The capacity reference of main (RFC 0061, "Capacity reference R", 2026-12-23, class A)
+gives one reference size, not a matrix.
 
 - **Source:** [RFC 0065](../../canon/rfc/0065-sustainable-capacity.md),
   [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md),
   [issue #11](https://github.com/superhero/eventlog/issues/11)
-- **Approval:** needs the developer's approval of a wider reservation on sds-01 for the
-  profile with 4 cores, or the developer drops that profile.
-- **Next step:** Run the pilot matrix with `make bench PROFILE=quick` on the reserved CPUs,
-  and propose the workloads of the larger stage.
-- **Done when:** one report for each pilot profile exists, with the four rates of RFC 0065,
+- **Started:** 2026-12-26
+- **Approval:** the pilot needs none. The profile with 4 cores is open: it needs the developer's
+  approval of a wider reservation on sds-01, or the developer drops it.
+- **Next step:** Merge the change, then run the stages S, K and O of RFC 0065, "CPU and RAM
+  profiles", in one cycle, and Q in a second one. Then propose the larger stage.
+- **Done when:** each of the 6 pilot profiles has its reports, with the four rates of RFC 0065,
   the limit of each run and the effective limits, and the developer accepted the next stage.
 - **Estimate:**
-  - Process time: 20 minutes, and runs that are unknown.
+  - Process time: 3.1 hours serial, in two cycles.
     - `make check`: about 10 minutes (RFC 0064), 2 runs.
-    - `make bench PROFILE=quick` on sds-01: unknown, 1 run for each pilot profile.
+    - S, the seeds: 15 minutes, 1 run.
+    - K, the closed loop of independent work: 3 minutes, 12 runs.
+    - O, the open-loop pilot: 8 minutes, 6 runs.
+    - Q, `PROFILE=quick`: 11 minutes, 6 runs. The sources are in RFC 0065.
   - AI work: 200k to 400k tokens.
 
-| Resource | Configured limit    | Expected peak | Observed use |
-| -------- | ------------------- | ------------- | ------------ |
-| CPU      | 1, 2 or 4 cores     | the profile   | unknown      |
-| RAM      | 1 or 4 GiB          | the profile   | unknown      |
-| Storage  | none                | unknown       | unknown      |
-| Time     | 3600 s for each run | unknown       | unknown      |
-| I/O      | none                | unknown       | unknown      |
+| Resource | Configured limit            | Expected peak                           | Observed use |
+| -------- | --------------------------- | --------------------------------------- | ------------ |
+| CPU      | 1, 2 or 3 cores, no quota   | the profile, and below 1 CPU for `7,15` | unknown      |
+| RAM      | 1 or 4 GiB, generator 2 GiB | the profile                             | unknown      |
+| Storage  | none, 50 GiB free           | about 10 GB in the volume `profiles`    | unknown      |
+| Time     | 3600 s for each run         | 15 minutes                              | unknown      |
+| I/O      | none                        | unknown                                 | unknown      |
 
 Notes:
 
-- **Pilot matrix:** 1, 2 and 4 cores; 1 and 4 GiB. First the cores at 4 GiB, then the RAM at a
-  fixed CPU size, then selected pairs. Then a larger stage with the history workloads.
-- **Conflict:** `bench.slice` has four cores (4-7,12-15), and the runner needs one of them
-  (core 7). So the largest profile on this reservation is 3 cores. The profile with 4 cores
-  needs a wider reservation.
+- **Pilot matrix:** 1, 2 and 3 cores with 4 GiB, 2 cores with one thread each and 4 GiB, and 1 and 2
+  cores with 1 GiB. Then a larger stage with the history workloads.
+- **4 cores, open:** `bench.slice` has four cores (4-7,12-15), and the generator needs one of them
+  (core 7). So the largest profile on this reservation is 3 cores.
+- **Open for the larger stage:** the PostgreSQL settings tuned to the profile. The harness has no
+  option for them.
 - **CPU:** label the topology and the effective limits of each run: one thread of each core,
   or both threads, and a quota or no quota. Logical CPUs, quotas and cores are not the same
   unit. Where it is possible, compare one thread of each core with both threads of each core.
@@ -47,10 +52,10 @@ Notes:
   buffers and the plv8 process memory. PostgreSQL I/O
   counters cannot tell a cache hit of the operating system from a disk read, so compare them
   with the counters of the operating system.
-- **Pilot values:** the committed values of RFC 0065 (`qa/capacity-core.js`) are from one pilot
-  of one profile: the database on `4,12` (2 logical CPUs, no quota, 1 GiB), the generator on
-  `5,13`, and `bench.slice`. Each profile needs its own pilot values. `openRefusals` refuses a
-  run whose CPU pairs, profile or slice do not match them.
+- **Pilot values:** the committed values of RFC 0065 (`qa/capacity-core.js`) are from one profile:
+  the database on `4,12` with 1 GiB, and the generator on `5,13`. `openRefusals` refuses a
+  measured run on another profile. `PILOT=1` runs it with no committed value, and gives no
+  verdict. A sustainable rate of a profile needs its own full pilot and its own committed values.
 - **Saturation:** 4 writers can be below saturation on a larger profile. Use the open-loop
   generator of RFC 0065. Report the append, assignment and completed lifecycle rates apart,
   with the latency, the backlog, the errors, the CPU for each event, the memory and the I/O.
