@@ -1,7 +1,8 @@
 # RFC 0071: Memory calibration
 
 2026-12-22 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is I/O-sensitive).
-S is memory-sensitive by R5, with neighbors, cause not shown
+S is memory-sensitive by R5, but two causes that are not the memory size explain it. L is
+inconclusive. New rules for L, S and a cell of 10,000,000 rows (2026-12-26), not run yet
 
 ## Job
 
@@ -444,3 +445,244 @@ list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`
 | Storage  | none                            | `/var/lib/docker` free 498 to 530 GiB (receipts), MemAvailable 53.2 to 54.9 GiB |
 | Time     | 30 minutes each run             | 602 s at most                                                                   |
 | I/O      | none                            | L at 1 GiB: 30.5 GB read and 32.4 GB written at most                            |
+
+## Follow-up (2026-12-26): causes, changes and rules, before any run
+
+Backlog item `memory-calibration-follow-up`. Everything in this section is from before the first run
+of the new sets. No limit changed: the control range, r, n and R1 to R5 are as above.
+
+### Why the batch control of L fails
+
+The table gives each recorded run of `aggregates`. "Interval" is the 95 % interval of the median
+from the ranks of the 40 round ratios (`medianInterval`). `micro-full` is the pilot, a run alone.
+
+| Run                                 | Memory | Batch control | Interval       | Single control | Interval       |
+| ----------------------------------- | ------ | ------------- | -------------- | -------------- | -------------- |
+| `micro-full-aggregates-2026-12-22a` | 1 GiB  | 1.001         | 0.971 to 1.027 | 1.004          | 0.992 to 1.032 |
+| `mem-l-a1`                          | 1 GiB  | 0.983         | 0.944 to 1.012 | 1.009          | 0.997 to 1.026 |
+| `mem-l-a1r`                         | 1 GiB  | 1.003         | 0.964 to 1.033 | 1.012          | 1.006 to 1.040 |
+| `mem-l-a2r`                         | 1 GiB  | 1.007         | 0.977 to 1.047 | 0.999          | 0.982 to 1.020 |
+| `mem-l-b1`                          | 4 GiB  | 0.978         | 0.955 to 1.018 | 1.018          | 1.003 to 1.024 |
+| `mem-l-b1r`                         | 4 GiB  | 0.978         | 0.943 to 1.049 | 1.020          | 0.989 to 1.039 |
+| `mem-l-b2r`                         | 4 GiB  | 0.975         | 0.948 to 1.023 | 1.002          | 0.983 to 1.026 |
+
+| Possible cause                                      | Evidence                                                                                                                                                                                                                                   | Verdict                                       |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| Too few and too short rounds                        | A batch round of `none` takes 0.33 s. Each batch interval contains 1, and each is 0.056 to 0.106 wide. The allowed range is 0.04 wide. So the step cannot judge a control of 2 %, at 1 GiB or 4 GiB.                                       | proved                                        |
+| Order of the designs                                | The designs ran in a cycle, so the control always ran directly after `none`, and a batch round of `none` always after `e`. The single control is 1.3 % slow over 4 runs at 1 GiB, and 1.1 % at 4 GiB (ratio of the medians, p below 0.02). | a small real difference; the order is likely  |
+| Memory size                                         | The two designs work on a table of about 12 MB, which fits in `shared_buffers`. The three batch controls at 4 GiB are low, but a swap test of the pairs gives p = 0.06 to 0.29.                                                            | not proved                                    |
+| Dead versions and snapshots (RFC 0070, first cause) | `none` and its control only insert into an empty table. Each round reads the same number of blocks (below).                                                                                                                                | not the cause                                 |
+| Place in an index (RFC 0070, second cause)          | Each design has its own table with the same roots, so no design has a better place. The blocks are equal (below).                                                                                                                          | not the cause                                 |
+| Autovacuum                                          | It was off on the tables of the step.                                                                                                                                                                                                      | not the cause                                 |
+| Jobs of pg_cron                                     | They ran in the rounds. They do not change the blocks, but they use CPU time at random times.                                                                                                                                              | a part of the noise is possible; not measured |
+| Drift                                               | The two halves of the rounds do not agree on a direction (B1 0.967 and 0.983, B1r 1.002 and 0.976, B2r 0.973 and 0.986).                                                                                                                   | not proved                                    |
+
+- **Work of the two designs,** from a diagnostic copy of the step on the workstation (2 CPUs, 2
+  GiB, 40 rounds). These numbers do not depend on the load. In each round, and in each of the two
+  kinds, `none` and its control read exactly 92,073 blocks for 30,000 appends. The WAL of a round
+  is 13.64 MB (single) and 12.45 MB (batch) for both. So the work is equal, and a control that is
+  out of its range is a difference of time only.
+- **The rule for the median** adds a part. With 40 rounds, the harness takes the lower of the two
+  middle values. For B1r, the mean of the two gives 0.987, which is in the range.
+- **What is not proved:** that chance alone gives three low controls at 4 GiB. If the designs
+  were equal, a resample of the rounds of these runs gives a control out of the range in 12 % of
+  the runs at 4 GiB, 9 % at 1 GiB with neighbors, and 1 % alone. A small effect of the order can
+  add to that. The next run separates them.
+
+### The change of `aggregates`
+
+1. The designs run in a balanced order, and not in a cycle.
+2. The appends have 84 measured rounds, not 40: 14 times each of the 6 orders. With the noise of
+   the recorded runs, equal designs are then out of the range in 0.1 % of the runs alone, and in 3 %
+   with neighbors at 4 GiB.
+3. The jobs of pg_cron are paused during the step.
+4. The report has `blocks_per_operation` and `wal_bytes_per_operation` of each design, and
+   `control_over_none_interval`. The report does not judge them. V7 below does.
+
+**Check on the workstation** (12 measured rounds, the reads at 1,000,000 events only): no error, and
+`none` and its control have the same work: 3.0691 blocks for each append in each round, and a WAL
+ratio of 1.00 (454.8 bytes single, 415.1 batch).
+
+The control range stays 0.98 to 1.02. The projection now ends with 6,340,000 rows, not 3,700,000,
+so `e_over_none` does not compare with an earlier run. The build and the reads do not change.
+
+### Cell S: two causes, and none of them is the memory size
+
+- **The neighbors, very possible.** Over the 8 runs of the two sets, `none_median_us` of the item
+  follows the sum of the busy shares of the other three pairs (correlation 0.95; `confirm` 0.87,
+  `tax` 0.94). In set 2, A2 is the fastest run and had the least neighbor load (25 %), and B2 is
+  the slowest and had the most (93 %). The run alone at 1 GiB (`micro-full-attempt-checkpoint`,
+  2026-12-22) is faster than all 8. The load and the place in the set moved together, so this is
+  no proof.
+- **The table state, proved.** On the workstation (16 measured rounds), one item of `none` reads
+  179 to 547 blocks of `consumer_queues`. The number increases from round to round, and falls
+  after each autovacuum. This is the same kind of cause as the first one of RFC 0070. The rounds
+  on sds-01 show the same form: the time of the 4 designs together increases by 5 to 10 % over 7
+  to 15 rounds, and then falls, also in the run alone. The controls stay valid, because a balanced
+  order gives each design the same part. But the median of a run depends on the times of
+  autovacuum, and S compares the medians of runs. With the jobs paused and no vacuum, the number
+  only increases: 375 to 1,881 blocks. So the dead entries are the cause, and a pause of the jobs
+  alone is no fix.
+- **So R5 for `confirm` is no evidence for the memory size.** The class "memory-sensitive by R5" of
+  S stays as a record of its rules. Do not use it for a decision.
+
+**The change of `attempt-checkpoint`:** the jobs are paused, autovacuum is off on `log` and
+`consumer_queues`, and each round starts with a `VACUUM` of `consumer_queues`. The report has the
+blocks of the queue that one item reads (`attempt_checkpoint_queue_blocks` and
+`attempt_checkpoint_tax_queue_blocks`), for V7 below. The times do not compare with an earlier run.
+
+**Check on the workstation,** 12 measured rounds, blocks of the queue that one item of `none` reads:
+
+| Step                                                   | Smallest round | Largest round | Largest over smallest |
+| ------------------------------------------------------ | -------------- | ------------- | --------------------- |
+| As it was, item part (16 rounds)                       | 179            | 526           | 2.9                   |
+| As it was, tax part (16 rounds)                        | 319            | 547           | 1.7                   |
+| The jobs paused, no vacuum, item part (16 rounds)      | 375            | 1,103         | 2.9                   |
+| The jobs paused, no vacuum, tax part (16 rounds)       | 1,319          | 1,881         | 1.4                   |
+| The jobs paused, a vacuum before each round, item part | 311            | 330           | 1.06                  |
+| The same, tax part (`without`)                         | 294            | 304           | 1.03                  |
+
+With the change, the control over the reference is 0.995 (item part) and 1.004 (tax part).
+
+### Rules of the new sets
+
+The rules above apply, with V2 and V3 of the revision of 2026-12-22. "The commit of these rules"
+is the commit of the run, which must contain this section. All runs of a set have the same commit.
+These rules are new:
+
+- **V6, alone.** Each run has `isolation.label` = `alone` in its receipt. A run with a neighbor is
+  not valid. Start no other QA run on sds-01 during a set.
+- **V7, equal work** (L and S). In the report, `control_over_none_median` of each block and WAL
+  fact is 0.99 to 1.01 (`control_over_without_median` for the tax). For S, the largest round of
+  `none` and of `without` reads at most 1.15 times the blocks of the smallest (1.06 on the
+  workstation, and 2.9 before the change).
+- **Stop rule.** A run that is not valid ends its set. A cell has at most two sets: the second one
+  only by R4. Do not run a third set, and do not replace a run. With a V7 failure, do not start the
+  second set before the cause is found and written here.
+- **Order.** Pilot of H, set H, set L, set S. H can change the reference, so it is first. Each set
+  is judged alone, so a stop after a set keeps its result.
+
+#### Cell H: 10,000,000 rows
+
+- **Run:** `make bench PROFILE=capacity ONLY=publish-history-10000000`. The history of the queue
+  has 10,000,000 rows, and the copied database has 6.8 GB. It is the cell for which the queue
+  indexes no longer fit in the memory (`qa/capacity-core.js`). The read cells of this size are not
+  a part of H: a list read uses few blocks, and C was equally fit.
+- **Judged measures:** `committed_events_per_second` at 1, 2 and 4 writers. The workload has one
+  repetition, so each value is one window of 5 s, not a median of 3.
+- **Can one window be sufficient?** In the 5 pairs of full runs (`main-pilot-*` and `main-*`,
+  2026-12-23 to 2026-12-26, the same commit in each pair), the ratios are 0.985 to 1.088. So r =
+  0.10 holds, with a small margin. The pilot runs built their seeds; the runs of set H do not.
+- **Order:** the pilot (not measured, it builds the seed), then A1, B1, B2, A2.
+- **Limit:** at 4 GiB the data does not fit in the memory either. H compares 1 GiB with 4 GiB, not a
+  limit with no limit.
+- The copy of the template is new in each measurement, and is larger than each limit. So the effect
+  of A2 in set C (pages in the cache of the host from an earlier run) can only be small for the
+  measured data.
+
+| Class of H                      | Decision                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| memory-sensitive                | The capacity reference uses 4 GiB from the next full run of main, because it is one run with one memory size. Correct M6, M8 and M20 of RFC 0061. |
+| I/O-sensitive, or not sensitive | The reference keeps 1 GiB. Remove the limit "no cell of 10,000,000 rows".                                                                         |
+| inconclusive                    | The reference keeps 1 GiB, and the limit stays with the reason.                                                                                   |
+
+#### Set L
+
+- **Run:** `make bench-micro STEP=aggregates`, in the order A1, B1, B2, A2. The judged measures are
+  those of cell L.
+
+| Batch or single control  | Its interval                       | Meaning                                                                                                                                         |
+| ------------------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.98 to 1.02 in each run | any                                | V4 passes. Judge the set.                                                                                                                       |
+| Out of the range         | contains a value from 0.98 to 1.02 | The rounds still do not resolve 2 %. The set is not valid. R4 permits the second set.                                                           |
+| Out of the range         | is fully outside of the range      | Two designs with equal work have different times. This method cannot give a valid control. Stop, with no second set. Record this as the reason. |
+
+- **Two sets that are not valid** end the cell: L cannot be valid with this method. The reason is
+  then the table above.
+- **The result decides** only the class of the steps that build more data than the memory limit
+  (`aggregates` and `roots`). Memory-sensitive: such a step uses `MEMORY=4` for a decision from
+  its build time or from the ratio of a design with a large projection, and SOP 0006 says so.
+  Otherwise it keeps 1 GiB. `MEMORY` of `make bench-micro` stays 1 in each case.
+
+#### Set S, in the order B, A, A, B
+
+- **Run:** `make bench-micro STEP=attempt-checkpoint`, in the order B1, A1, A2, B2. The names keep
+  the definitions: E1 = B1/A1, E2 = B2/A2, N_A = A2/A1, N_B = B2/B1. Now A is inside and B is
+  outside.
+- **R5 does not apply.** It uses the place in the set. For each judged measure, the first row that
+  applies:
+
+| Result                                         | Meaning                                                                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| R1, an effect with B faster                    | memory-sensitive, with fewer refaults and read bytes in both pairs (class 1)                             |
+| R1, an effect with B slower                    | inconclusive (class 2)                                                                                   |
+| R2, equally fit                                | The difference of the first sets does not come back. The memory size is not its cause.                   |
+| R3, and only N_A differs from 1 by more than r | The place is different and the memory size is the same as before: 1 GiB does not repeat. Run set 2 (R4). |
+| R3, and only N_B differs from 1 by more than r | The outer runs do not repeat at each memory size: a drift, not the memory size. Run set 2 (R4).          |
+| R3, and both differ                            | The method does not repeat. Run set 2 (R4).                                                              |
+
+- **After set 2:** the same row of the two N_A or N_B rows in both sets gives that meaning. Each
+  other result is "not valid in 2 sets".
+- **The result decides** if the class of S stays. `MEMORY` of `make bench-micro` stays 1, except
+  when a design ratio at B is outside its p25 to p75 at A in both pairs ("Decision rule").
+- **Is it worth its runtime?** It has the lowest value of the three: no open decision uses S, and
+  the two causes above already explain the first result. It costs about 45 minutes. If the time is
+  short, leave it out, and record that.
+
+### Commands of the follow-up
+
+Run them from a clean worktree at the commit, with the CPUs reserved (SOP 0019, step 2). `<m>` is
+`--cpuset 7,15 --cgroup-parent bench.slice --max-load 8 --timeout 30 --deadline 45`, and `<b>` is
+`<m> --runner-cpuset 6,14` (SOP 0019, "Runs at the same time", rule 9). `<d>` is the date of the
+run. The `make` line is the definition of the run, and the adapter line is the same run.
+
+```sh
+# H: the pilot, then A1, B1, B2, A2
+make bench PROFILE=capacity ONLY=publish-history-10000000 \
+  CPUSET=7,15 CGROUP_PARENT=bench.slice MEMORY=1
+node .agents/qa/swarm.js bench mem-h-pilot-<d> --profile capacity \
+  --only publish-history-10000000 --memory 1 <b>
+node .agents/qa/swarm.js bench mem-h-a1-<d> --profile capacity \
+  --only publish-history-10000000 --memory 1 <b>
+node .agents/qa/swarm.js bench mem-h-b1-<d> --profile capacity \
+  --only publish-history-10000000 --memory 4 <b>
+node .agents/qa/swarm.js bench mem-h-b2-<d> --profile capacity \
+  --only publish-history-10000000 --memory 4 <b>
+node .agents/qa/swarm.js bench mem-h-a2-<d> --profile capacity \
+  --only publish-history-10000000 --memory 1 <b>
+
+# L: A1, B1, B2, A2
+make bench-micro STEP=aggregates CPUSET=7,15 CGROUP_PARENT=bench.slice MEMORY=1
+node .agents/qa/swarm.js micro aggregates mem-l2-a1-<d> --memory 1 <m>
+node .agents/qa/swarm.js micro aggregates mem-l2-b1-<d> --memory 4 <m>
+node .agents/qa/swarm.js micro aggregates mem-l2-b2-<d> --memory 4 <m>
+node .agents/qa/swarm.js micro aggregates mem-l2-a2-<d> --memory 1 <m>
+
+# S: B1, A1, A2, B2
+make bench-micro STEP=attempt-checkpoint CPUSET=7,15 CGROUP_PARENT=bench.slice MEMORY=4
+node .agents/qa/swarm.js micro attempt-checkpoint mem-s2-b1-<d> --memory 4 <m>
+node .agents/qa/swarm.js micro attempt-checkpoint mem-s2-a1-<d> --memory 1 <m>
+node .agents/qa/swarm.js micro attempt-checkpoint mem-s2-a2-<d> --memory 1 <m>
+node .agents/qa/swarm.js micro attempt-checkpoint mem-s2-b2-<d> --memory 4 <m>
+```
+
+A set that runs again has `r` at the end of each name.
+
+| Runs        | Estimate, with 1 minute of the adapter for each run | Source                                                                       |
+| ----------- | --------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Pilot of H  | 7 minutes                                           | The seed took 227 to 232 s in the pilots of 2026-12-23 to 2026-12-26         |
+| Set H       | 10 minutes                                          | The same cell with one small cell took 2.2 to 2.5 minutes on 2026-12-22      |
+| Set L       | 52 minutes                                          | 380 to 474 s before, and 44 more rounds of about 6 s: 11 to 13 minutes a run |
+| Set S       | 45 minutes                                          | 552 to 602 s before, and a vacuum in each round                              |
+| Second sets | up to 107 minutes                                   | Only by R4                                                                   |
+
+### Not verified
+
+- No run of the changed steps on reserved CPUs. The workstation had a load of 9 to 36 on 4 CPUs, so
+  its times are not evidence.
+- That the balanced order removes the difference of the single control.
+- That the dead entries of the queue explain the size of the differences of S on sds-01. Only the
+  blocks and the form of the curve are measured.
+- The dead entries of the queue in production. There, the work between two vacuums is different.
+- The changed step `aggregates` with its 84 rounds and its 10,000,000 events. The local smoke had 12
+  rounds and only the reads at 1,000,000 events. The first run of set L is its first full run.
