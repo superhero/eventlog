@@ -4745,7 +4745,7 @@ WHERE
   const instrumentReport = {};
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
   // The first commit after an idle span (item 17), in the main server, before its end.
-  const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 12, balanced }) } : {};
+  const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 6, balanced }) } : {};
   const idleCommitReport = selected.has('idle-commit') ? { idle_commit: await idleCommitStep({ client, container, limits }) } : {};
   if (selected.has('idle-commit-4')) idleCommitReport.idle_commit_4 = await heldCommitStep({ client, container, limits });
   // The end of the main server, before the registration step.

@@ -164,8 +164,8 @@ and assigned again.
 
 Four cells: one small paced group (5.6 % of the queue), or three paced groups with the large one,
 each with 7 days (the default, and the call of the portal) and 14 days (the whole log). One warm-up
-round and 12 measured rounds, in a balanced order. The step fails when `log` and `queue` return
-different peaks.
+round and 6 measured rounds, in a balanced order: each design runs one time in each place. The step
+fails when `log` and `queue` return different peaks.
 
 **Limits.** Each value is the median of the ratios of the rounds. No limit changes after a run.
 
