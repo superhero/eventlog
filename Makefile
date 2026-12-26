@@ -525,6 +525,10 @@ PERFORMANCE
       BENCH_CACHE=name (a-z, 0-9, _, . and -) gives the run its own volume,
       eventlog-bench-<hash>-<name>, so runs at the same time never share a
       database, for example BENCH_CACHE=cpu-6_14 with CPUSET=6,14.
+      ONLY=prefetch-<name> compares the backpressure limits of a consumer that
+      processes 4 events at the same time (RFC 0069): short-drain, slow-drain,
+      mixed-drain, short-open, slow-open, mixed-open, mixed-pair and paced,
+      which needs JOBS=1. They set their own writers, window and rounds.
       ONLY=append-independent or lifecycle-independent gives each writer its
       own aggregate, so WRITERS can be up to 16. RATES (events per second),
       HOLD and WARM (seconds), CONTROL and QUEUE are the open loop of RFC 0065,
@@ -536,7 +540,7 @@ PERFORMANCE
       profile and the slice of the committed limits. LIFECYCLE_ROWS sets the
       most coordination rows that a hold reads in full (default 100,000).
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
-                     [MODE=regression|profile] [VARY=field[,field]]
+                     [MODE=regression|profile|prefetch] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
       same workload, variant and writer count, each side's repetitions reduced
       to their median. Flags a cell whose rate fell, or whose database CPU per
@@ -559,6 +563,9 @@ PERFORMANCE
       only the conditions that VARY names can differ, each cell is printed,
       and only errors and a failed recovery are flagged, with exit 1. A
       metric that is not valid shows there too, with no change of the exit.
+      MODE=prefetch applies the rules of RFC 0069, question 8, to the prefetch
+      workloads of all named reports, in the order of their runs. Exits 1 when
+      they give no decision.
 
       When: after make bench PROFILE=quick, against the last full run of main.
       Why a rerun: about one sample in twenty is more than 20 % off its cell's

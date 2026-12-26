@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { compareReports, notValidText, reportCompatibility } from './capacity-core.js';
+import { judgePrefetch, judgementText, mergeCells, requiredWorkloads } from './capacity-prefetch.js';
 
 // make bench-compare: one or more capacity reports against a reference report, cell by cell,
 // with the cells above the margin flagged (SOP 0006). The reports must have the same conditions
@@ -10,7 +11,9 @@ import { compareReports, notValidText, reportCompatibility } from './capacity-co
 // valid (flagRules). Such a metric gets no verdict, and its cell shows NOT VALID with the
 // reasons. The exit status is 1 when a cell is flagged (in MODE=profile, with a hard flag), a
 // report is not complete, or the comparison is inconclusive. Without MODE=profile, it is also 1
-// when a rate or a CPU time for each event is not valid.
+// when a rate or a CPU time for each event is not valid. MODE=prefetch applies the rules of RFC 0069,
+// question 8, to the prefetch workloads of all named reports, in the order of their runs, and exits
+// with 1 when they give no decision.
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
   reference: { type: 'string' }, report: { type: 'string' }, margin: { type: 'string', default: '25' }, all: { type: 'boolean', default: false },
   mode: { type: 'string', default: 'regression' }, vary: { type: 'string' },
@@ -18,8 +21,8 @@ const { values } = parseArgs({ args: process.argv.slice(2), options: {
 if (!values.reference || !values.report) throw new Error('--reference and --report name the report files');
 const margin = Number(values.margin);
 if (!Number.isFinite(margin) || margin < 1 || margin > 100) throw new Error('margin must be a percentage between 1 and 100');
-if (!['regression', 'profile'].includes(values.mode)) throw new Error('mode must be regression or profile');
-const profile = values.mode === 'profile';
+if (!['regression', 'profile', 'prefetch'].includes(values.mode)) throw new Error('mode must be regression, profile or prefetch');
+const profile = values.mode === 'profile', prefetch = values.mode === 'prefetch';
 const vary = values.vary ? values.vary.split(',') : [];
 if (vary.length && !profile) throw new Error('VARY needs MODE=profile: a regression check compares only reports with the same conditions');
 const files = [values.reference, ...values.report.split(',')];
@@ -35,13 +38,20 @@ files.forEach((file, index) =>
     failed = true;
   }
 });
-const compatibility = reportCompatibility(sources[0], sources.slice(1), vary);
+// The paced prefetch workload needs the jobs, and the others run without them.
+const compatibility = reportCompatibility(sources[0], sources.slice(1), prefetch ? ['jobs'] : vary);
 for (const reason of compatibility.varied) console.log(`varied on purpose: ${reason}`);
 if (!compatibility.compatible)
 {
   for (const reason of compatibility.reasons) console.log(`not the same conditions: ${reason}`);
-  console.log(`inconclusive: the conditions of the reports differ or are not known, so there is no ${profile ? 'profile comparison' : 'regression verdict'}`);
+  console.log(`inconclusive: the conditions of the reports differ or are not known, so there is no ${prefetch ? 'decision' : profile ? 'profile comparison' : 'regression verdict'}`);
   process.exitCode = 1;
+}
+else if (prefetch)
+{
+  const judged = judgePrefetch(mergeCells(sources.filter(source => source.status === 'complete').map(source => source.measurements.filter(row => row.kind === 'prefetch'))), requiredWorkloads());
+  for (const line of judgementText(judged)) console.log(line);
+  if (!judged.decision) process.exitCode = 1;
 }
 else
 {

@@ -52,6 +52,15 @@ export function capacityOptions(args)
   // Without the pacer job, paced work waits for the next publication or confirmation, so the
   // window and the delivery would not measure the pace (RFC 0035).
   if (only && !values.jobs && workloads(values.profile, only).some(test => test.paces)) throw new Error('a paced workload needs --jobs (JOBS=1): the pacer job assigns its waiting work');
+  // A prefetch workload sets its own writers, rounds and window, and its report compares its own
+  // designs (RFC 0069, question 8). It runs alone, so an option never has two meanings in one run.
+  const prefetch = only ? workloads(values.profile, only).filter(test => test.prefetch) : [];
+  if (prefetch.length)
+  {
+    if (prefetch.length < only.length) throw new Error('a prefetch workload runs only with other prefetch workloads');
+    const refused = ['writers', 'seconds', 'variant', 'explain', 'probe', 'rates', 'plans-only'].filter(name => values[name] !== undefined);
+    if (refused.length) throw new Error(`the prefetch workloads do not use ${refused.join(', ')}`);
+  }
   if (values.probe !== undefined && !probes.includes(values.probe)) throw new Error(`probe must be ${probes.join(', ')}`);
   // BENCH_CACHE gives a run its own volume, so runs at the same time never share a database.
   if (values.cache !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,39}$/u.test(values.cache)) throw new Error('cache must be 1 to 40 characters: a-z, 0-9, _, . and -, first a letter or a digit');
@@ -215,7 +224,7 @@ export function workloads(profile, only = null, optIn = false)
     if (unknown.length) throw new Error(`unknown workloads in the ${profile} profile: ${unknown.join(', ')}`);
     return workloads(profile, null, true).filter(test => only.includes(test.name));
   }
-  const base = { publish: true, independent: false, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, optIn: false, repetitions: 3 };
+  const base = { publish: true, independent: false, sharedAggregate: false, distinctGroups: false, groups: 0, consumersPerGroup: 0, backlog: 0, unfinished: null, churn: 0, stuck: false, members: null, recover: null, ending: null, paddingBytes: 128, failing: false, lifecycle: false, read: null, quiet: false, patterns: 0, paces: null, timeline: false, prefetch: null, optIn: false, repetitions: 3 };
   const cases = [
     { name: 'append-distinct', publish: false },
     { name: 'append-shared', publish: false, sharedAggregate: true },
@@ -280,6 +289,21 @@ export function workloads(profile, only = null, optIn = false)
     // the open loop with RATES.
     { name: 'append-independent', publish: false, independent: true, optIn: true, repetitions: 1 },
     { name: 'lifecycle-independent', groups: 16, consumersPerGroup: 1, distinctGroups: true, lifecycle: true, independent: true, optIn: true, repetitions: 1 },
+    // One consumer, or two in prefetch-mixed-pair, that processes 4 events at the same time (RFC
+    // 0069, question 8). Each round runs each design one time: the limits of the group are the
+    // only difference. drain has a backlog, and open has random arrivals with a rate for each
+    // second. The designs and the rules are in qa/capacity-prefetch.js.
+    ...[
+      ['short-drain', { processing: 'short', load: 'drain' }],
+      ['slow-drain', { processing: 'slow', load: 'drain' }],
+      ['mixed-drain', { processing: 'mixed', load: 'drain' }],
+      ['short-open', { processing: 'short', load: 'open', rate: 100 }],
+      ['slow-open', { processing: 'slow', load: 'open', rate: 14 }],
+      ['mixed-open', { processing: 'mixed', load: 'open', rate: 45 }],
+      ['mixed-pair', { processing: 'mixed', load: 'open', rate: 90 }, { consumersPerGroup: 2 }],
+      ['paced', { processing: 'short', load: 'drain', designs: ['none', 'prefetch', 'strict', 'deep'] }, { paces: [[100, 1]], repetitions: 1 }],
+    ].map(([name, prefetch, changes]) => ({ name: `prefetch-${name}`, groups: 1, consumersPerGroup: 1, lifecycle: true, optIn: true, ...changes,
+      prefetch: { designs: ['none', 'prefetch', 'control', 'strict', 'deep'], rate: null, warm_seconds: prefetch.load === 'open' ? 3 : 2, window_seconds: prefetch.load === 'open' ? 20 : 15, rounds: 2, ...prefetch } })),
     // Each restart of a consumer leaves its offline consumer rows (ADR B05), so a group
     // collects them. The selection and the closed-connection check read the group's rows.
     { name: 'publish-churn-1000', groups: 1, consumersPerGroup: 2, churn: 1000 },
@@ -298,8 +322,11 @@ export function workloads(profile, only = null, optIn = false)
   // has a 1,000,000-row sibling on the same path. They stay in the full run.
   if (profile === 'quick') return cases.filter(test => test.backlog < 10000000 && (optIn || !test.optIn));
   if (profile === 'history') return cases.filter(test => test.backlog);
-  return cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'statistics-assignment-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
-    .map(test => test.backlog ? { ...test, name: test.name.replace(/\d+$/, '100'), backlog: 100 } : test);
+  // The smoke form of a prefetch workload has one round and a short window. It gives no decision.
+  // Each paced cell can wait a minute for the pacer, so two designs fit in the time of a smoke.
+  const prefetch = cases.filter(test => optIn && test.prefetch).map(test => ({ ...test, prefetch: { ...test.prefetch, warm_seconds: 1, window_seconds: 3, rounds: 1, ...test.paces ? { designs: ['prefetch', 'deep'] } : {} } }));
+  return [...cases.filter(test => ['append-distinct', 'publish-no-subscriptions', 'publish-unassigned', 'publish-fanout', 'publish-history-1000', 'lifecycle-history-1000', 'ongoing-read-history-1000000', 'unconfirmed-read-history-1000000', 'unassigned-read-history-1000000', 'dead-letters-read-history-1000000', 'statistics-assignment-read-history-1000000', 'publish-churn-1000', 'recover-crash-terminate', 'recover-quiet-group-terminate'].includes(test.name))
+    .map(test => test.backlog ? { ...test, name: test.name.replace(/\d+$/, '100'), backlog: 100 } : test), ...prefetch];
 }
 
 export function percentiles(values)
@@ -786,8 +813,9 @@ export function compareReports(reference, reports, margin = 0.25)
   {
     if (!Array.isArray(source?.measurements)) throw new Error(`${index ? `report ${index}` : 'the reference'} is not a capacity report`);
   });
-  // An open-loop hold has no closed-loop cell to compare (RFC 0065).
-  const closed = source => ({ ...source, measurements: source.measurements.filter(row => row.kind !== 'open') });
+  // An open-loop hold has no closed-loop cell to compare (RFC 0065). A prefetch cell is compared
+  // only with the other designs of its round (RFC 0069).
+  const closed = source => ({ ...source, measurements: source.measurements.filter(row => !['open', 'prefetch'].includes(row.kind)) });
   reference = closed(reference);
   const sides = [reference, ...(Array.isArray(reports) ? reports : [reports]).map(closed)];
   const key = (row, writers = row.writers) => `${row.workload.name}\t${row.variant}\t${writers}`;
