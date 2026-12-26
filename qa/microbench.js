@@ -4847,6 +4847,7 @@ WHERE
   if (selected.has('backpressure-cost'))
   {
     const operations = 400;
+    const steadyRounds = 25;
     const group = 'qa-micro-cost';
     const ongoing = option('--sizes') === null ? 100 : SIZES[0];
     if (SIZES.length !== 1 && option('--sizes') !== null || ongoing > 998) throw new Error('--sizes: the step backpressure-cost takes one number of ongoing events, from 1 to 998');
@@ -4865,6 +4866,10 @@ WHERE
     await client.query("VACUUM ANALYZE consumers;");
     await client.query("SET synchronous_commit = OFF;");
     await client.query(backpressureProcedure);
+    // The dead entries that the counts read. Autovacuum is off, and a design with no limits never reads
+    // the index of the ongoing work of the group, so its dead entries stay there.
+    const sizesOf = async () => (await client.query("SELECT\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_group')::INTEGER AS ongoing_group,\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_consumer')::INTEGER AS ongoing_consumer,\n  pg_catalog.pg_relation_size('consumer_queues_unconfirmed_group')::INTEGER AS unconfirmed_group,\n  pg_catalog.pg_relation_size('consumer_group_limits')::INTEGER AS limits;")).rows[0];
+    const bytes = { start: await sizesOf() };
     for (const part of names) rounds[`cost_${part}`] = Object.fromEntries(Object.keys(designs).map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
@@ -4883,12 +4888,21 @@ WHERE
         if (round >= 5) for (const part of names) rounds[`cost_${part}`][name].push(times[`${part}_us`]);
       }
     }
+    bytes.end = await sizesOf();
+    // Only the lineage, from a queue with no dead entries: this shows if its own work makes it slower.
     await client.query(designs.lineage.routines);
+    for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`VACUUM ANALYZE ${table};`);
+    await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000, 0, $2);", [group, ongoing]);
+    bytes.steady_start = await sizesOf();
+    const steady = [];
+    for (let round = 0; round < steadyRounds; round++) steady.push((await client.query("CALL qa_micro_backpressure ('built', $1, $2, NULL, NULL, NULL, NULL);", [group, operations])).rows[0].item_us);
+    bytes.steady_end = await sizesOf();
+    await client.query("DELETE FROM consumer_group_limits;");
     const facts = (await client.query("SELECT\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL)::INTEGER AS finalized,\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NULL)::INTEGER AS unfinished\nFROM\n  consumer_queues AS q\nWHERE\n  q.consumer_group_name = $1;", [group])).rows[0];
-    const expected = 100000 + (5 + ROUNDS) * Object.keys(designs).length * operations;
+    const expected = 100000 + ((5 + ROUNDS) * Object.keys(designs).length + steadyRounds) * operations;
     if (facts.finalized !== expected || facts.unfinished !== ongoing) throw new Error(`backpressure-cost: the items did not finish: ${JSON.stringify(facts)}, expected ${expected} and ${ongoing}`);
     for (const part of names) backpressure[`cost_${part}`] = summaries(rounds[`cost_${part}`]);
-    backpressure.cost_facts = { operations, ongoing, ...facts };
+    backpressure.cost_facts = { operations, ongoing, ...facts, bytes, steady_item_us: steady };
     for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
     await client.query("DROP PROCEDURE qa_micro_backpressure;");
     await client.query("DROP PROCEDURE qa_log_insert_with_retry_before;");

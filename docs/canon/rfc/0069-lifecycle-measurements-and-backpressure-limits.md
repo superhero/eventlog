@@ -398,11 +398,46 @@ routines, so the DDL is the same for all. `qa/backpressure-cost.js` has the desi
 The cost of a part is `counts` less the design with no such part. The designs with no part are not
 correct, and only show the cost.
 
-| ID  | Rule                                                                                                                                                                                               |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C1  | A run is valid when the report has no environment problem, and `control_over_before` of `cost_item` is from 0.98 to 1.02. Repeat a run that is not valid one time                                  |
-| C2  | The lineage stays when, with 100 ongoing events, `lineage_over_before` of `cost_item` is at most 0.10 above `counters_over_before`. If not, the stored counters need a new review and a full build |
-| C3  | L1, L2 and L3 do not change. The step `backpressure-limits` judges the lineage by them                                                                                                             |
+Autovacuum is off, and a design with no limits never reads the index of the ongoing work of the
+group. Thus its dead entries stay in the index, and the counts of the next designs read them. The
+report gives the sizes of the indexes at the start and the end. At its end, the step vacuums the
+queue, and then runs only the lineage for 25 rounds (`steady_item_us`). This shows if the work of
+a limited group makes its own counts slower.
+
+| ID  | Rule                                                                                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | A run is valid when the report has no environment problem, and `control_over_before` of `cost_item` is from 0.98 to 1.02. Repeat a run that is not valid one time                                                                                                                                                 |
+| C2  | The lineage stays when, with 100 ongoing events, `lineage_over_before` of `cost_item` is at most 0.10 above `counters_over_before`. The lineage also stays when `counters_no_limits_over_before` is above 1.03, because the counters then fail L2. If not, the stored counters need a new review and a full build |
+| C3  | L1, L2 and L3 do not change. The step `backpressure-limits` judges the lineage by them                                                                                                                                                                                                                            |
 
 The value 0.10 of C2 is the price of the counts: they need no stored state that an end of an attempt
 can make wrong.
+
+**Commands.** Run them on sds-01, with no other benchmark container (SOP 0019). The first two
+judge the lineage by L1, L2 and L3. The last three give the parts and rule C2:
+
+```sh
+# in a clean worktree of the commit, with .agents linked, as for RFC 0073
+node .agents/qa/swarm.js micro backpressure-limits backpressure-limits-smoke-2 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-limits backpressure-limits-2 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-smoke-1 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-1 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-900 \
+  --sizes 900 --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+```
+
+The equivalent make commands are `make bench-micro STEP=backpressure-limits` and
+`make bench-micro STEP=backpressure-cost`, the last one also with `SIZES=900`, each with
+`CPUSET=4,12 CGROUP_PARENT=bench.slice MEMORY=1`.
+
+| Resource | Configured limit          | Expected peak                                                                                               | Observed use |
+| -------- | ------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------ |
+| CPU      | database `4,12`, no quota | 1 logical CPU                                                                                               | unknown      |
+| RAM      | database 1 GiB            | below 1 GiB                                                                                                 | unknown      |
+| Storage  | none                      | below 1 GiB: estimate                                                                                       | unknown      |
+| Time     | none                      | 5 minutes for `backpressure-limits`, and 15 minutes for `backpressure-cost`: estimate, 12 designs against 4 | unknown      |
+| I/O      | none                      | unknown                                                                                                     | unknown      |
