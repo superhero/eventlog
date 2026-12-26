@@ -438,7 +438,8 @@ export function sweep(rates, holds, { now, deadline, holdMs, pilot = false })
 // criteria and the names that apply. intervals and controls: the input of disturbance, with
 // limits. generator: { cores, quota }, database: { cores, cpus }, and lagLimit for the flags.
 // invalid: the flags that make the hold not valid whatever its verdict, for example
-// log_count_differs (the log does not have the committed events).
+// log_count_differs (the log does not have the committed events). A pilot judges nothing, so its
+// result is "recorded", not "held". Its limit is the limit that the measures show, or null.
 export function holdReport({ records, from, to, rate, lifecycle, criteria, applies, intervals = [], controls = [], limits, generator = {}, database = {}, lagLimit: lag = null, invalid = [] })
 {
   const span = records.filter(({ scheduled }) => scheduled >= from && scheduled < to);
@@ -460,8 +461,10 @@ export function holdReport({ records, from, to, rate, lifecycle, criteria, appli
   const signals = disturbance(intervals, controls, limits);
   const judgedResult = holdResult({ passed: judged.passed, disturbed: signals.disturbed, unknown: signals.unknown });
   const { disturbed } = judgedResult;
-  const result = invalid.length ? 'not valid' : judgedResult.result;
-  const limit = result === 'not held' ? limitOf({ flags, databaseCores: database.cores ?? null, databaseCpus: database.cpus ?? null, failed: judged.failed, dropped: counts.dropped }) : null;
+  const pilot = isPilot(criteria);
+  const result = invalid.length ? 'not valid' : pilot ? 'recorded' : judgedResult.result;
+  const shown = limitOf({ flags, databaseCores: database.cores ?? null, databaseCpus: database.cpus ?? null, failed: judged.failed, dropped: counts.dropped });
+  const limit = result === 'not held' || (result === 'recorded' && !shown.startsWith('not known')) ? shown : null;
   return { kind: 'open', rate, counts, latency, open_work: points, measures, verdict: judged, flags, disturbance: signals, result, disturbed, limit, invalid };
 }
 

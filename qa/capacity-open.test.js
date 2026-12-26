@@ -598,11 +598,25 @@ test('a hold with log_count_differs is not valid whatever its verdict', () =>
 {
   const records = [{ scheduled: 0, outcome: 'committed', sent: 0, done: 1 }];
   const base = { records, from: 0, to: 1000, rate: 1, lifecycle: false, criteria: { errors: null }, applies: ['errors'], limits: { s1: null, s2: null, s3: null, s4: null } };
-  assert.equal(holdReport(base).result, 'held');
+  assert.equal(holdReport(base).result, 'recorded', 'a pilot has no verdict');
   const invalid = holdReport({ ...base, invalid: ['log_count_differs'] });
   assert.equal(invalid.result, 'not valid');
   assert.equal(invalid.limit, null);
   assert.deepEqual(invalid.invalid, ['log_count_differs']);
+});
+
+test('a pilot hold only records, with the limit that its measures show (item 22)', () =>
+{
+  const records = [{ k: 0, scheduled: 0, sent: 0, done: 5, outcome: 'committed' }, { k: 1, scheduled: 100, sent: null, done: null, outcome: 'dropped' }];
+  const limits = { s1: null, s2: null, s3: null, s4: null };
+  const base = { records: records.slice(0, 1), from: 0, to: 1000, rate: 1, lifecycle: false, criteria: { errors: null }, applies: ['errors'], limits };
+  const result = changes => (({ result, limit }) => ({ result, limit }))(holdReport({ ...base, ...changes }));
+  assert.deepEqual(result({ database: { cores: 1, cpus: 6 } }), { result: 'recorded', limit: null });
+  assert.deepEqual(result({ database: { cores: 5.4, cpus: 6 } }), { result: 'recorded', limit: 'database' });
+  assert.deepEqual(result({ records, database: { cores: 3, cpus: 6 } }), { result: 'recorded', limit: 'connections or storage' });
+  assert.deepEqual(result({ generator: { cores: 0.95 }, database: { cores: 5.4, cpus: 6 } }), { result: 'recorded', limit: 'generator' });
+  // A criterion with a value gives a verdict.
+  assert.equal(result({ criteria: { errors: 0 } }).result, 'held');
 });
 
 test('a signal with a limit and no value is not known; an empty S4 record is 0', () =>

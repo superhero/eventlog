@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cacheVolumeName, capacityOptions, controlReference, openOptions, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows, seedStatisticsFlag } from './capacity-core.js';
+import { cacheVolumeName, capacityOptions, controlReference, openOptions, openRules, scheduleLagLimit, disturbanceLimits, steadyState, workloads, percentiles, measuredTotals, cpuPerEvent, planNumbers, windowMaximum, windowPeak, lifecycleAttempts, lifecycleReport, paceDelivery, compareReports, statsDelta, commitsBySecond, planShape, planShapes, effectiveAllocation, cpuUse, reportCompatibility, flagRules, cellMetrics, judgedMetrics, notValidText, analyzeOffset, analyzeWait, queueStatisticsRows, seedStatisticsFlag } from './capacity-core.js';
+import { isPilot, openRefusals } from './capacity-open.js';
 import { verdict } from './capacity-open.js';
 
 test('reject unbounded workloads and unknown CLI options before creating a database', () =>
@@ -703,7 +704,7 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
 {
   const base = ['--profile', 'capacity', '--only', 'lifecycle-independent', '--writers', '8'];
   assert.deepEqual(capacityOptions([...base, '--rates', '50,100,100', '--hold-seconds', '600', '--warm-seconds', '60', '--control', '25,closed', '--queue', '0']),
-    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0, lifecycleRows: 100000 });
+    { ...capacityOptions(base), rates: [50, 100, 100], holdSeconds: 600, warmSeconds: 60, control: [25, 'closed'], queue: 0, lifecycleRows: 100000, pilot: false });
   assert.deepEqual(capacityOptions(base).rates, null);
   assert.deepEqual(capacityOptions([]).control, []);
   for (const [args, message] of [
@@ -720,8 +721,29 @@ test('the options of the open loop and their refusals (RFC 0065)', () =>
     [[...base, '--lifecycle-rows', '10'], /lifecycle-rows need rates/u],
     [[...base, '--rates', '50', '--lifecycle-rows', '1.5'], /lifecycle-rows must be/u],
     [[...base, '--queue', '10', '--control', 'closed'], /control, queue need rates/u],
+    [[...base, '--pilot'], /pilot need rates/u],
   ]) assert.throws(() => capacityOptions(args), message, JSON.stringify(args));
-  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null });
+  assert.deepEqual(openOptions({}, { independent: false, writers: [1] }), { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null, pilot: false });
+});
+
+test('a pilot has no committed value of another profile, and a measured run has each (item 22)', () =>
+{
+  const args = ['--profile', 'quick', '--only', 'lifecycle-independent', '--writers', '16', '--rates', '400,960', '--hold-seconds', '120', '--cpuset', '4-6,12-14', '--memory', '4', '--cgroup-parent', 'bench.slice'];
+  const refusals = options =>
+  {
+    const { limits, reference } = openRules(options.pilot);
+    return openRefusals({ limits, reference, control: options.control, run: { ...options.limits, generator: '7,15' } });
+  };
+  const measured = capacityOptions(args), pilot = capacityOptions([...args, '--pilot']);
+  assert.deepEqual(openRules(measured.pilot), { criteria: steadyState, limits: disturbanceLimits, reference: controlReference, lagLimit: scheduleLagLimit });
+  // The control, the two CPU pairs and the profile of the S2 reference.
+  assert.equal(refusals(measured).length, 4);
+  assert.deepEqual(refusals(pilot), []);
+  const rules = openRules(pilot.pilot);
+  assert.equal(isPilot(rules.criteria), true);
+  assert.deepEqual(rules.limits, { s1: null, s2: null, s3: null, s4: null });
+  assert.deepEqual(rules.reference, { type: null, cpu_per_event: null });
+  assert.equal(rules.lagLimit, scheduleLagLimit, 'the limit of the generator stays');
 });
 
 test('the criteria and the signal limits have the values of the pilot at the new seeds (RFC 0065)', () =>
