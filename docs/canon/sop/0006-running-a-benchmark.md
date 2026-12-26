@@ -199,7 +199,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `watcher-loop` 101, `watcher-setting` 2.4, `setting-read` 5.4, `setting-cache` 4.1,
      `job-interval` 14, `setting-retry` 1.6, `attempt-checkpoint` 9.2, `dead-letter-sort` 57
      with `SIZES=1` and 129 with `SIZES=10`. `backpressure-limits` has no such time yet
-     (RFC 0069).
+     (RFC 0069). The times of `aggregates` and `attempt-checkpoint` are from before their changes of
+     2026-12-26 (RFC 0071): about 12 minutes is expected for `aggregates`.
      `SIZES=<n>[,<n>]` sets the numbers of consumers of `watcher-loop` (default `100,1000`).
      Each is an integer from 1 to 1000, and they run in ascending order.
      `SIZES=0` runs only its crash delay. For `dead-letter-sort`, `SIZES` sets the log sizes
@@ -280,6 +281,12 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      jobs. The sleep of a job that loops holds a snapshot, so PostgreSQL cannot remove the dead
      versions of the row, and the work of an operation changes from round to round (RFC 0070,
      "Change of the method of pace-window").
+   - A step that inserts into, confirms or finalizes the queue leaves dead entries in its partial
+     indexes, and each operation reads more blocks until a vacuum. Turn autovacuum off, and vacuum the
+     queue before each round (RFC 0071, "Cell S").
+   - Give a step sufficient rounds to judge its control: the 95 % interval of the control's median
+     (`medianInterval` in `qa/pace-window.js`) must not be wider than its range. With 40 rounds of
+     0.3 s, it was 2 times as wide (RFC 0071, "Why the batch control of L fails").
    - When each design inserts into its own group, add one group that sorts after all others and
      has no operations. The last group of an index gets cheaper inserts, so its design has an
      advantage (RFC 0070, "Result of the first run, and a second cause").

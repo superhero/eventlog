@@ -3,7 +3,7 @@
 2026-12-22 · Developer and Claude Code · Outcome: rules set before the first run. Stage 1 done.
 The idle pilot done (2026-12-23). The busy pilot failed on a harness defect, the defect is
 fixed, and the busy pilot done after the fix. The measured runs done. The collector is `host`,
-and the busy cell did not confirm it. Stage 4 done: the SOPs name `host`, each edge read uses
+and the busy cell confirmed it on 2026-12-26. Stage 4 done: the SOPs name `host`, each edge read uses
 it, and the check run has a valid control (2026-12-23)
 
 ## Job
@@ -929,6 +929,27 @@ ended with exit code 0 after 3 of 7 rows (the budget). The start gate refuses th
 smoke ran in a temporary copy of the tree with the limit of the gate removed. There the `exec` reads
 were slower than the interval (51 to 53 reads of 160).
 
+**Result (2026-12-26): the control is valid, and `host` is confirmed.** Commit `71bf054`, sds-01,
+label `reserved`, no environment problem, all planned rows, no growth of the memory. The pilot is
+`instrument-busy-pilot-2026-12-26` (receipt `bd33ded5`), with a valid control in both units
+(CPU -203 to 159, work -187 to 151 µs), so the measured run followed.
+
+Measured run `instrument-busy-2026-12-26`, receipt `7c871e3c`, 30 rows, µs for each read, median
+(p25 to p75):
+
+| State     | CPU                       | Work                      | Outcome         |
+| --------- | ------------------------- | ------------------------- | --------------- |
+| `control` | 78 (-84 to 271)           | 89 (-83 to 232)           | valid           |
+| `host`    | 93 (-132 to 199)          | 122 (-102 to 193)         | `below` in both |
+| `sql`     | 334 (70 to 574)           | 90 (-160 to 343)          | `below` in both |
+| `exec`    | 37,857 (37,712 to 38,048) | 12,383 (12,255 to 12,554) | `above` in both |
+| `span`    | 89 (-52 to 271)           | 106 (-50 to 269)          | `below` in both |
+
+- **Decision:** the collector stays `host` (rules 4 and 7). The idle cell and the busy cell agree.
+- **Check of the rate:** passes. `exec` is 37,857 µs, inside 35,285 to 43,127 µs.
+- The outcome of the run of 2026-12-23 stays `inconclusive`. The mechanism of the position effect
+  is not known.
+
 ### Record of the item
 
 - **Done when, checked on 2026-12-23:**
@@ -947,8 +968,8 @@ were slower than the interval (51 to 53 reads of 160).
   `watcher-idle`, `watcher-loop` and `event-id`, and the records with no span counters of
   `due-drain` and `due-read`. A static read found no defect. Item `job-interval-two-levels`
   asks for a smoke of each with `BUDGET` or a small `SIZES` before its next use.
-- **The limit:** the busy cell did not confirm `host` (its control was not valid). Item
-  `instrument-busy-control` asks for a busy cell with a valid control.
+- **The limit on 2026-12-23:** the busy cell did not confirm `host` (its control was not valid).
+  The run of 2026-12-26 confirmed it ("Control of the busy cell").
 - **Stage 4:** from `83ef8d4` (19:59:50 CET) to `a062608` (20:48:51 CET), with 2 times
   `make lint` and 1 time `make check` (about 25 minutes) and the check run (14 minutes). The
   end of the work after `a062608` is unknown.
@@ -1218,7 +1239,6 @@ Written before the runs:
 After the runs:
 
 - The runs used `4,12`, not `7,15` ("Revision of the pair"). No other pair was measured.
-- The busy cell with a valid control (item `instrument-busy-control`).
 - The event loop monitor and `pg_stat_statements` of `qa/capacity.js`, and the event loop
   monitor of `qa/latency.js` (item `capacity-monitor-cost`).
 - The cause of the two levels of the check run: the absolute share of each state, `paused`
