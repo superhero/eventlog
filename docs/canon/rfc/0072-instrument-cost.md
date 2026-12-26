@@ -464,6 +464,9 @@ container cgroup, the sum of `pg_backend_memory_contexts`, and `plv8.memory_usag
   session stayed at 6 MB). So the memory is free for reuse. `DISCARD ALL` does not stop it.
   `plv8_reset ()` also clears the caches of plv8 in the session (the validators and the
   connection ID).
+- **Correction (2026-12-26):** this applies only to a reset by the user that runs the routines. The
+  routines of the product run as `owner_log`, so a reset by a login frees nothing ("Memory of a
+  real session").
 
 **Fix (SOP 0005, "Defects", item 1), in `qa/instrument-steps.js`:**
 
@@ -809,32 +812,142 @@ limit changed.
 - **Consumers:** a consumer session does a quarter of the operations, with a quarter of the reset
   interval (2,500 events). An event has 6 plv8 calls and an append has 2, so 50,000 events have
   300,000 plv8 calls, and 200,000 appends have 400,000.
-- **Commits:** the logins of the step have `synchronous_commit = OFF`. The flush of the disk is not
-  part of the question.
-- **The guard of the method is not sufficient:** probe `commit_after_read` stopped the server with
-  the guard, because a transaction can call plv8 and have no ID. The probes now also have the reset
-  by the login (`client`), a second guard that permits only the first statement of a transaction
-  (`first`), and a transaction in one message of the simple protocol (`one_message`).
-- **Session lifetime of a consumer:** 10 cycles in which a consumer stops while work waits and starts
-  again as a new consumer. The step records the gap, the errors, and that each event is finalized
-  and none is a dead letter.
+- **Commits:** the logins of the step have `synchronous_commit = OFF`. The flush of the disk is
+  not part of the question.
+- **The guard of the method is not sufficient:** probe `commit_after_read` stopped the server
+  with the guard, because a transaction can call plv8 and have no ID. The probes now also have
+  the reset by the login (`client`), a second guard that permits only the first statement of a
+  transaction (`first`), and a transaction in one message of the simple protocol (`one_message`).
+- **Session lifetime of a consumer:** 10 cycles in which a consumer stops while work waits and
+  starts again as a new consumer. The step records the gap, the errors, and that each event is
+  finalized and none is a dead letter.
 
 ### Consumer above the prediction, and a longer run (2026-12-26, before the longer run)
 
-The first run (`plv8-memory-2026-12-26.json`, commit `eb3c573`) agrees with P1 for the writer: 32.3
-bytes for each plv8 call. The consumer does not agree: 45.9 bytes for each call, 275.5 for each
-event, against 192 at 32 bytes. Its control without plv8 has 0.2 bytes or less, so the
+The first run (`plv8-memory-2026-12-26.json`, commit `eb3c573`) agrees with P1 for the writer:
+32.3 bytes for each plv8 call. The consumer does not agree: 45.9 bytes for each call, 275.5 for
+each event, against 192 at 32 bytes. Its control without plv8 has 0.2 bytes or less, so the
 difference of about 83 bytes comes with the use of plv8. The cause is not known.
 
-A longer run has the sessions `writer`, `consumer` and `consumer_no_plv8`, with `SIZES=1000`: 1,000,000
-appends, and 250,000 events. Each sample now also has the committed V8 heap of the session
-(`plv8_info ()`). The two possible results are fixed here:
+A longer run has the sessions `writer`, `consumer` and `consumer_no_plv8`, with `SIZES=1000`:
+1,000,000 appends, and 250,000 events. Each sample now also has the committed V8 heap of the
+session (`plv8_info ()`). The two possible results are fixed here:
 
-- **Heap:** the growth outside the V8 heap is 29 to 33 bytes for each call. Then the difference is
-  the heap, and it has a limit if the heap does not increase in the second half.
-- **Not the heap:** the growth outside it is above 33 bytes. Then the consumer keeps memory that the
-  probes did not find. Its cause stays open, and the measured value, not 32 bytes, sets each
+- **Heap:** the growth outside the V8 heap is 29 to 33 bytes for each call. Then the difference
+  is the heap, and it has a limit if the heap does not increase in the second half.
+- **Not the heap:** the growth outside it is above 33 bytes. Then the consumer keeps memory that
+  the probes did not find. Its cause stays open, and the measured value, not 32 bytes, sets each
   limit below.
+
+### Check of the number of calls (2026-12-26, after the longer run, before the check)
+
+The longer run gives "not the heap": 266 bytes for each event outside the V8 heap. The divisor of
+6 calls comes from a count of single calls in another session. The step now also counts the plv8
+calls of the measured consumer itself, for each routine. If that count gives 29 to 33 bytes for
+each call, the divisor was wrong and P1 holds. If it stays at 6, the cause stays open.
+
+### Results (2026-12-26)
+
+The three runs are on the workstation, which had other work (load 10 to 17 on 4 CPUs), with a quota
+of 1 CPU and 1 GiB for the database. No run had an environment problem. The reports are in
+`.agents/benchmarks/micro/`.
+
+| Report                              | Commit    | Command after `make bench-micro STEP=plv8-memory CPU=1` | Time   |
+| ----------------------------------- | --------- | ------------------------------------------------------- | ------ |
+| `plv8-memory-2026-12-26.json`       | `eb3c573` | none                                                    | 46 min |
+| `plv8-memory-long-2026-12-26.json`  | `8d8de20` | `SIZES=1000 SESSIONS=writer,consumer,consumer_no_plv8`  | 93 min |
+| `plv8-memory-calls-2026-12-26.json` | `963eedb` | `SESSIONS=consumer`                                     | 8 min  |
+
+| Session                   | Operations | plv8 calls | Warm-up growth | Slope for each operation | For each call | Largest `RssAnon` |
+| ------------------------- | ---------- | ---------- | -------------- | ------------------------ | ------------- | ----------------- |
+| `control_read`            | 200,000    | 0          | 0.1 MB         | 0.0 bytes                |               | 4.0 MB            |
+| `control_append`          | 200,000    | 0          | 0.2 MB         | 0.0 bytes                |               | 5.9 MB            |
+| `writer`                  | 200,000    | 2          | 4.8 MB         | 64.7 bytes               | 32.3 bytes    | 22.5 MB           |
+| `writer`, long            | 1,000,000  | 2          | 15.4 MB        | 64.5 bytes               | 32.3 bytes    | 72.8 MB           |
+| `writer_sql_connection`   | 200,000    | 1          | 3.6 MB         | 32.2 bytes               | 32.2 bytes    | 16.3 MB           |
+| `writer_client_reset`     | 200,000    | 2          | 4.8 MB         | 64.7 bytes               | 32.4 bytes    | 22.5 MB           |
+| `writer_owner_reset`      | 200,000    | 2          | 2.5 MB         | 0.1 bytes                | 0.0 bytes     | 10.7 MB           |
+| `consumer`                | 50,000     | 6          | 6.2 MB         | 275.5 bytes              | 45.9 bytes    | 25.0 MB           |
+| `consumer`, long          | 250,000    | 6          | 19.6 MB        | 263.6 bytes              | 43.9 bytes    | 78.7 MB           |
+| `consumer`, calls counted | 50,000     | 6          | 6.3 MB         | 281.4 bytes              | 46.9 bytes    | 25.8 MB           |
+| `consumer_owner_reset`    | 50,000     | 6          | 4.4 MB         | -0.9 bytes               | -0.1 bytes    | 14.9 MB           |
+| `consumer_no_plv8`        | 50,000     | 0          | 2.8 MB         | 1.1 bytes                |               | 11.6 MB           |
+| `consumer_no_plv8`, long  | 250,000    | 0          | 2.8 MB         | 1.4 bytes                |               | 11.8 MB           |
+
+One MB is 1,000 kB of `/proc`. The warm-up growth of the first 20 % also contains the slope: of
+the 15.4 MB of the long writer, about 12.6 MB is the slope, so the true warm-up is about 3 MB.
+
+- **P1 holds for the writer** and does not hold for the consumer. The growth of both is linear.
+- **P2 holds:** each control is valid. A session with no plv8 call does not increase.
+- **P3 holds:** `plv8_reset ()` by the login of the writer changes nothing. The slope is the same
+  as with no reset.
+- **P4:** the size, and the reset, agree with the cause in the source. No changed build of plv8
+  proves it.
+- **Consumer, open:** the growth outside the V8 heap is 266 bytes for each event, 44 for each
+  call, so it is "not the heap". The heap stayed at 3.9 MB, then 2.8 MB. The count of the
+  measured session is 5.996 calls for each event, so the divisor is right. The growth needs
+  plv8 (the control), and the reset of the owner removes it. The cause of the 12 to 15
+  bytes above 32 for each call is not known. The three runs gave 264 to 281 bytes for each event.
+- **Count of the item:** a finalization has 2 plv8 calls also. The item did not list it.
+
+### Comparison of the options
+
+| Option                                                          | L1, memory                                                       | L2, cost of an append                 | L3, correctness                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------- |
+| A. Limit of the session lifetime                                | Yes: 64 MiB is 1,040,000 appends, or 238,000 events at 281 bytes | Yes: about 75 ms for each new session | Writer: yes. Consumer: no work is lost, but **its ID changes**  |
+| B1. `plv8_reset ()` by the login                                | No: no effect                                                    | Not applicable                        | Yes, because it does nothing                                    |
+| B2. `plv8_reset ()` as the owner, each 10,000 appends           | Yes: the memory stays at 10.7 MB                                 | Yes: about 7 ms for each reset        | **No: it can stop the server**                                  |
+| C1. `connections_record` in plpgsql, with a lookup in each call | No: half of the growth of a writer                               | No: 1.26 times                        | Not probed                                                      |
+| C2. The same, with the ID in the session state of a sequence    | No: half of the growth of a writer                               | Yes: 0.95 times                       | Not probed                                                      |
+| C3. C2, and a check in plpgsql for the events of a consumer     | Yes for a consumer (1.4 bytes for each event), no for a writer   | Not measured for a consumer           | Each event finalized once. Changes who validates a system event |
+
+- **The control of the cost** is valid: 0.99 times (p25 to p75: 0.91 to 1.13). The spread is
+  large, so a difference below about 10 % is not proven. C2 is "not slower", not "faster". The
+  lowest cost with no validation at all is 0.81 times.
+- **A, session lifetime:** a new connection takes 11 ms and its first append 63 ms (medians),
+  against 1 ms for a normal append. Divided by 1,000,000 appends, this is nothing. For a
+  consumer, 10 cycles of a stop and a new start with waiting work had a gap of 135 ms (median).
+  All 2,000 events were finalized, with no error and no dead letter. The consumer has a new ID
+  after each cycle (ADR B05).
+- **B2, reset as the owner:** a reset in a transaction that called a plv8 routine before stops
+  the server process with signal 11 at the end of the transaction, and PostgreSQL then ends all
+  connections. The source agrees: the reset disposes the isolate, but the transaction callback
+  still resets handles in it. The guard on the transaction ID fails when the transaction only
+  read. The guard on the first statement fails when the statements are in one message. So a login
+  with `EXECUTE` on the routine could stop the database, as in RFC 0059. The wrong validator and
+  the wrong connection of L3 were not seen, because the server stopped first.
+- **C, no plv8:** a JSON Schema contract needs JavaScript, so an append of a client always has
+  one plv8 call. C can remove all growth only from a session that writes only coordination
+  events: a consumer. `currval` gives only a value that the session set, and no client has a
+  right on the sequence.
+
+### Recommendation
+
+**Option A, a limit on the operations of a session.** It is the only option that meets L1 for the
+writer and for the consumer and that cannot stop the server. It does not meet L3 as written for a
+consumer: the consumer gets a new ID at each limit. ADR B05 defines a new connection as a new
+consumer, and the cycles lost no work, but the developer must accept this. Count operations,
+not time: at 100 appends each second a writer reaches 64 MiB in 2.9 hours, and at 1 each second
+in 12 days.
+
+- **Writer:** set `maxUses` of the node-postgres pool to 500,000 or less, half of the limit. No
+  product change: a line in SOP 0009. A batch is one use but has 2 plv8 calls for each item, so
+  divide `maxUses` by the items of a batch (calculated from the routine, not measured).
+- **Consumer:** a new option of `startConsumer` that does a normal stop and a new start after a
+  number of events, with 125,000 as the default. This is a small change of the SDK. Risk: a stop
+  waits for the handlers, so long work makes the gap longer, and the application sees a new
+  consumer ID.
+- **Not limited:** a client with no pool limit and no SDK. The 32 bytes stay for it, and only the
+  record warns.
+
+**Do not use B.** Use C3 for the consumer only if a new consumer ID at an interval is not
+acceptable: it replaces a contract check of system events with a plpgsql check, which the
+developer must decide. The upstream report (the handle that is not reset, and the stop after
+`plv8_reset ()`) can remove the cause, but not before RDS has a version with the fix (ADR A02).
+
+**Not verified:** the cause of the higher value of the consumer; the cost of a confirmation with
+C3; L3 of C1 and C2 after a rollback; a session on RDS; a session with batches; and a session of
+`publisher_log`.
 
 ## Not measured
 
