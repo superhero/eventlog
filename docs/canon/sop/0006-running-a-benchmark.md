@@ -270,6 +270,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      Autovacuum changes statistics during a run, and a new session then plans differently
      (RFC 0035, method change 12). Analyze these tables in the seed, remove the rows of the
      round after it, and turn autovacuum off on them for an isolated measurement.
+   - A step that updates the same row many times must pause the connection watcher and the other
+     jobs. The sleep of a job that loops holds a snapshot, so PostgreSQL cannot remove the dead
+     versions of the row, and the work of an operation changes from round to round (RFC 0070,
+     "Change of the method of pace-window").
    - Give every new microbenchmark comparison a control design: the same setup, such as the
      same DDL before each round, with no change. The run is valid only when the control's
      median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read the control's
@@ -292,6 +296,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      An absolute share of `watcher-idle`, `job-interval` or `watcher-loop` from before
      `feef42e` does not compare with a later one: before it, the meter read the CPU time with
      `exec`, after it with the `host` collector (RFC 0072, "Change of the edge reads").
+     Before you use a net share of `job-interval`, read `job_interval.levels` in the report. When
+     `fixed_skip` has two levels, the net share is not one value (RFC 0072, "Levels of
+     job-interval").
    - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
      change the tables that a later step reads.
    - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with

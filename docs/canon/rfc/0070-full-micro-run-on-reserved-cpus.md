@@ -1,7 +1,7 @@
 # RFC 0070: Full micro run on reserved CPUs
 
 2026-12-22 · Claude Code · Outcome: done in 7 cycles, in parts. 3 comparisons are not valid in
-2 runs
+2 runs. 2 of them are retired, and the method of the third, `pace-window`, is changed (2026-12-26)
 
 ## Job
 
@@ -272,6 +272,89 @@ in its cycle by the rule of "Order".
   does not fail a run.
 - **Runtimes:** SOP 0006 and the help of `make bench-micro` give the runtime of each step alone
   from these runs.
+
+## Change of the method of pace-window (2026-12-26, before the next run)
+
+Backlog item `micro-comparisons-not-valid`. Of its three comparisons, only `pace-window` can
+still run. The steps `event-id` and `event-id-reads` are retired with the `NUMERIC` key (RFC
+0056, "Build", commit `c07872b`), so their two comparisons cannot get a valid control.
+
+### What the two reports show
+
+The reports are `micro-full-pace-window-2026-12-22a` and `-2026-12-22b`, at 10 rows, 40 rounds.
+
+| Possible cause    | Evidence in the raw rounds                                                                                                                                      | Verdict          |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Order of designs  | The control is slower in each of the 4 orders: 1.06 to 1.15 (a), 1.16 to 1.22 (b)                                                                               | not the cause    |
+| Quota, neighbors  | No quota pause. In the same rounds `count_index` stays at 4 % (coefficient of variation), and the control has 11 % and 10 %                                     | not the cause    |
+| Short measurement | Each round is about 0.2 s for `row` and for `count_index`, but only `row` and its control move                                                                  | not the cause    |
+| State of a table  | The control goes up and down over 4 to 9 rounds (199 to 278 µs, then 198 µs), and a round is like the round before it (correlation 0.50 and 0.44)               | the likely cause |
+| The same, start   | In run a, the first 3 rounds at 100 rows take 167 to 190 µs for `row` and its control. From round 5 on, the median is about 258 µs. `count_index` has no change | the likely cause |
+
+The reports have no record of the state of the tables, so they cannot prove the cause.
+
+### The cause, from diagnostic runs on the workstation
+
+The runs have 1 CPU, 15 measured rounds, and a copy of the step that also reads the statistics of
+`consumer_group_paces`. The workstation had other load, so its times are not evidence. The
+numbers of blocks are, because they do not depend on the load.
+
+| Blocks of the table and its index that one operation reads | `row` at 10      | control at 10    | `row` at 100     | `count_index` at 10 | Control over `row` at 10, 100, 1000 |
+| ---------------------------------------------------------- | ---------------- | ---------------- | ---------------- | ------------------- | ----------------------------------- |
+| The step as it was                                         | 49 (31 to 116)   | 48 (30 to 111)   | 196 (133 to 273) | 8.7 (6.3 to 17)     | 0.92, 1.05, 0.88                    |
+| The jobs on, `VACUUM` before each call, no autovacuum      | 35 (8 to 49)     | 44 (11 to 51)    | 176 (8 to 258)   | 7.3 (4.4 to 8.8)    | 1.09, 0.90, 0.96                    |
+| The jobs paused, with autovacuum                           | 8.0 (8.0 to 18)  | 8.0 (8.0 to 18)  | 8.0 (8.0 to 18)  | 4.0 (4.0 to 9.0)    | 1.00, 1.00, 1.00                    |
+| The jobs paused, no autovacuum                             | 8.0 (8.0 to 8.0) | 8.0 (8.0 to 8.0) | 8.0 (8.0 to 8.0) | 4.0 (4.0 to 4.0)    | 1.00, 1.00, 1.00                    |
+
+- **Cause:** the step did not pause the jobs of pg_cron. The connection watcher is a loop. Its
+  sleep of 1 s is a transaction with a snapshot (lineage 0180). While that snapshot is open,
+  PostgreSQL cannot remove the dead versions of the pace row, and one round of 1,000 operations
+  makes 2,000. `pg_stat_activity` shows it: the loop waits in `PgSleep` with a `backend_xmin`. So
+  the pages fill, the row moves to a new page about 40 times in a round, and each move adds a
+  dead entry to the index. Each later read of the row visits those entries, until autovacuum
+  removes them.
+- **Why the control moves:** the number of dead entries depends on the time of the round in the
+  second of the watcher and in the minute of autovacuum. `row` and its control have different
+  times, so they do different work. The count designs write a shorter row one time in each
+  operation, so they have a quarter of the moves.
+- **What this proves:** the jobs and autovacuum change the work of `row` and its control by a
+  factor of up to 4 from round to round, and without them the work is equal in each round.
+- **What it does not prove:** that this is the whole difference of 11 % and 20 % on sds-01. Only
+  the next run on reserved CPUs shows that. The runs also paused all jobs together, so they do
+  not separate the watcher from the pacer and the index builder.
+
+### The change
+
+1. The step pauses the connection watcher and each other job before its seed, and starts them
+   again at its end, as `job-interval` does.
+2. Autovacuum is off on `consumer_queues` and `consumer_group_paces` during the step.
+3. The report has `blocks_per_operation` for each size: for each design, the blocks of
+   `consumer_group_paces` and its index that one operation reads (median, smallest and largest
+   round), and the ratio of the control over `row`. The reads are outside of the timed call. The
+   numbers are recorded and not judged.
+
+The designs, the sizes, the rounds, the order and the limits (control 0.98 to 1.02) do not
+change.
+
+- **Check on the workstation:** the changed step ran with `CPU=1`, 40 rounds, and no error. At
+  each size, `row` and its control read exactly 8 blocks for each operation in each round, and
+  the two count designs read 4. The times are not evidence: the workstation had other load.
+- **Comparison with the earlier runs:** none. `row` reads fewer blocks now, so `count_index` over
+  `row` and `count_skip` over `row` can increase at each size. The valid cells of cycle 2 at 100
+  and 1000 rows are results of the earlier method, with the jobs on.
+- **Not measured:** the cost of the dead versions in production. There, a snapshot of 1 s covers
+  about 10 assignments of a group with a pace of 10 each second, not the 5,000 of this step.
+
+### Next run, and what each result proves
+
+`pace-window` on `4,12` with sds-01 alone. The command is that of "Order", entry 15.
+
+| Control at 10 rows | `control_over_row_median` of the blocks | Meaning                                                                               |
+| ------------------ | --------------------------------------- | ------------------------------------------------------------------------------------- |
+| 0.98 to 1.02       | 1.00                                    | The cause is confirmed on sds-01. The comparison at 10 rows is valid.                 |
+| 0.98 to 1.02       | not 1.00                                | The comparison is valid, but the table state still moves. The cause is not confirmed. |
+| Out of the range   | 1.00                                    | The table state is not the whole cause. The comparison stays not valid.               |
+| Out of the range   | not 1.00                                | Another session holds a snapshot in the run. Find it before one more run.             |
 
 ## Cost
 

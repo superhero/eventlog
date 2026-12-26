@@ -694,6 +694,116 @@ sds-01.
 - **Time:** 14 minutes 3 s from the start to the end of the receipt (RFC 0070: 852 s). Database
   memory peak 120 MiB.
 
+### Levels of job-interval (2026-12-26, before the next run)
+
+Backlog item `job-interval-two-levels`.
+
+**What the rows show.** Three reports on sds-01 have levels, not only the check run. The table
+gives the absolute share of `fixed_skip` of each row, in % of one core.
+
+| Report                                | Row 1 to row 8                                 | Largest over smallest |
+| ------------------------------------- | ---------------------------------------------- | --------------------- |
+| `instrument-job-interval-2026-12-23a` | 0.41, 0.42, 0.42, 0.84, 0.93, 0.95, 0.93, 0.87 | 2.30                  |
+| `micro-full-job-interval-2026-12-22a` | 0.50, 0.50, 0.52, 0.48, 0.48, 0.49, 0.46, 0.86 | 1.85                  |
+| `isolation-accept-job-interval`       | 1.09, 1.04, 0.99, 0.52, 0.49, 0.97, 1.01, 1.05 | 2.22                  |
+
+So the change of the edge reads is not the cause: two of the reports are from before it. The
+level can also change in a row: in row 8 of the second report, only `fixed_skip` is high.
+
+| Possible cause       | Evidence                                                                                                    | Verdict       |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- | ------------- |
+| Number of job runs   | 20 runs of `fixed_skip` and 2 of `alter_job` in each window of each report                                  | not the cause |
+| Benchmark neighbors  | The check run has a neighbor CPU time of 0 from its start to its end                                        | not the cause |
+| Thermal throttle     | No throttle event in the check run                                                                          | not the cause |
+| Other work, run CPUs | 0.82 s in 830 s, for the whole check run. A window has no record                                            | not known     |
+| Frequency            | The mean of the check run is 2.17 GHz, of a range from 0.8 GHz to more than 4.7 GHz. A window has no record | likely        |
+
+**The mechanism is measured on the same host.** In the idle cell, each window of the state `sql`
+does the same work: 20 reads, one each second. Its CPU time has two levels too, and the frequency
+separates them:
+
+| Report                              | Low level                                  | High level                                |
+| ----------------------------------- | ------------------------------------------ | ----------------------------------------- |
+| `instrument-idle-2026-12-23a`       | 4 windows, 11 to 12 ms, 2.66 to 3.34 GHz   | 8 windows, 20 to 26 ms, 1.89 to 2.22 GHz  |
+| `instrument-idle-pilot-2026-12-23a` | 6 windows, 6.3 to 7.0 ms, 4.67 to 4.69 GHz | 12 windows, 21 to 26 ms, 1.79 to 2.37 GHz |
+
+These runs used the pair `7,15`. In the pilot, the low level is exactly the 6 rows in which the
+synthetic neighbor ran in each window, on the other core `6,14`. So work on another core
+increases the frequency of the run core, and the same work then uses about a third of the CPU
+time. A CPU share of short, rare work is thus a property of the work and of the state of the
+package.
+
+- **What this proves:** on sds-01, with no change of the work, the CPU time of short work can
+  change by a factor of 2 to 4 with the frequency. The factor of the two levels is in that range.
+- **What it cannot prove:** that the frequency changed between the rows of the check run. The CPU
+  time also changes more than the frequency does (3.4 against 2.3 in the pilot), so the frequency
+  is not the only part. The other parts can be the exit from an idle state, or colder caches.
+- **A run with sds-01 alone does not prevent the levels.** The check run was alone. An idle
+  package is the slow state.
+
+**The change of the method:**
+
+1. With `CPUSET`, the step reads the span counters at each edge of each window, as the instrument
+   steps do. The `span` read is `below` in the idle cell, in which the database is as idle as
+   here. This is an exception to rule 11 for this step.
+2. The report has for each window (`raw.job_interval.windows`): the share, the mean frequency,
+   the CPU time of the neighbors and of the other work, the throttle count, and `cycles_share`.
+   The last one is the cycles of the run CPUs over those of one core at the base frequency. It
+   does not depend on the frequency, but it has all work on the run CPUs.
+3. The report has the levels of each state (`job_interval.levels`, `qa/job-interval.js`), by
+   these rules:
+   - **Two levels:** the largest share of the 8 windows is 1.5 or more times the smallest.
+   - The windows split at the geometric mean of the smallest and the largest share. Each level
+     needs 2 windows or more.
+   - **The frequency separates the levels:** each window of the low level has a higher mean
+     frequency than each window of the high level. By chance, this occurs in at most 1 of 28
+     orders.
+   - **The cycles have one level:** the largest `cycles_share` is less than 1.5 times the
+     smallest.
+
+The windows, the states, the order and the limits (control -0.10 % to +0.10 % of one core,
+removal at 1 %) do not change. The rules above do not make a run valid or not valid. They name
+the cause.
+
+**Use of a net share:** a run whose `fixed_skip` has two levels gives a net share for a
+frequency, not one value. Give its range with the frequency of each level. Do not compare its
+median with that of another run.
+
+**Next run, and what each result proves.** `job-interval` on `4,12` with sds-01 alone. Read the
+verdict of `fixed_skip`, which has the largest share:
+
+| Verdict                                                                  | Meaning                                                                                                                 |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `one level`                                                              | A run alone can have one level. It does not give the cause of the earlier levels. `Done when` accepts this.             |
+| `two levels, the frequency separates them and the cycles have one level` | The cause is the frequency: the work is the same, and only its speed changed.                                           |
+| `two levels, the frequency separates them`                               | The levels go with the frequency, but the cycles change too. The state of the package is the cause, not only the clock. |
+| `two levels, the frequency does not separate them`                       | The frequency is not the cause. Compare the other work and the neighbors of the windows.                                |
+| `two levels, one with too few windows`                                   | One window is different, as in row 8 of RFC 0070. Read its frequency. One more run is necessary.                        |
+
+### Smokes after the change of the edge reads (2026-12-26)
+
+Each step that item `job-interval-two-levels` lists ran one time on the workstation, with a CPU
+quota and no `CPUSET`. The workstation had other load, so the values are not results. Each run
+ended with exit code 0 and no environment problem, and its start and end records have the
+collector `host`.
+
+| Step               | Options                       | Time   | What it ran                                                            |
+| ------------------ | ----------------------------- | ------ | ---------------------------------------------------------------------- |
+| `pace-window`      | `CPU=1`                       | 15 min | `qa_micro_pace` of 9 arguments, with the changed method                |
+| `job-interval`     | `CPU=0.5`                     | 14 min | the changed step, with no span counters                                |
+| `watcher-idle`     | `CPU=0.5`                     | 28 min | the meter with `containerCpu`                                          |
+| `watcher-loop`     | `CPU=0.5 SIZES=1`             | 58 min | the same meter, and the crash delay                                    |
+| `dead-letter-sort` | `CPU=1 SIZES=1`               | 51 min | the `counterDelta` path, with a number of quota pauses for each design |
+| `due-drain`        | `CPU=1 CELLS=100x1 BUDGET=20` | 4 min  | a repeat with its start and end record                                 |
+| `due-read`         | `CPU=1 CELLS=100x1 BUDGET=20` | 6 min  | the same                                                               |
+
+- **`BUDGET=1` is too small for the due steps:** the noise control uses all of it, so the report
+  has no cell and no record of a repeat. The two steps ran that way first, with no error.
+- **Not covered:** the span counters need `CPUSET`, and the start gate refuses a busy host. So no
+  local run read them in `job-interval`. The unit tests cover the calculation, and the start and
+  end records of the check run give its frequency (2.17 GHz) and neighbor CPU time (0) again. A
+  due step with `CPUSET` did not run.
+
 ### Record of the item
 
 - **Done when, checked on 2026-12-23:**
