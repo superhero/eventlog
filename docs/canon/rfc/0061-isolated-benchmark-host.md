@@ -1266,6 +1266,21 @@ measured other seeds.
 - `generator_limited`: 6 cells, not 10. The unassigned list with the `NUMERIC` key is slower, so the
   generator is no longer its limit.
 
+### Generator work of a list read (2026-12-26)
+
+Decided by Claude Code, not reviewed by the developer. Backlog item
+`capacity-generator-limited-reads`.
+
+- **Cause.** A list gives 100 rows with four timestamps each, and `pg` makes a `Date` of each one.
+  The generator does not use them. In a local probe (PostgreSQL 18.6, 100 rows of the form of
+  `consumer_queue_read_ongoing`, 3 rounds of 2,000 reads, on a machine with other work), a read took
+  615 to 835 µs of generator CPU, and 285 to 358 µs when the values stay text.
+- **Change.** `readList` in `qa/capacity.js` keeps the values as text. The server does the same work
+  and sends the same bytes. More generator processes are not necessary for this.
+- **Effect on a comparison.** The latency of a read no longer contains this conversion. Thus the
+  read cells of an older report are not comparable, and the change needs a new reference. The new
+  reference must also show that the flag `generator_limited` is away.
+
 ## Session of 2026-12-24: decision of M21, the disk of a latency result
 
 On 2026-12-24 the developer wrote in the session: "point 3 I leave to ask you to review and

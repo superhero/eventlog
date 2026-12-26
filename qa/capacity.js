@@ -164,11 +164,16 @@ function readFilters(test)
     ...waiting ? [] : [['quiet aggregate, group and consumer', ['capacity-0', 'capacity-group-0', owner]], ['quiet consumer alone', [null, null, owner]], ['busy group, quiet consumer', [null, 'capacity-group-1', owner]]],
   ];
 }
-function readList(connection, test, filter)
+// The generator does not use the values of a list, so they stay text. The conversion of four
+// timestamps in each of 100 rows took more than half of the generator CPU of a read, and the
+// generator was then the limit (RFC 0061, "Generator work of a list read").
+const textValues = { getTypeParser: () => value => value };
+function readList(connection, test, values)
 {
-  if (test.read === 'statistics-assignment') return connection.query("SELECT\n  *\nFROM\n  statistics_read_assignment ($1);", filter);
-  if (test.read === 'unassigned') return connection.query("SELECT\n  *\nFROM\n  consumer_queue_read_unassigned ($1, $2);", filter.slice(0, 2));
-  return connection.query(`SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::NUMERIC);`, filter);
+  const list = test.read === 'statistics-assignment' ? { text: "SELECT\n  *\nFROM\n  statistics_read_assignment ($1);", values }
+    : test.read === 'unassigned' ? { text: "SELECT\n  *\nFROM\n  consumer_queue_read_unassigned ($1, $2);", values: values.slice(0, 2) }
+      : { text: `SELECT\n  *\nFROM\n  consumer_queue_read_${test.read.replace('-', '_')} ($1, $2, $3::NUMERIC);`, values };
+  return connection.query({ ...list, types: textValues });
 }
 function newContext(test)
 {

@@ -14,9 +14,10 @@ the cells are in the profile `quick` (the cells of 1,000,000 rows with 4 writers
 
 - **Source:** [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md), "Capacity reference
   R"; [issue #27](https://github.com/superhero/eventlog/issues/27)
-- **Next step:** Find the generator work of one read in these cells. Then propose a change, for
-  example more generator processes, or fewer generator tasks for each read. A change of
-  `qa/capacity.js` changes the seed hash, so the change needs a new reference of main.
+- **Started:** 2026-12-26
+- **Next step:** Make the new capacity pilot and reference of main on sds-01, after the last planned
+  change of the structure, and look for the flag. The generator keeps the values of a list as text
+  since 2026-12-26 (RFC 0061, "Generator work of a list read").
 - **Done when:**
   - A full run of main has no `generator_limited` flag in the read-history cells, and it is the
     new reference (RFC 0061, R4 and R5).
