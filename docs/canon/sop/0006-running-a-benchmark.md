@@ -358,6 +358,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      Each cell has `waits`: the time of each call, and the waits of the calls of 100 ms or more. The
      run prints a line `slow calls` only for a cell that has some. RFC 0069 ("Slow calls") tells what
      proves a cause.
+   - `RATES` with `PILOT=1` runs the open loop on a profile that has no committed values. Each
+     hold only records (`recorded`), so it gives no verdict and no lower bound (RFC 0065, "CPU
+     and RAM profiles").
    - Each capacity measurement also has `diagnostics`: the scans, the autovacuum analyses
      and the size estimates of the queue tables across the window, the commits in each
      second, and each queue statement. `EXPLAIN=1` adds the plan shapes of 1 statement in

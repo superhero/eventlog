@@ -60,6 +60,7 @@ Feature: The plan of each make target
       | bench             | CONTROL=25,closed                       | --control 25,closed                          |
       | bench             | QUEUE=100                               | --queue 100                                  |
       | bench             | LIFECYCLE_ROWS=600000                   | --lifecycle-rows 600000                      |
+      | bench             | PILOT=1                                 | --pilot                                      |
       | bench-compare     | REFERENCE=a.json REPORT=b.json          | --reference a.json --report b.json           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json MARGIN=9 | --margin 9                                   |
       | bench-compare     | REFERENCE=a.json REPORT=b.json ALL=1    | --all                                        |

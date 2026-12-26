@@ -18,7 +18,7 @@ export function capacityOptions(args)
     explain: { type: 'boolean' }, probe: { type: 'string' }, 'autoanalyze-offset-ms': { type: 'string' },
     cpuset: { type: 'string' }, 'cgroup-parent': { type: 'string' }, cpu: { type: 'string' }, memory: { type: 'string' },
     rates: { type: 'string' }, 'hold-seconds': { type: 'string' }, 'warm-seconds': { type: 'string' }, control: { type: 'string' }, queue: { type: 'string' },
-    'lifecycle-rows': { type: 'string' },
+    'lifecycle-rows': { type: 'string' }, pilot: { type: 'boolean' },
   } });
   if (!['smoke', 'quick', 'capacity', 'history'].includes(values.profile)) throw new Error('profile must be smoke, quick, capacity or history');
   const smoke = values.profile === 'smoke';
@@ -135,15 +135,16 @@ export function cacheVolumeName(hash, cache = null)
 // and the warm-up in seconds, CONTROL the S2 controls (a rate or closed), and QUEUE the size of
 // the queue (default: the arrivals of 1 s). --lifecycle-rows gives the largest number of
 // coordination rows that a hold reads for its full lifecycle report (default LIFECYCLE_ROWS); the
-// two log rates always come from a count in SQL. Without RATES, the other options are refused.
+// two log rates always come from a count in SQL. --pilot (PILOT=1) only records (openRules). Without
+// RATES, the other options are refused.
 export function openOptions(values, { independent, writers })
 {
-  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue', 'lifecycle-rows'];
+  const names = ['hold-seconds', 'warm-seconds', 'control', 'queue', 'lifecycle-rows', 'pilot'];
   if (values.rates === undefined)
   {
     const given = names.filter(name => values[name] !== undefined);
     if (given.length) throw new Error(`${given.join(', ')} need rates (RATES)`);
-    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null };
+    return { rates: null, holdSeconds: null, warmSeconds: null, control: [], queue: null, lifecycleRows: null, pilot: false };
   }
   if (!independent) throw new Error('rates need workloads with their own aggregates: ONLY=append-independent or lifecycle-independent');
   if (writers.length !== 1) throw new Error('rates need one writer count');
@@ -162,7 +163,7 @@ export function openOptions(values, { independent, writers })
   if (queue !== null && !(Number.isInteger(queue) && queue >= 0 && queue <= 1000000)) throw new Error('queue must be an integer between 0 and 1000000');
   const lifecycleRows = values['lifecycle-rows'] === undefined ? LIFECYCLE_ROWS : Number(values['lifecycle-rows']);
   if (!(Number.isInteger(lifecycleRows) && lifecycleRows >= 0 && lifecycleRows <= 10000000)) throw new Error('lifecycle-rows must be an integer between 0 and 10000000');
-  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue, lifecycleRows };
+  return { rates, holdSeconds: seconds('hold-seconds', 1, 3600), warmSeconds: seconds('warm-seconds', 0, 600), control, queue, lifecycleRows, pilot: values.pilot ?? false };
 }
 
 // The default limit of the coordination rows of the full lifecycle report of a hold: a hold of
@@ -186,6 +187,18 @@ export const scheduleLagLimit = 3.19;
 // a control then records its CPU time with no ratio. profile is the database of the pilot: 2
 // logical CPUs, no CPU quota and 1 GiB. A run of another profile has no reference (item 22).
 export const controlReference = { type: 101, cpu_per_event: 4392.8, profile: { logical_cpus: 2, cpu_quota: null, memory_gib: 1 } };
+
+// The rules of an open-loop run (RFC 0065). A measured run uses the committed values, which are from
+// one profile. With --pilot (PILOT=1), no criterion, no signal limit and no S2 reference applies:
+// each hold only records, so a run of another profile has no verdict and no lower bound (RFC 0065,
+// "CPU and RAM profiles"). The limit of the schedule lag stays, because it is a limit of the
+// generator, not of the database.
+export function openRules(pilot)
+{
+  if (!pilot) return { criteria: steadyState, limits: disturbanceLimits, reference: controlReference, lagLimit: scheduleLagLimit };
+  const none = values => Object.fromEntries(Object.keys(values).map(name => [name, null]));
+  return { criteria: none(steadyState), limits: none(disturbanceLimits), reference: { type: null, cpu_per_event: null }, lagLimit: scheduleLagLimit };
+}
 
 // The CPUs that the database can use, from its cgroup counters: the quota in CPUs (null for
 // no quota) and the logical CPUs of its list. A counter that is not known gives the value that

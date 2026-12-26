@@ -176,7 +176,7 @@ bench: qa-build
 		$(if $(CPUSET),--cpuset $(CPUSET)) $(if $(CGROUP_PARENT),--cgroup-parent $(CGROUP_PARENT)) $(if $(CPU),--cpu $(CPU)) $(if $(MEMORY),--memory $(MEMORY)) \
 		$(if $(BENCH_CACHE),--cache $(BENCH_CACHE)) $(if $(RATES),--rates $(RATES)) $(if $(HOLD),--hold-seconds $(HOLD)) \
 		$(if $(WARM),--warm-seconds $(WARM)) $(if $(CONTROL),--control $(CONTROL)) $(if $(QUEUE),--queue $(QUEUE)) \
-		$(if $(LIFECYCLE_ROWS),--lifecycle-rows $(LIFECYCLE_ROWS))
+		$(if $(LIFECYCLE_ROWS),--lifecycle-rows $(LIFECYCLE_ROWS)) $(if $(filter 1,$(PILOT)),--pilot)
 
 bench-compare: node_modules/.package-lock.json
 	$(if $(REFERENCE),,$(error REFERENCE=<report file> is required))
@@ -488,6 +488,7 @@ PERFORMANCE
                          [CPUSET=list] [CGROUP_PARENT=slice] [CPU=n] [MEMORY=GiB]
                          [BENCH_CACHE=name] [RATES=n[,n]] [HOLD=s] [WARM=s]
                          [CONTROL=n|closed[,...]] [QUEUE=n] [LIFECYCLE_ROWS=n]
+                         [PILOT=1]
       Capacity run in a disposable copy of a kept database. smoke (default)
       proves the workloads run, in a few minutes. quick runs the capacity
       workloads below 10,000,000 rows once each, with 1 and 4 writers, in
@@ -540,6 +541,9 @@ PERFORMANCE
       the reference type in CONTROL (101), and the CPU pairs, the database
       profile and the slice of the committed limits. LIFECYCLE_ROWS sets the
       most coordination rows that a hold reads in full (default 100,000).
+      PILOT=1 runs each of the RATES in the given order on any profile, and
+      only records: no criterion, no signal limit, no verdict and no lower
+      bound. Use it for a profile that has no committed values.
   make bench-compare REFERENCE=file REPORT=file[,rerun] [MARGIN=25] [ALL=1]
                      [MODE=regression|profile|prefetch] [VARY=field[,field]]
       Compares a capacity report with a reference report, cell by cell: the
