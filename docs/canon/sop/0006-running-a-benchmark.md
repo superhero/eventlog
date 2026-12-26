@@ -262,6 +262,11 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    - `pace-read` runs only when `STEP` names it. It compares the read of the peak of each pace
      with the earlier read of the queue rows and with `statistics_read_events`, on a log of `SIZES`
      million events (one integer from 1 to 10, default 10). Its rules are in RFC 0069.
+   - `idempotent-probe-plan` runs only when `STEP` names it. It compares the plan cache modes of the
+     idempotent probe, with one transaction for each call, with and without a large root in another
+     aggregate. `SIZES` gives the numbers of other aggregates after 0 (default `100,500,1000`), and
+     `SIZES=0` runs only the cells with no other aggregates. Its rules are in RFC 0057, "Method for
+     the custom plans of the probe".
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_record`. A prepare after it stops the
      server process (RFC 0059).
@@ -287,9 +292,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`, `schedule-skip`,
      `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`, `setting-read`,
      `setting-cache`, `setting-retry`, `job-interval`, `registration`, `roots`, `aggregates`,
-     `attempt-checkpoint`, `dead-letter-sort`, `backpressure-limits` and `backpressure-cost`
-     steps have a control. The range of the `registration` control is 0.95 to 1.05, because of
-     catalog churn and few operations per round (RFC 0038, "Registration cost"). Three steps
+     `attempt-checkpoint`, `dead-letter-sort`, `backpressure-limits`, `backpressure-cost` and
+     `idempotent-probe-plan` steps have a control. The range of the `registration` control is
+     0.95 to 1.05, because of catalog churn and few operations per round (RFC 0038,
+     "Registration cost"). Three steps
      measure a CPU share of one core, not a ratio. In `watcher-loop`, the run is valid when the
      control's median share is from -0.10 % to +0.10 % of one core (RFC 0057, run e).
      `job-interval` uses the same rule, with the share less the paused share of its row (RFC

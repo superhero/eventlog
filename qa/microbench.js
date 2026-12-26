@@ -21,6 +21,7 @@ import { memoryProblems } from './instrument-cost.js';
 import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { paceReadStep } from './pace-read.js';
+import { idempotentProbePlanStep } from './idempotent-probe-plan.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName, spanChanges, spanCounters, withSiblings } from './environment.js';
 import { levels, windowFacts } from './job-interval.js';
@@ -112,6 +113,7 @@ const STEPS = {
   'backpressure-cost': 'the same lifecycle in a group with all limits: the first build of the limits, the same with one part of its cost less, the lineage, and stored counters (RFC 0069); only with STEP',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
   'pace-read': 'the admin read of the paces: the peak from the log events, against the earlier read of the queue rows and against statistics_read_events, on a log of 14 days (RFC 0069). Only when STEP names it',
+  'idempotent-probe-plan': 'the plan of the idempotent probe: the default plan cache against a forced generic plan and a statement form with a small estimate, with and without a large root in another aggregate, at different numbers of aggregates (RFC 0057). Only when STEP names it',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
   'due-read': 'the due read of the step before RFC 0062 (old) against the read in the order of the due times (new), in the drain of part A of due-drain, with limits 1 to 13 (RFC 0062). Only when STEP names it',
@@ -124,7 +126,7 @@ const STEPS = {
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'pace-read'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'pace-read', 'idempotent-probe-plan'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -4815,6 +4817,8 @@ WHERE
   for (const cell of ['idle', 'busy']) if (selected.has(`instrument-${cell}`)) instrumentReport[`instrument_${cell}`] = await instrumentStep({ cell, client, container, limits, neighbor: NEIGHBOR, budget: BUDGET, balanced });
   // The first commit after an idle span (item 17), in the main server, before its end.
   const paceRead = selected.has('pace-read') ? { pace_read: await paceReadStep({ client, size: PACE_READ_SIZE[0], rounds: 8, balanced }) } : {};
+  // The plan of the idempotent probe (RFC 0057). SIZES gives the numbers of other aggregates after 0.
+  const probePlan = selected.has('idempotent-probe-plan') ? { idempotent_probe_plan: await idempotentProbePlanStep({ client, uri: container.getConnectionUri(), sizes: [0, ...option('--sizes') === null ? [100, 500, 1000] : SIZES], rounds: ROUNDS, balanced }) } : {};
   const idleCommitReport = selected.has('idle-commit') ? { idle_commit: await idleCommitStep({ client, container, limits }) } : {};
   if (selected.has('idle-commit-4')) idleCommitReport.idle_commit_4 = await heldCommitStep({ client, container, limits });
   // The end of the main server, before the registration step.
@@ -4979,7 +4983,7 @@ WHERE
     ...selected.has('closed-check') && { closed: Object.fromEntries(closedKeys.map(key => [key, summaries(rounds[key])])) },
     ...selected.has('live-waiting') && { live_waiting: summaries(rounds.live_waiting) },
     ...selected.has('batch') && { batch_append: summaries(rounds.batch_append), batch_publish: summaries(rounds.batch_publish), append_checks: summaries(rounds.append_checks) },
-    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...plv8MemoryReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...registration, raw: rounds };
+    ...selected.has('recovery-notify') && { recovery_notify: summaries(rounds.recovery_notify) }, ...recovery, ...idempotent, ...watcher, ...idempotentLookup, ...watcherIdle, ...scheduleSkip, ...watcherLock, ...watcherXact, ...watcherSetting, ...settingRead, ...settingCache, ...settingRetry, ...jobInterval, ...watcherLoop, ...pace, ...roots, ...aggregates, ...attemptCheckpoint, ...deadLetterSort, ...backpressure, ...dueDrainReport, ...plv8ThreadsReport, ...plv8MemoryReport, ...instrumentReport, ...idleCommitReport, ...paceRead, ...probePlan, ...registration, raw: rounds };
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
   written = true;

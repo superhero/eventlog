@@ -1095,6 +1095,157 @@ The cause is in main: the plan of `aggregate_root_event_id`.
   `schedule-skip` in one database, at a commit with the fix. The backlog item
   `idempotent-probe-custom-plans` holds it.
 
+#### Method for the custom plans of the probe (2026-12-26, set before any run that it judges)
+
+Backlog item `idempotent-probe-custom-plans`, issue #27. The session that leads the work took the
+technical path "measure". It needs no product decision, and it changes no product code.
+
+**The facts of the item, checked on `main` at `a542641`** (workstation, shared, load 9 to 11, a
+database of its own with 1 CPU, PostgreSQL 18.6, the real function, one transaction for each call,
+a hit on a root of 10 events). An indication only:
+
+- **Still true:** with a root of 60,000 events in another aggregate and the default
+  `plan_cache_mode`, the function keeps custom plans. `NUMERIC` IDs and RFC 0073 did not change
+  this: RFC 0073 sets plans only on the routines of `consumer_queues`.
+- **Cost:** with 8 partitions, a call takes about 100 to 181 µs with custom plans, and about 30 µs
+  with a forced generic plan. With no large root, the default selects the generic plan.
+- **New fact: the number of aggregates.** `aggregates` has one partition for each aggregate. A
+  kept generic plan takes a lock on each partition in each transaction, also on the partitions that
+  it does not read. A custom plan locks only its own partition.
+
+  | Partitions | Default (µs) | Forced generic (µs) | `bounded` (µs) | Locks: default / forced generic |
+  | ---------- | ------------ | ------------------- | -------------- | ------------------------------- |
+  | 8          | 100 to 181   | 28 to 68            | 31 to 42       | 9 / 14                          |
+  | 100        | 104 to 247   | 52 to 267           | 76 to 451      | 9 / 106, calculated             |
+  | 500        | 106 to 180   | 182 to 429          | 175 to 399     | 9 / 506, calculated             |
+  | 1,108      | 109 to 161   | 390 to 1,042        | not measured   | 9 / 1,114                       |
+
+  Each cell has a large root and 3 to 12 samples of 1,000 calls (500 calls with 1,108 partitions).
+  The columns did not run in a balanced order. `bounded` is a design below.
+
+- **Thus a forced generic plan is not safe for each number of aggregates.** Its time and its locks
+  grow with the number of aggregates. The lock table is shared and has a fixed size: when
+  85 sessions at the same time each took 1,009 locks in an open transaction, 46 of them failed with
+  "out of shared memory".
+- **The default has a part of this risk too.** It makes a generic plan one time in each session, to
+  compare the costs. That transaction locks each partition and its index: 1,009 locks with 508
+  partitions. With no large root, the default can also keep the generic plan.
+
+**Step:** `idempotent-probe-plan` (`qa/idempotent-probe-plan.js`), only with `STEP`. Each design
+replaces the real function, so each round starts with a new plan cache.
+
+| Design     | Change of the function                                                             |
+| ---------- | ---------------------------------------------------------------------------------- |
+| `today`    | None: the reference                                                                |
+| `control`  | None                                                                               |
+| `set_only` | `SET plan_cache_mode = auto`: the cost of a `SET` clause in each call, and no more |
+| `generic`  | `SET plan_cache_mode = force_generic_plan`                                         |
+| `bounded`  | No setting. Conditions that are always true decrease the estimate of the root      |
+
+- **`bounded`** adds `root >= $2`, `root <= $2`, `event_id >= 0` and `event_id <= 'Infinity'`, the
+  last two as scalar subqueries. The result does not change. The estimate for the large root goes
+  from 60,000 rows to 1 or 2, so the default selects the generic plan while there are few
+  partitions, and goes back to custom plans when there are many. It depends on an estimate: a
+  much larger root can bring the custom plans back. That size is not measured.
+- **Rejected before the benchmark:** a dynamic statement on the partition itself. It plans in each
+  call and took 117 to 295 µs with a large root, not less than `today`.
+- **Rejected before the benchmark:** two lighter forms of `bounded`, which compare `root || ''`. The
+  default kept custom plans with 8 partitions.
+- **Cells:** 0, 100, 500 and 1,000 other aggregates (`SIZES`), each with no large root and with one
+  root of 60,000 events in another aggregate.
+- **Timed calls:** `append_hit`, a whole idempotent append that is skipped, which calls the function
+  two times; `probe_hit` and `probe_miss`, the function alone on a root of 15 events. Each call
+  has its own transaction, because the locks stay until the end of a transaction. Each round makes
+  50 calls before the time starts and 1,000 timed calls. The run has 5 warm-up rounds and 40 rounds,
+  in a balanced order.
+- **Facts of each cell, not timed:** the kind of plan, and the relation locks of one probe, of one
+  append and of the first seven calls of a session in one transaction.
+- **Correctness, not timed,** for each design, with 20 counted calls for each cell, after the plan
+  cache made its selection:
+  - `skewed_*`: a root of 60,000 events in the aggregate of the probe itself, a hit, a miss, a root
+    that does not exist and the large root;
+  - `empty`: an aggregate with no events and with an analyze of the empty partition;
+  - `grown_*`: the same session after the partition got 60,000 rows with no analyze.
+
+**Limits. No limit changes after a run.**
+
+| ID  | Rule                                                                                                                                                                                                                    |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1  | The run has the status complete, no environment problem, the label `reserved` at the start and the end, and a clean tree at the commit of these rules.                                                                  |
+| P2  | Control: `over_today.median` of `control` is from 0.98 to 1.02. If not, that kind of that cell is not valid. At most one rerun.                                                                                         |
+| P3  | Correctness: each cell of `correctness` has `passed`: no wrong result, no row from a scan of the whole partition, no scan of the whole log, and at most one index entry more than the events of the root for each call. |
+| P4  | Upper limit of cost: the median of `append_hit` over `today` is at most 1.03 in each cell.                                                                                                                              |
+| P5  | Benefit: the median of `append_hit` over `today` is at most 0.90 in the cell with a large root and no other aggregates.                                                                                                 |
+| P6  | Locks: `locks_probe` and `locks_append` are at most 64 (the default `max_locks_per_transaction`), or at most the higher value of `today` in the two cells with the same number of aggregates.                           |
+| P7  | Upper limit of the present cost: in each cell with a large root, `probe_hit` of `today` less the lowest median of all designs is at most 150 µs.                                                                        |
+
+`probe_hit`, `probe_miss`, `set_only` and `locks_first_seven` are records that explain a result. They
+give no verdict, except for P7.
+
+P3 counted the scans, not their rows, in a first trial on the workstation (`SIZES=0`, before the
+commit of these rules). `today` and `bounded` scan the partition while it is empty, which reads no row
+and does no harm, so the rule now counts the rows. No other limit changed after the trial.
+
+**What each result decides:**
+
+| Result                                         | Decision                                                                                                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generic` passes P3 to P6                      | Set `force_generic_plan` on the function, with a test in `tests/pgtap/idempotent-probe-plan.sql`                                                               |
+| `generic` fails P4 or P6                       | Reject the setting: it moves the cost to databases with many aggregates                                                                                        |
+| `bounded` passes P3 to P6                      | Build `bounded`, with a test of the plan and of the locks                                                                                                      |
+| Both pass                                      | Build the one with the lower `append_hit` in the two cells of P5 and of 100 aggregates with a large root. With a difference inside p25 to p75, build `generic` |
+| `bounded` fails P4 or P6 at 100 or more        | Reject it: no rule tells how many aggregates a database has. The developer can change this with a limit of the number of aggregates                            |
+| No design passes, and P7 passes                | Accept the custom plans. No change of the function. The item is done after the run of the four steps                                                           |
+| No design passes, and P7 fails                 | The item stays open: a new design is necessary, such as the index on the log of run d                                                                          |
+| A design fails P3                              | Reject the design. If `today` fails P3, it is a defect of the product: fix it first (SOP 0005)                                                                 |
+| P1 or P2 fails two times in a cell that judges | No decision from this cell. The function stays as it is, and the item stays open                                                                               |
+
+A build needs its own commit, with `make check`. Independent of the result, `today` with more than
+64 locks in a cell is a finding of the system: it gets its own backlog item.
+
+**Run of the four steps:** `validation`, `closed-check`, `live-waiting` and `schedule-skip`, in this
+order in one database, at a commit with the fix of `ecae3c4`. It passes when the report has no
+environment problem, no step fails, the control of `live-waiting` and of `schedule-skip` is from 0.98
+to 1.02, and `schedule-skip` ends with no call that grows: for each design and case, the median of
+rounds 31 to 40 divided by the median of rounds 1 to 10 is below 1.25. It decides only the second
+half of `Done when`.
+
+**Commands,** from a clean tree at the commit of the step, on sds-01 (SOP 0019), one after the other:
+
+```sh
+node .agents/qa/swarm.js micro idempotent-probe-plan probe-plan-smoke-2026-12-26 --sizes 0 \
+  --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 30
+node .agents/qa/swarm.js micro idempotent-probe-plan probe-plan-2026-12-26 \
+  --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 90
+node .agents/qa/swarm.js micro validation,closed-check,live-waiting,schedule-skip \
+  probe-four-steps-2026-12-26 --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 45
+```
+
+**Local smoke, no evidence for a decision** (`probe-plan-local-smoke-2026-12-26.json`, commit
+`b1019c0`, a clean tree, the workstation, 1 CPU, label `shared`, a load of 19 at the start and 7 at
+the end, `SIZES=100,1000`, 32 minutes). The step ran to its end with no environment problem. Each design
+passed P3. Only 1 of the 6 controls of `append_hit` is valid (100 aggregates with a large root), so
+the times are an indication. The kinds of plan and the locks do not depend on the load.
+
+The cell gives the other aggregates and the large root. The values are the median of `append_hit` in
+µs, then the kind of plan and the locks of one probe:
+
+| Cell           | `today`           | `generic`             | `bounded`        |
+| -------------- | ----------------- | --------------------- | ---------------- |
+| 0, no root     | 430, generic, 18  | 418, generic, 18      | 435, generic, 18 |
+| 0, a root      | 707, custom, 8    | 413, generic, 18      | 432, generic, 18 |
+| 100, no root   | 478, generic, 118 | 496, generic, 118     | 808, custom, 8   |
+| 100, a root    | 617, custom, 8    | 436, generic, 118     | 770, custom, 8   |
+| 1,000, no root | 649, custom, 8    | 1,129, generic, 1,018 | 784, custom, 8   |
+| 1,000, a root  | 574, custom, 8    | 982, generic, 1,018   | 678, custom, 8   |
+
+- The first seven calls of a session took 232 locks with 100 other aggregates, and 2,032 with 1,000,
+  in each design.
+- This indicates that `generic` fails P4 and P6 at 1,000, and that `bounded` fails P4 at 100. Then the
+  table above gives "Accept the custom plans", if P7 passes. The limits stay as they are.
+- `today` with no large root and 100 other aggregates holds 118 locks. This is the finding of the
+  system that the text above names.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
