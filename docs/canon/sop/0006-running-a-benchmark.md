@@ -250,6 +250,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      are the one-time probes of item 17 (RFC 0061): the first commit after an idle span of
      250 ms, and 4 writers after a held lock of 250 ms, each against the tenth commit of a
      steady sequence. Each takes about 1 minute on reserved CPUs. Their rules are in RFC 0061.
+   - `pace-read` runs only when `STEP` names it. It compares two ways to read the peak of each pace
+     from the log events with the other statistics of the overview, on a log of `SIZES` million
+     events (one integer from 1 to 10, default 10). Its rules are in RFC 0069.
    - In a plv8 body of a step, prepare each statement before the first call of a plv8
      `SECURITY DEFINER` routine, such as `connections_record`. A prepare after it stops the
      server process (RFC 0059).

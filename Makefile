@@ -673,6 +673,11 @@ PERFORMANCE
                        tenth commit of a steady sequence of the 4, in 100
                        rounds (item 17, RFC 0061, a one-time probe); only
                        with STEP, and with CPUSET
+        pace-read      the admin read of the paces: the peak from the log
+                       events, by two ways, against the read of the queue
+                       rows and against the other statistics of the
+                       overview, on a log of 14 days (RFC 0069); only with
+                       STEP
       STEP runs only the named steps; an unknown name fails and lists the
       valid ones. Without STEP, all steps take about 8.2 hours on reserved
       CPUs (CPUSET=4,12, no CPU quota). Runtime of each step alone, in minutes
@@ -694,7 +699,7 @@ PERFORMANCE
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
       ascending order. SIZES=0 runs only its crash delay. For dead-letter-sort,
       SIZES sets the log sizes in millions of events (default 1,10): integers
-      from 1 to 10.
+      from 1 to 10. pace-read takes one such size (default 10).
       CPU sets the CPU quota of the database (default 0.5, from 0.1 to 8).
       With a quota other than 0.5, pace-window runs its designs in a balanced
       order (RFC 0035, B1).
