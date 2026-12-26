@@ -1,7 +1,7 @@
 # RFC 0070: Full micro run on reserved CPUs
 
 2026-12-22 · Claude Code · Outcome: done in 7 cycles, in parts. 3 comparisons are not valid in
-2 runs. 2 of them are retired, and the method of the third, `pace-window`, is changed (2026-12-26)
+2 runs. 2 of them are retired. The third, `pace-window` at 10 rows, stays not valid (2026-12-26)
 
 ## Job
 
@@ -389,6 +389,33 @@ group and has no operations. The report has `queue_blocks_per_operation` for eac
 limits do not change. A valid control at 10 rows needs a time ratio from 0.98 to 1.02, as before.
 If the control is out of the range with the two block ratios at 1.00, the comparison at 10 rows
 stays not valid.
+
+### Result of the second run (2026-12-26): 10 rows stays not valid
+
+Report `micro-pace-window-2026-12-26b`, commit `b218472`, receipt `e40b8213`, no environment
+problem. The two block ratios are 1.00 at each size.
+
+| Rows | Control over `row` (p25 to p75) | `count_index` over `row` | `count_skip` over `row` | Verdict   |
+| ---- | ------------------------------- | ------------------------ | ----------------------- | --------- |
+| 10   | 1.043 (1.008 to 1.092)          | 1.19                     | 4.02                    | not valid |
+| 100  | 1.000 (0.974 to 1.009)          | 1.16                     | 3.89                    | valid     |
+| 1000 | 1.009 (0.991 to 1.033)          | 0.56                     | 1.48                    | valid     |
+
+- **The two causes are real, and their removal reduces the difference** at 10 rows: 1.111 and
+  1.198, then 1.102, then 1.043.
+- **The remaining 4 % has no known cause.** It is not chance: a bootstrap of the 40 rounds gives
+  1.021 to 1.063 (95 %). It is in the two halves of the run (1.043 and 1.039) and in each of the 4
+  orders (1.01 to 1.09). The blocks are equal, so it is not more reads.
+- **Reason that this method cannot give a valid control at 10 rows:** each design has its own
+  group for the whole run, so a property of the group is always a part of its ratio. The method
+  cannot separate it from the design. A valid control needs groups that change between the designs.
+- **Decision:** no more change. Audit B1 (RFC 0035) is closed, and no open decision uses the
+  result at 10 rows. Before a decision that does, change the groups between the designs first.
+- **Use of the result at 10 rows:** only as an observation. The difference of `count_index` (19 %)
+  is larger than the difference of the control (4 %).
+- **`count_index` at 100 rows** was cheaper than `row` in audit B1, and is 16 % more expensive now.
+  The earlier method had the dead versions, which made `row` more expensive. The decision of B1 to
+  keep the pace row does not change. The difference in production is not measured.
 
 ## Cost
 

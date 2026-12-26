@@ -1183,12 +1183,12 @@ first runs.
 (receipts `2c1729c1`, `00e90979` and `2511b364`), commit `ad7d8e3`, 60 cells each, 21 minutes each,
 with no environment problem and no flag. The method permits no more repeats.
 
-| Value                                   | `none` | Designs with limits |
-| --------------------------------------- | ------ | ------------------- |
-| Cells                                   | 36     | 144                 |
-| Calls in the windows                    | 25,334 | 100,660             |
-| The longest call (ms)                   | 22.9   | 24.0                |
-| Calls with a sample (above 50 ms)       | 0      | 0                   |
+| Value                             | `none` | Designs with limits |
+| --------------------------------- | ------ | ------------------- |
+| Cells                             | 36     | 144                 |
+| Calls in the windows              | 25,334 | 100,660             |
+| The longest call (ms)             | 22.9   | 24.0                |
+| Calls with a sample (above 50 ms) | 0      | 0                   |
 
 - **The limits do not cause slow calls regularly.** In the first runs, 3 of the 48 cells with limits
   of these two workloads were slow. At that rate, 144 cells with none have a probability of about

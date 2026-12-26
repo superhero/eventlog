@@ -780,6 +780,28 @@ verdict of `fixed_skip`, which has the largest share:
 | `two levels, the frequency does not separate them`                       | The frequency is not the cause. Compare the other work and the neighbors of the windows.                                |
 | `two levels, one with too few windows`                                   | One window is different, as in row 8 of RFC 0070. Read its frequency. One more run is necessary.                        |
 
+**Result (2026-12-26): the cause is the CPU frequency.** Report
+`micro-job-interval-2026-12-26a`, commit `d767b7a`, receipt `205430b0`, no environment problem.
+The verdict of `fixed_skip` is `two levels, the frequency separates them and the cycles have one
+level`.
+
+| `fixed_skip`                                | Row 1 | Row 2 | Row 3 | Row 4 | Row 5 | Row 6 | Row 7 | Row 8 |
+| ------------------------------------------- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- |
+| Share of one core, %                        | 0.38  | 0.86  | 0.89  | 0.84  | 0.86  | 0.89  | 0.62  | 0.42  |
+| Mean frequency, GHz                         | 3.41  | 1.83  | 1.74  | 1.81  | 1.75  | 1.78  | 2.95  | 4.04  |
+| Cycles, % of one core at the base frequency | 0.74  | 0.67  | 0.68  | 0.67  | 0.66  | 0.65  | 0.73  | 0.74  |
+
+- The largest share is 2.32 times the smallest. The largest number of cycles is 1.14 times the
+  smallest. So the work is the same, and its speed is different.
+- The neighbors used no CPU time, each window has 20 job runs, and no window has a throttle event.
+- **The control is valid:** 0.001 % of one core (-0.10 % to +0.10 %).
+- **The net share of `fixed_skip`** has a median of 0.80 % and quartiles of 0.39 % and 0.82 %.
+  Each value is below the removal limit of 1 %, so the decision of RFC 0058 does not change.
+- **Not proven:** that the frequency is the cause in the three earlier reports, because their
+  windows have no frequency. Their levels have the same values, 0.4 to 0.5 % and 0.8 to 1.1 %.
+- **`paused` and `control`** also have a ratio above 1.5, and the frequency does not separate them.
+  Their shares are below 0.1 %, so a few milliseconds of other work of the database are enough.
+
 ### Smokes after the change of the edge reads (2026-12-26)
 
 Each step that item `job-interval-two-levels` lists ran one time on the workstation, with a CPU
