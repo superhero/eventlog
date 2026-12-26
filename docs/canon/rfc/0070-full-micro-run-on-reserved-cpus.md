@@ -356,6 +356,40 @@ change.
 | Out of the range   | 1.00                                    | The table state is not the whole cause. The comparison stays not valid.               |
 | Out of the range   | not 1.00                                | Another session holds a snapshot in the run. Find it before one more run.             |
 
+### Result of the first run, and a second cause (2026-12-26)
+
+Report `micro-pace-window-2026-12-26a`, commit `d767b7a`, receipt `2d8b0adf`, no environment
+problem.
+
+| Rows | Control over `row` | Blocks of the pace table, control over `row` | Verdict   |
+| ---- | ------------------ | -------------------------------------------- | --------- |
+| 10   | 1.102              | 1.00                                         | not valid |
+| 100  | 1.004              | 1.00                                         | valid     |
+| 1000 | 0.997              | 1.00                                         | valid     |
+
+- **The first cause is confirmed, but it is not the whole cause.** `row` and its control read 10
+  blocks in each round at 10 rows, and the times do not go up and down over the rounds now. The
+  control is slower by a constant 16 µs, in each of the 4 orders (1.09 to 1.12).
+- **Second cause: the place of the group in the indexes.** In the collation of the database, the
+  group `qa-micro-pace-10-row` is the last of all measured groups. PostgreSQL keeps the last leaf
+  page of a B-tree and inserts into it without a search from the root. So only the inserts of
+  `row` at 10 rows were cheaper. At 100 and 1000 rows, no design has the last group.
+- **Proof on the workstation:** the blocks of `consumer_queues` and its indexes that one
+  operation reads, 8 rounds. The number does not depend on the load of the host.
+
+| Step at 10 rows                     | `row` | Control | Control over `row` |
+| ----------------------------------- | ----- | ------- | ------------------ |
+| As in the first run                 | 16.2  | 26.2    | 1.61               |
+| With one more group, after the last | 26.1  | 26.2    | 1.00               |
+
+At 100 and 1000 rows, the ratio is 1.00 in the two versions.
+
+**The change:** the seed adds the group `zz-qa-micro-pace-last`, which is after each measured
+group and has no operations. The report has `queue_blocks_per_operation` for each size. The
+limits do not change. A valid control at 10 rows needs a time ratio from 0.98 to 1.02, as before.
+If the control is out of the range with the two block ratios at 1.00, the comparison at 10 rows
+stays not valid.
+
 ## Cost
 
 - Process time: 7 cycles of 65 to 135 minutes. The runs took about 11.1 hours in all, from the

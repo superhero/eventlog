@@ -274,6 +274,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      jobs. The sleep of a job that loops holds a snapshot, so PostgreSQL cannot remove the dead
      versions of the row, and the work of an operation changes from round to round (RFC 0070,
      "Change of the method of pace-window").
+   - When each design inserts into its own group, add one group that sorts after all others and
+     has no operations. The last group of an index gets cheaper inserts, so its design has an
+     advantage (RFC 0070, "Result of the first run, and a second cause").
    - Give every new microbenchmark comparison a control design: the same setup, such as the
      same DDL before each round, with no change. The run is valid only when the control's
      median ratio is from 0.98 to 1.02 (RFC 0033). No script checks this: read the control's

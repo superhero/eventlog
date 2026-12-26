@@ -3189,8 +3189,11 @@ ${measure}$micro$;`);
   // of pace-window"). A snapshot of another session, such as the sleep of the connection watcher,
   // keeps the dead versions of the pace rows. Then the pages fill, and each operation of the row
   // design reads up to 100 blocks and more, not 8, until autovacuum removes them. So the watcher
-  // and the other jobs are paused, and autovacuum is off on the two tables. The blocks that each
-  // operation reads in the table of the paces are in the report.
+  // and the other jobs are paused, and autovacuum is off on the two tables.
+  // No measured group is the last one in the indexes. PostgreSQL inserts into the last leaf page of
+  // a B-tree without a search from its root, so the inserts of the last group cost less. A group
+  // with a name after all others holds that place. The blocks that each operation reads in the
+  // table of the paces and in the queue are in the report.
   const pace = {};
   if (selected.has('pace-window'))
   {
@@ -3198,10 +3201,10 @@ ${measure}$micro$;`);
     const paceJobs = (await client.query("SELECT\n  j.jobid\nFROM\n  cron.job AS j\nWHERE\n  j.active;")).rows.map(row => row.jobid);
     for (const jobid of paceJobs) await client.query("SELECT\n  cron.alter_job ($1, active => FALSE);", [jobid]);
     for (const table of ['consumer_queues', 'consumer_group_paces']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
-    const paceBlocks = async () =>
+    const paceBlocks = async table =>
     {
       await client.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
-      return Number((await client.query("SELECT\n  s.heap_blks_hit + s.heap_blks_read + s.idx_blks_hit + s.idx_blks_read AS blocks\nFROM\n  pg_catalog.pg_statio_user_tables AS s\nWHERE\n  s.relid = 'consumer_group_paces'::REGCLASS;")).rows[0].blocks);
+      return Number((await client.query("SELECT\n  s.heap_blks_hit + s.heap_blks_read + s.idx_blks_hit + s.idx_blks_read AS blocks\nFROM\n  pg_catalog.pg_statio_user_tables AS s\nWHERE\n  s.relid = $1::REGCLASS;", [table])).rows[0].blocks);
     };
     const paceGroup = (size, design) => `qa-micro-pace-${size}-${design}`;
     await client.query(paceProcedure);
@@ -3213,6 +3216,7 @@ ${measure}$micro$;`);
         await client.query(paceSeed, [paceGroup(size, design), size, design === 'row' || design === 'control', paceBase, paceSeconds * 1000000 / size, consumers[0], paceSeconds]);
       }
     }
+    await client.query(paceSeed, ['zz-qa-micro-pace-last', 10, true, paceBase, paceSeconds * 1000000 / 10, consumers[0], paceSeconds]);
     await client.query("VACUUM ANALYZE consumer_queues;");
     await client.query("VACUUM ANALYZE consumer_group_paces;");
     // Commits wait for no WAL flush, so the flush time of the disk does not hide the step.
@@ -3223,6 +3227,7 @@ ${measure}$micro$;`);
     for (const size of paceSizes) rounds[`pace_window_${size}`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     for (const size of paceSizes) rounds[`pace_window_${size}_throttled_us`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     for (const size of paceSizes) rounds[`pace_window_${size}_blocks`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
+    for (const size of paceSizes) rounds[`pace_window_${size}_queue_blocks`] = Object.fromEntries(paceDesigns.map(design => [design, []]));
     const allowances = Object.fromEntries(paceSizes.map(size => [size, {}]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
@@ -3237,15 +3242,18 @@ ${measure}$micro$;`);
         for (const size of paceSizes)
         {
           const call = `CALL qa_micro_pace (${[design, paceGroup(size, design), consumers[0], paceBase].map(value => client.escapeLiteral(value)).join(', ')}, ${paceSeconds * 1000000 / size}, ${round * paceOperations + 1}, ${paceOperations}, NULL, NULL);`;
-          const blocks = await paceBlocks();
+          const blocks = await paceBlocks('consumer_group_paces');
+          const queueBlocks = await paceBlocks('consumer_queues');
           const before = await readCounters();
           const { microseconds, allowance } = (await client.query(call)).rows[0];
           const throttled = counterDelta(before, await readCounters(), 'throttled_usec');
-          const blocksEach = (await paceBlocks() - blocks) / paceOperations;
+          const blocksEach = (await paceBlocks('consumer_group_paces') - blocks) / paceOperations;
+          const queueBlocksEach = (await paceBlocks('consumer_queues') - queueBlocks) / paceOperations;
           allowances[size][design] = allowance;
           if (round >= 5) rounds[`pace_window_${size}`][design].push(microseconds);
           if (round >= 5) rounds[`pace_window_${size}_throttled_us`][design].push(throttled);
           if (round >= 5) rounds[`pace_window_${size}_blocks`][design].push(blocksEach);
+          if (round >= 5) rounds[`pace_window_${size}_queue_blocks`][design].push(queueBlocksEach);
         }
         await client.query(`DROP INDEX ${ddl.name};`);
       }
@@ -3267,7 +3275,7 @@ ${measure}$micro$;`);
       await client.query(`DROP INDEX ${paceIndex.name};`);
       // The measured rounds of each design with a quota pause in the timed span (null: no cgroup v2).
       const throttledRounds = Object.fromEntries(paceDesigns.map(design => [design, rounds[`pace_window_${size}_throttled_us`][design].some(value => value === null) ? null : rounds[`pace_window_${size}_throttled_us`][design].filter(value => value > 0).length]));
-      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, blocks_per_operation: blockFacts(rounds[`pace_window_${size}_blocks`]), plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
+      pace[`pace_window_${size}`] = { ...summaries(rounds[`pace_window_${size}`]), allowance: Number(allowances[size].row), throttled_rounds: throttledRounds, blocks_per_operation: blockFacts(rounds[`pace_window_${size}_blocks`]), queue_blocks_per_operation: blockFacts(rounds[`pace_window_${size}_queue_blocks`]), plan_count_index: planSummary(indexed), plan_count_skip: planSummary(skip) };
     }
     await client.query("RESET plan_cache_mode;");
     await client.query("RESET synchronous_commit;");

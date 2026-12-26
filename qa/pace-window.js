@@ -3,7 +3,7 @@
 
 const at = (values, fraction) => [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))];
 
-// The blocks of consumer_group_paces and its index that one operation reads, for each design: the
+// The blocks of one table and its indexes that one operation reads, for each design: the
 // median, the smallest and the largest round, and the median ratio of the control over the row
 // design, round by round. The row design and its control do the same work, so with an equal table
 // state they read the same number of blocks. The numbers are recorded and not judged.
