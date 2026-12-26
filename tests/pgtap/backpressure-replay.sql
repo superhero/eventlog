@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (4);
+  plan (5);
 -- A history with a limited group replays to the same queue and the same limits (RFC 0069, ADR
 -- B02). Each decision of the limits is a stored event, so the replay decides nothing again and
 -- appends nothing. The history is replayed in place, as in pacing-replay.sql.
@@ -45,8 +45,9 @@ CREATE FUNCTION pg_temp.qa_marker ()
   FROM
     qa_marker AS m;
 $$;
--- The limits change in the middle of the history. A finalization
--- assigns, and an unregister releases work. The limits of a second group are removed.
+-- The limits change in the middle of the history: the higher limits assign waiting work, so a
+-- projection that decided would decide again here. A finalization assigns, and an unregister
+-- releases work. The limits of a second group are removed.
 DO $$
 DECLARE
   item RECORD;
@@ -83,13 +84,40 @@ BEGIN
     END IF;
   END LOOP;
   appended := NULL;
-  CALL log_insert_checked ('system consumer coordination', 'qa-limit-replay', 'consumer group limited', '1.0', '{"consumer_group_name":"qa-limit-replay","consumer_ongoing":1,"consumer_unfinished":2,"group_unfinished":4}', appended);
+  CALL log_insert_checked ('system consumer coordination', 'qa-limit-replay', 'consumer group limited', '1.0', '{"consumer_group_name":"qa-limit-replay","consumer_unconfirmed":2,"consumer_ongoing":1,"consumer_unfinished":2,"group_unfinished":5}', appended);
   appended := NULL;
   CALL consumers_unregister ('qa-limit-replay', '1000000000312', appended);
 END;
 $$;
 SELECT
-  results_eq ($$SELECT pg_catalog.count(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL), pg_catalog.count(*) FILTER (WHERE q.consumer_id IS NOT NULL AND q.consumer_finalized_queued_event IS NULL), pg_catalog.count(*) FILTER (WHERE q.consumer_id IS NULL) FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-limit-replay'$$, $$VALUES (2::BIGINT, 3::BIGINT, 3::BIGINT)$$, 'the history has finalized work, unfinished work, and work that waits for the limit of the two consumers');
+  results_eq ($$SELECT pg_catalog.count(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL), pg_catalog.count(*) FILTER (WHERE q.consumer_id IS NOT NULL AND q.consumer_finalized_queued_event IS NULL), pg_catalog.count(*) FILTER (WHERE q.consumer_id IS NULL) FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-limit-replay'$$, $$VALUES (2::BIGINT, 4::BIGINT, 2::BIGINT)$$, 'the history has finalized work, unfinished work, and work that waits for the limit of the two consumers');
+SELECT
+  cmp_ok
+  (
+    (
+      SELECT
+      COUNT(*)
+      FROM log AS assigned
+      WHERE
+      assigned.event = 'event assigned'
+      AND assigned.event_id >
+      (
+        SELECT
+          MAX(l.event_id)
+        FROM log AS l
+        WHERE
+          l.event = 'consumer group limited'
+      )
+        AND assigned.event_id <
+        (
+          SELECT
+            MAX(l.event_id)
+          FROM log AS l
+          WHERE
+          l.event = 'consumer unregistered'
+        )
+    ), '>', 0::BIGINT, 'the higher limits assigned waiting work'
+  );
 -- Each row is kept whole, so the comparison covers every column.
 CREATE TEMPORARY TABLE qa_queue AS
 SELECT
