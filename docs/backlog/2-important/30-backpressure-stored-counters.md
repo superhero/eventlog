@@ -8,9 +8,9 @@ L3 of RFC 0069 is 1.50. A group with no limits is not affected (1.02).
   "Result on sds-01" and question 7; issue [#26](https://github.com/superhero/eventlog/issues/26)
 - **Blocks:**
   - `backpressure-prefetch-benchmark`
-- **Next step:** Find the parts of the extra cost: the update of the limits row, each count, and the
-  assignment pass of the finalization. Then compare the counts with fewer reads and stored counters
-  in the `bench-micro` step `backpressure-limits`.
+- **Started:** 2026-12-26
+- **Next step:** Run the steps `backpressure-limits` and `backpressure-cost` on sds-01, with the
+  commands of RFC 0069, "Cost of the limits".
 - **Done when:** RFC 0069 records the cost of each part and the selected design, and
   `limited_over_before` is at most 1.50, or RFC 0069 records why no design meets it.
 - **Estimate:**

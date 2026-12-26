@@ -369,3 +369,40 @@ environment problem. The second run is the result. Each took about 5 minutes.
 - L3 is above its limit, so question 7 needs a measurement of the stored counters (backlog item
   `backpressure-stored-counters`). The `limited` design is the most expensive configuration: all
   six limits, each at 1000 except `consumer_unconfirmed`, and 100 ongoing events for each count.
+
+## Cost of the limits (2026-12-26)
+
+Backlog item `backpressure-stored-counters`. Claude Code decided the points below. The developer did
+not review them, and can change each one.
+
+### Method and limits, set before the runs on sds-01
+
+**Step.** `backpressure-cost` in `qa/microbench.js`, only with `STEP`. It has the workload of the step
+`backpressure-limits`: 400 events in each round, 5 warm-up rounds, 40 measured rounds, and a balanced
+order. `SIZES` gives the number of ongoing events, 100 by default. Each design replaces the same
+routines, so the DDL is the same for all. `qa/backpressure-cost.js` has the designs:
+
+| Design                           | Routines                                                                                    | Limits    |
+| -------------------------------- | ------------------------------------------------------------------------------------------- | --------- |
+| `before`, `control`              | As in the step `backpressure-limits`                                                        | None      |
+| `counts`                         | The first build of the limits (commit `b6a26f8`), a frozen copy                             | All       |
+| `no_update`                      | `counts` with no update of the limits row                                                   | All       |
+| `no_group_counts`                | `counts` with no count of the group                                                         | All       |
+| `no_consumer_count`              | `counts` with no count of the consumer in the confirmation                                  | All       |
+| `no_finalize_pass`               | `counts` with no assignment pass after a finalization                                       | All       |
+| `plain_choice`                   | `counts` with the consumer choice of a group with no limits                                 | All       |
+| `no_parts`                       | `counts` with none of these five parts                                                      | All       |
+| `lineage`                        | The lineage: the counts with fewer reads                                                    | All       |
+| `counters`, `counters_no_limits` | Stored counters in the rows of the limits and of the consumer, which the projections change | All, none |
+
+The cost of a part is `counts` less the design with no such part. The designs with no part are not
+correct, and only show the cost.
+
+| ID  | Rule                                                                                                                                                                                               |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | A run is valid when the report has no environment problem, and `control_over_before` of `cost_item` is from 0.98 to 1.02. Repeat a run that is not valid one time                                  |
+| C2  | The lineage stays when, with 100 ongoing events, `lineage_over_before` of `cost_item` is at most 0.10 above `counters_over_before`. If not, the stored counters need a new review and a full build |
+| C3  | L1, L2 and L3 do not change. The step `backpressure-limits` judges the lineage by them                                                                                                             |
+
+The value 0.10 of C2 is the price of the counts: they need no stored state that an end of an attempt
+can make wrong.

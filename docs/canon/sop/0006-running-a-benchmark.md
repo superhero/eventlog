@@ -246,6 +246,9 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      counts the tasks and reads the memory of each server process before and after one call,
      at 1, 10 and 100 connections (RFC 0068). It gives counts and sizes, not times, so it needs
      no CPU list. Its rules are in RFC 0068.
+   - `backpressure-cost` runs only when `STEP` names it. It compares the designs of the
+     backpressure limits, and removes one part of their cost at a time. `SIZES` gives the number of
+     ongoing events (default 100). Its rules are in RFC 0069, "Cost of the limits".
    - `idle-commit` and `idle-commit-4` run only when `STEP` names them, with `CPUSET`. They
      are the one-time probes of item 17 (RFC 0061): the first commit after an idle span of
      250 ms, and 4 writers after a held lock of 250 ms, each against the tenth commit of a
@@ -265,22 +268,21 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      (`balanced` in `qa/microbench.js`). In a cycle, the control always runs after the same
      design, and its time includes the cleanup of that design (RFC 0057, run d). Only the
      `group-indexes`, `live-waiting`, `pace-window`, `batch`, `recovery-notify`, `recovery`,
-     `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`,
-     `schedule-skip`, `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`,
-     `setting-read`, `setting-cache`, `setting-retry`, `job-interval`, `registration`,
-     `roots`, `aggregates`, `attempt-checkpoint`, `dead-letter-sort` and
-     `backpressure-limits` steps have a control. The `registration` control's range is 0.95 to
-     1.05, because of catalog churn and few operations per round (RFC 0038, "Registration
-     cost"). Three steps measure a CPU share of one core, not a ratio. In `watcher-loop`,
-     the run is valid when the control's median share is from -0.10 % to +0.10 % of one core
-     (RFC 0057, run e). `job-interval` uses the same rule, with the share less the paused
-     share of its row (RFC 0058). In `watcher-idle`, the interval part has no control: a
-     share is valid when its p25 is above zero. Its scan part uses the ratio range above
-     (RFC 0057, run d). The older steps (`validation`, `closed-check`) have none: give one a
-     control before you use it to decide. An absolute share of `watcher-idle`, `job-interval`
-     or `watcher-loop` from before `feef42e` does not compare with a later one: before it, the
-     meter read the CPU time with `exec`, after it with the `host` collector (RFC 0072, "Change
-     of the edge reads").
+     `idempotent`, `watcher`, `idempotent-lookup`, `watcher-idle`, `schedule-skip`,
+     `watcher-lock`, `watcher-xact`, `watcher-loop`, `watcher-setting`, `setting-read`,
+     `setting-cache`, `setting-retry`, `job-interval`, `registration`, `roots`, `aggregates`,
+     `attempt-checkpoint`, `dead-letter-sort`, `backpressure-limits` and `backpressure-cost`
+     steps have a control. The range of the `registration` control is 0.95 to 1.05, because of
+     catalog churn and few operations per round (RFC 0038, "Registration cost"). Three steps
+     measure a CPU share of one core, not a ratio. In `watcher-loop`, the run is valid when the
+     control's median share is from -0.10 % to +0.10 % of one core (RFC 0057, run e).
+     `job-interval` uses the same rule, with the share less the paused share of its row (RFC
+     0058). In `watcher-idle`, the interval part has no control: a share is valid when its p25
+     is above zero. Its scan part uses the ratio range above (RFC 0057, run d). The older steps
+     (`validation`, `closed-check`) have none: give one a control before you use it to decide.
+     An absolute share of `watcher-idle`, `job-interval` or `watcher-loop` from before
+     `feef42e` does not compare with a later one: before it, the meter read the CPU time with
+     `exec`, after it with the `host` collector (RFC 0072, "Change of the edge reads").
    - Do not compare plan buffers between a `STEP` run and a full run: the earlier steps
      change the tables that a later step reads.
    - `PLANS_ONLY=1` seeds each read workload, then records the plan of each filter, with
