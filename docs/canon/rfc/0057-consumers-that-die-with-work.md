@@ -1221,6 +1221,31 @@ node .agents/qa/swarm.js micro validation,closed-check,live-waiting,schedule-ski
   probe-four-steps-2026-12-26 --cpuset 4,12 --cgroup-parent bench.slice --max-load 8 --timeout 45
 ```
 
+**Local smoke, no evidence for a decision** (`probe-plan-local-smoke-2026-12-26.json`, commit
+`b1019c0`, a clean tree, the workstation, 1 CPU, label `shared`, a load of 19 at the start and 7 at
+the end, `SIZES=100,1000`, 32 minutes). The step ran to its end with no environment problem. Each design
+passed P3. Only 1 of the 6 controls of `append_hit` is valid (100 aggregates with a large root), so
+the times are an indication. The kinds of plan and the locks do not depend on the load.
+
+The cell gives the other aggregates and the large root. The values are the median of `append_hit` in
+µs, then the kind of plan and the locks of one probe:
+
+| Cell           | `today`           | `generic`             | `bounded`        |
+| -------------- | ----------------- | --------------------- | ---------------- |
+| 0, no root     | 430, generic, 18  | 418, generic, 18      | 435, generic, 18 |
+| 0, a root      | 707, custom, 8    | 413, generic, 18      | 432, generic, 18 |
+| 100, no root   | 478, generic, 118 | 496, generic, 118     | 808, custom, 8   |
+| 100, a root    | 617, custom, 8    | 436, generic, 118     | 770, custom, 8   |
+| 1,000, no root | 649, custom, 8    | 1,129, generic, 1,018 | 784, custom, 8   |
+| 1,000, a root  | 574, custom, 8    | 982, generic, 1,018   | 678, custom, 8   |
+
+- The first seven calls of a session took 232 locks with 100 other aggregates, and 2,032 with 1,000,
+  in each design.
+- This indicates that `generic` fails P4 and P6 at 1,000, and that `bounded` fails P4 at 100. Then the
+  table above gives "Accept the custom plans", if P7 passes. The limits stay as they are.
+- `today` with no large root and 100 other aggregates holds 118 locks. This is the finding of the
+  system that the text above names.
+
 ## Benchmark results (2026-12-08)
 
 Reports in `.agents/benchmarks/micro/recovery-2026-12-08{a,b}.json` and
