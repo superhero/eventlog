@@ -1057,7 +1057,8 @@ the other cells: `prefetch-slow-drain` round 4 `control` (use 0.540), and `prefe
 cells. In the first cell, one connection did all the work of the window, so a wait for a lock of
 another client is not the cause. The database used little CPU. A slow write to the disk agrees with
 this, but no wait was measured. The decision does not depend on these rounds, because it uses
-medians and `prefetch-short-drain`. The backlog item `slow-calls-with-limits` finds the cause.
+medians and `prefetch-short-drain`. Three later runs had
+no slow call: see "Result of the slow calls".
 
 | Resource | Configured limit                   | Expected peak         | Observed use                                    |
 | -------- | ---------------------------------- | --------------------- | ----------------------------------------------- |
@@ -1175,3 +1176,24 @@ first runs.
 - **Mutations:** 13 changes, each in a copy of `qa/capacity-prefetch.js`, failed the unit tests: the
   timer and the stop of the sampler, the limit of 100 ms, the samples that count, the waits of a lock
   and of an idle process, the order of the calls, the late timer, the counters and the printed line.
+
+### Result of the slow calls: the cause is not known (2026-12-26)
+
+**No call was slow, so the runs give no cause.** Runs `prefetch-slow-calls-1` to `-3` on sds-01
+(receipts `2c1729c1`, `00e90979` and `2511b364`), commit `ad7d8e3`, 60 cells each, 21 minutes each,
+with no environment problem and no flag. The method permits no more repeats.
+
+| Value                                   | `none` | Designs with limits |
+| --------------------------------------- | ------ | ------------------- |
+| Cells                                   | 36     | 144                 |
+| Calls in the windows                    | 25,334 | 100,660             |
+| The longest call (ms)                   | 22.9   | 24.0                |
+| Calls with a sample (above 50 ms)       | 0      | 0                   |
+
+- **The limits do not cause slow calls regularly.** In the first runs, 3 of the 48 cells with limits
+  of these two workloads were slow. At that rate, 144 cells with none have a probability of about
+  0.01 %. Thus something in the time of the first runs made the calls slow. It is not known what, and
+  a rare defect of the limits is not excluded.
+- **The storage was fast in these runs:** a WAL sync took 0.42 ms on average, over 144,325 syncs.
+- **The evidence stays in each prefetch cell.** If a later run prints `slow calls:`, the table "What
+  proves a cause" gives the cause, and a new backlog item follows.
