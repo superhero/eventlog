@@ -623,9 +623,15 @@ environment problem, no hold disturbed, no flag, S2 0.020 to 0.028.
   sweep stops at the first hold that is not held.
 - The claim is for this commit, this workload and these CPUs only.
 
+### Sweep with the consumer limits (method set 2026-12-26, before the run)
+
+The same run as "Measured sweep", on the merge of RFC 0069 (tag `run/sustainable-sweep-limits`),
+with no limits set in the group. The consumers finalize with the new entry point. Rates 284, 344, 365,
+385 and 405/s, so that the run can also give a closer value than the 344/s of before. The criteria and
+the signal limits do not change. A lower bound below 344/s is a regression to examine.
+
 ## What stays open
 
 - Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
   (backlog item `queue-plan-steady-cost`).
-- The sweep again after the consumer limits (RFC 0069).
 - The compare of reports from different profiles (issue #14) is a separate topic.

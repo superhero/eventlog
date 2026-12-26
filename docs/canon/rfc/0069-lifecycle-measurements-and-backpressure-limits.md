@@ -181,7 +181,7 @@ and can change each one.
 - **Question 8:** after the benchmark of issue #26, as recommended. Until then no new limit
   applies by default: unconfirmed stays 1, and `ongoing` and `unfinished` are not set.
 - **Condition for question 6:** the build stops when the control of its `bench-micro` step is
-  not from 0.98 to 1.02 (the item `backpressure-limits-build`).
+  not from 0.98 to 1.02 (met: see "Result on sds-01").
 
 ### Work
 
@@ -269,7 +269,7 @@ Each mutation was made in a separate worktree, with
 
 ### Benchmark: method and limits, set before any run (2026-12-26)
 
-No run on sds-01 exists. The run is there, with no other benchmark container (SOP 0019). The local
+The run is on sds-01, with no other benchmark container (SOP 0019). The local
 runs below came after the method, and they changed no limit.
 
 **Step.** `backpressure-limits` in `qa/microbench.js`. One operation is one queued event through the
@@ -346,3 +346,26 @@ Between the runs, the pass and the confirmation got a read of the limits before 
 pass counts only when work waits. The control of run 2 is outside L1. **L2 is at risk:** the
 finalization of a group with no limits costs more in both runs. It has one more routine call, builds
 the body in the database, and reads one key of the limits.
+
+#### Result on sds-01 (2026-12-26)
+
+**L1 and L2 pass, so the build is merged. L3 does not pass.** Runs `backpressure-limits-smoke-1`
+(receipt `4e8b5d72`) and `backpressure-limits-1` (`ef1159bc`), commit `7a589e0`, with no
+environment problem. The second run is the result. Each took about 5 minutes.
+
+| Ratio to `before` (median) | Smoke | Result | Limit            |
+| -------------------------- | ----- | ------ | ---------------- |
+| `control`, item            | 1.003 | 0.996  | L1: 0.98 to 1.02 |
+| `lineage`, item            | 1.022 | 1.017  | L2: 1.03 at most |
+| `lineage`, publication     | 1.004 | 1.012  | none             |
+| `lineage`, confirmation    | 1.009 | 1.011  | none             |
+| `lineage`, finalization    | 1.080 | 1.053  | none             |
+| `limited`, item            | 1.663 | 1.652  | L3: 1.50 at most |
+| `limited`, publication     | 1.421 | 1.413  | none             |
+| `limited`, confirmation    | 1.825 | 1.812  | none             |
+| `limited`, finalization    | 2.108 | 2.032  | none             |
+
+- An event of a group with no limits takes 2,231 µs against 2,199 µs.
+- L3 is above its limit, so question 7 needs a measurement of the stored counters (backlog item
+  `backpressure-stored-counters`). The `limited` design is the most expensive configuration: all
+  six limits, each at 1000 except `consumer_unconfirmed`, and 100 ongoing events for each count.
