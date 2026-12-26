@@ -1278,8 +1278,8 @@ probe:
   better at each number of aggregates. The developer did not review this, and can change it.
 - **Finding of the system:** `today` holds 118 locks for one probe with 100 other aggregates and no
   large root, and 518 with 500. The first seven calls of a session, in one transaction, hold 232,
-  1,032 and 2,032 locks with 100, 500 and 1,000 other aggregates. The backlog item
-  `locks-of-many-aggregates` holds it.
+  1,032 and 2,032 locks with 100, 500 and 1,000 other aggregates. RFC 0074 solves it: the function
+  now always uses custom plans, which changes the decision above.
 
 **Run of the four steps (2026-12-26): it passes.** Report `probe-four-steps-2026-12-26b`, commit
 `5b77b14`, receipt `a0dfbd5f`, label `reserved`, no environment problem. `validation`,

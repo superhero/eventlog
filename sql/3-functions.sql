@@ -235,10 +235,13 @@ $$;
 -- can keep after five calls, does not know the aggregate. With a join, it can then read the
 -- log with no index condition when one root of any aggregate has many events (RFC 0057,
 -- "Plan of the idempotent probe").
+-- Custom plans only: a generic plan locks the partition of each aggregate, and the append then
+-- fails when the lock table is full (RFC 0074).
 CREATE FUNCTION aggregate_root_event_id (aggregate TEXT, root TEXT, event TEXT)
   RETURNS NUMERIC
   LANGUAGE sql
   STABLE
+  SET plan_cache_mode = force_custom_plan
   AS $$
   SELECT
     a.event_id

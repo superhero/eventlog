@@ -62,6 +62,11 @@ These parameters keep their default values:
   - Other functions of the server, for example parallel queries, use the remaining
     background workers.
   - If you decrease the value, keep at least 6 background workers for pg_cron.
+- **`max_locks_per_transaction`:** `64`.
+  - The number of aggregates does not change the number of locks of an append or a read.
+  - The registration of a new aggregate takes about 12 locks until its transaction ends. With the
+    default values, one transaction can register 450 new aggregates. With 500, it fails with
+    "out of shared memory". Use smaller batches.
 - **`cron.log_run`:** `on`.
   - The index builder reads the status of each pg_cron job run.
 - **`log_min_messages` and `log_min_error_statement`:** the PostgreSQL defaults.

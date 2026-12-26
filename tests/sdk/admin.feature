@@ -53,6 +53,12 @@ Feature: Read the state of the log with the SDK
     Then the dead letters of group "billing" sorted by root are "8" and "7" in descending order, and "7" and "8" in ascending order
     And the administrator reads 2 dead letters of aggregate "order" in the last 7 days
 
+  # A lock on each partition can fill the lock table when there are many aggregates (RFC 0074).
+  Scenario: The administrator reads the size of the projections with no lock on a partition
+    When the administrator reads the projections in an open transaction
+    Then the size of the projection "aggregates" is the size of all its partitions
+    And that transaction holds no lock on a partition of an aggregate
+
   Scenario: A login without reader_aggregate cannot read the roots
     When the reader reads the roots of aggregate "order"
     Then the call fails with SQLSTATE "42501"
