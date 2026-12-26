@@ -17,6 +17,7 @@ import { between } from './backlog.js';
 import { plv8Threads } from './plv8-threads.js';
 import { instrumentStep } from './instrument-steps.js';
 import { memoryProblems } from './instrument-cost.js';
+import { backpressureDesigns, counterColumns, counterRoutines } from './backpressure-cost.js';
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName } from './environment.js';
@@ -104,6 +105,7 @@ const STEPS = {
   'aggregates': 'variant E of the roots projection as built: the trigger cost of each append, alone and in a batch, and the reads at 1 and 10 million events (RFC 0055)',
   'attempt-checkpoint': 'the attempt checkpoint of option E2: a queue item with an appended checkpoint event and with a projected one, against no checkpoint and against one confirmation, and the cost of the projection trigger for items with no checkpoint (RFC 0057, question 5)',
   'backpressure-limits': 'the lifecycle of a queued event through the entry points, with the routines before the backpressure limits, with the lineage in a group with no limits, and with all limits in a group with 100 ongoing events (RFC 0069)',
+  'backpressure-cost': 'the same lifecycle in a group with all limits: the first build of the limits, the same with one part of its cost less, the lineage, and stored counters (RFC 0069); only with STEP',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
   'due-drain-pacer': 'the drain of a due backlog by the pacer job, with a consumer session (RFC 0035). Only when STEP names it',
@@ -116,7 +118,7 @@ const STEPS = {
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -1108,6 +1110,25 @@ BEGIN
 END;
 $micro$;
 REVOKE ALL ON PROCEDURE qa_micro_backpressure FROM PUBLIC;`;
+
+// The group of the backpressure steps (RFC 0069): a finalized history of 100,000 events, and ongoing
+// events of this session, which the counts of a limited group read.
+async function seedBackpressure(client, group, ongoing)
+{
+  await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [group]);
+  await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [group]);
+  await client.query("CALL consumers_register_with_retry ($1, NULL);", [group]);
+  await client.query("BEGIN;");
+  await client.query("SET LOCAL session_replication_role = REPLICA;");
+  await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    n::TEXT,\n    'created',\n    '1.0',\n    '{}'::JSONB\n  FROM\n    generate_series(1, 100000 + $2::INTEGER) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event)\n  SELECT\n    $1,\n    seeded.event_id,\n    $1,\n    connections_current (),\n    pg_catalog.now() - INTERVAL '2 days',\n  pg_catalog.now() - INTERVAL '2 days',\n  CASE WHEN seeded.root::INTEGER <= 100000 THEN\n    pg_catalog.now() - INTERVAL '1 day'\n  END\nFROM\n  seeded;", [group, ongoing]);
+  await client.query("COMMIT;");
+  // Autovacuum would change the statistics during the run (RFC 0035, method change 12).
+  for (const table of ['consumer_queues', 'consumer_group_limits'])
+  {
+    await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = FALSE);`);
+    await client.query(`VACUUM ANALYZE ${table};`);
+  }
+}
 
 // Idempotent events (RFC 0057, question 4). The appends of a round roll back at its end, so
 // each round sees the same tables. The first appends of a round are not timed.
@@ -4790,19 +4811,7 @@ WHERE
     await client.query(lineage);
     const built = (await client.query("SELECT\n  pg_catalog.pg_get_functiondef('consumer_queues_assign_waiting(TEXT[],NUMERIC,TIMESTAMPTZ)'::REGPROCEDURE) || ';' || pg_catalog.pg_get_functiondef('consumers_confirm(TEXT,NUMERIC,NUMERIC,NUMERIC)'::REGPROCEDURE) || ';' AS definition;")).rows[0].definition;
     const before = readFileSync(new URL('./backpressure-limits-before.sql', import.meta.url), 'utf8');
-    await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));", [group]);
-    await client.query("CALL log_insert ('system consumer coordination', $1::TEXT, 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', $1::TEXT, 'aggregate', $1::TEXT, 'event', 'created'::TEXT, 'version', '1.0'));", [group]);
-    await client.query("CALL consumers_register_with_retry ($1, NULL);", [group]);
-    await client.query("BEGIN;");
-    await client.query("SET LOCAL session_replication_role = REPLICA;");
-    await client.query("WITH seeded AS\n(\n  INSERT INTO log (aggregate, root, event, version, event_body)\n  SELECT\n    $1,\n    n::TEXT,\n    'created',\n    '1.0',\n    '{}'::JSONB\n  FROM\n    generate_series(1, 100100) AS n\n  RETURNING\n    event_id,\n    aggregate,\n    root\n),\nprojected AS\n(\n  INSERT INTO aggregates (aggregate, root, event_id)\n  SELECT\n    aggregate,\n    root,\n    event_id\n  FROM\n    seeded\n)\n  INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_finalized_queued_event)\n  SELECT\n    $1,\n    seeded.event_id,\n    $1,\n    connections_current (),\n    pg_catalog.now() - INTERVAL '2 days',\n  pg_catalog.now() - INTERVAL '2 days',\n  CASE WHEN seeded.root::INTEGER <= 100000 THEN\n    pg_catalog.now() - INTERVAL '1 day'\n  END\nFROM\n  seeded;", [group]);
-    await client.query("COMMIT;");
-    // Autovacuum would change the statistics during the run (RFC 0035, method change 12).
-    for (const table of ['consumer_queues', 'consumer_group_limits'])
-    {
-      await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = FALSE);`);
-      await client.query(`VACUUM ANALYZE ${table};`);
-    }
+    await seedBackpressure(client, group, 100);
     // Commits wait for no WAL flush, so the flush time of the disk does not hide the routines.
     await client.query("SET synchronous_commit = OFF;");
     await client.query(before);
@@ -4829,6 +4838,77 @@ WHERE
     for (const part of parts) backpressure[`backpressure_${part}`] = summaries(rounds[`backpressure_${part}`]);
     backpressure.backpressure_facts = { operations, ...facts };
     for (const table of ['consumer_queues', 'consumer_group_limits']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    await client.query("DROP PROCEDURE qa_micro_backpressure;");
+    await client.query("DROP PROCEDURE qa_log_insert_with_retry_before;");
+    await client.query("RESET synchronous_commit;");
+  }
+  // The parts of the cost of the limits, and the designs that can replace them (RFC 0069, "Cost of the
+  // limits"). SIZES gives the ongoing events of the group (default 100).
+  if (selected.has('backpressure-cost'))
+  {
+    const operations = 400;
+    const steadyRounds = 25;
+    const group = 'qa-micro-cost';
+    const ongoing = option('--sizes') === null ? 100 : SIZES[0];
+    if (SIZES.length !== 1 && option('--sizes') !== null || ongoing > 998) throw new Error('--sizes: the step backpressure-cost takes one number of ongoing events, from 1 to 998');
+    const names = ['item', 'publish', 'confirm', 'finalize'];
+    await client.query(lineage);
+    const definition = async routine => (await client.query("SELECT\n  pg_catalog.pg_get_functiondef($1::REGPROCEDURE) AS definition;", [routine])).rows[0].definition;
+    const limitsRoutines = [];
+    for (const routine of ['consumer_queues_assign_waiting(TEXT[],NUMERIC,TIMESTAMPTZ)', 'consumers_confirm(TEXT,NUMERIC,NUMERIC,NUMERIC)', 'consumers_finalize(TEXT,NUMERIC,NUMERIC,NUMERIC)']) limitsRoutines.push(await definition(routine));
+    const built = { limits: limitsRoutines.join(';\n'), queued: await definition('on_event_queued()'), progressed: await definition('on_event_progressed()') };
+    const designs = backpressureDesigns(built);
+    await client.query(counterColumns);
+    await client.query(counterRoutines);
+    await seedBackpressure(client, group, ongoing);
+    // The counters change the row of the consumer.
+    await client.query("ALTER TABLE consumers SET (autovacuum_enabled = FALSE);");
+    await client.query("VACUUM ANALYZE consumers;");
+    await client.query("SET synchronous_commit = OFF;");
+    await client.query(backpressureProcedure);
+    // Autovacuum is off, and a design with no limits never reads the indexes of the work of the group,
+    // so its dead entries stay there, and the next counts read them. So each round starts with a vacuum.
+    const vacuum = async () =>
+    {
+      for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`VACUUM (INDEX_CLEANUP ON) ${table};`);
+    };
+    const sizesOf = async () => (await client.query("SELECT\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_group')::INTEGER AS ongoing_group,\n  pg_catalog.pg_relation_size('consumer_queues_ongoing_consumer')::INTEGER AS ongoing_consumer,\n  pg_catalog.pg_relation_size('consumer_queues_unconfirmed_group')::INTEGER AS unconfirmed_group,\n  pg_catalog.pg_relation_size('consumer_group_limits')::INTEGER AS limits;")).rows[0];
+    const bytes = { start: await sizesOf() };
+    for (const part of names) rounds[`cost_${part}`] = Object.fromEntries(Object.keys(designs).map(name => [name, []]));
+    for (let round = 0; round < 5 + ROUNDS; round++)
+    {
+      for (const name of balanced(Object.keys(designs), round))
+      {
+        const { routines, limited, old } = designs[name];
+        await client.query(routines);
+        await vacuum();
+        await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000, 0, $2);", [group, ongoing]);
+        await client.query("UPDATE\n  consumers\nSET\n  qa_unconfirmed = 0,\n  qa_ongoing = $2\nWHERE\n  consumer_group_name = $1;", [group, ongoing]);
+        if (!limited) await client.query("DELETE FROM consumer_group_limits;");
+        await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
+        const times = (await client.query("CALL qa_micro_backpressure ($1, $2, $3, NULL, NULL, NULL, NULL);", [old ? 'before' : 'built', group, operations])).rows[0];
+        const kept = (await client.query("SELECT\n  l.qa_unconfirmed AS unconfirmed,\n  l.qa_ongoing AS ongoing,\n  c.qa_unconfirmed AS own_unconfirmed,\n  c.qa_ongoing AS own_ongoing\nFROM\n  consumer_group_limits AS l\n  JOIN consumers AS c ON c.consumer_group_name = l.consumer_group_name;")).rows[0];
+        if (limited && (kept.unconfirmed !== 0 || kept.own_unconfirmed !== 0 || kept.ongoing !== ongoing || kept.own_ongoing !== ongoing)) throw new Error(`backpressure-cost: the counters of ${name} are wrong: ${JSON.stringify(kept)}`);
+        await client.query("DELETE FROM consumer_group_limits;");
+        if (round >= 5) for (const part of names) rounds[`cost_${part}`][name].push(times[`${part}_us`]);
+      }
+    }
+    bytes.end = await sizesOf();
+    // Only the lineage, with no vacuum between its rounds: this shows if its own work makes it slower.
+    await client.query(designs.lineage.routines);
+    await vacuum();
+    await client.query("INSERT INTO consumer_group_limits\n  VALUES ($1, 1, 1000, 1000, 1000, 1000, 1000, 0, $2);", [group, ongoing]);
+    bytes.steady_start = await sizesOf();
+    const steady = [];
+    for (let round = 0; round < steadyRounds; round++) steady.push((await client.query("CALL qa_micro_backpressure ('built', $1, $2, NULL, NULL, NULL, NULL);", [group, operations])).rows[0].item_us);
+    bytes.steady_end = await sizesOf();
+    await client.query("DELETE FROM consumer_group_limits;");
+    const facts = (await client.query("SELECT\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NOT NULL)::INTEGER AS finalized,\n  COUNT(*) FILTER (WHERE q.consumer_finalized_queued_event IS NULL)::INTEGER AS unfinished\nFROM\n  consumer_queues AS q\nWHERE\n  q.consumer_group_name = $1;", [group])).rows[0];
+    const expected = 100000 + ((5 + ROUNDS) * Object.keys(designs).length + steadyRounds) * operations;
+    if (facts.finalized !== expected || facts.unfinished !== ongoing) throw new Error(`backpressure-cost: the items did not finish: ${JSON.stringify(facts)}, expected ${expected} and ${ongoing}`);
+    for (const part of names) backpressure[`cost_${part}`] = summaries(rounds[`cost_${part}`]);
+    backpressure.cost_facts = { operations, ongoing, ...facts, bytes, steady_item_us: steady };
+    for (const table of ['consumer_queues', 'consumer_group_limits', 'consumers']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
     await client.query("DROP PROCEDURE qa_micro_backpressure;");
     await client.query("DROP PROCEDURE qa_log_insert_with_retry_before;");
     await client.query("RESET synchronous_commit;");

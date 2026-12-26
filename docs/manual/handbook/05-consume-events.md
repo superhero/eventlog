@@ -444,7 +444,7 @@ notification, on the connection of the consumer.
     CALL consumers_confirm_with_retry('billing', '<event_id>', NULL);
     ```
 - **`consumers_finalize_with_retry`:** finalizes a queued event of the caller. In a consumer
-  group with backpressure limits, it also starts an assignment pass.
+  group with backpressure limits and waiting queued events, it also starts an assignment pass.
   - Roles: `writer_log` and `publisher_log`.
   - Parameters: the name of the consumer group, then the event ID of the queued event.
   - Result: the last parameter returns the event ID of the `event finalized` event, so the

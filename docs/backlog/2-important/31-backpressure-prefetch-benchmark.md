@@ -6,8 +6,6 @@ workload processes four queued events of one consumer at the same time.
 
 - **Source:** [RFC 0069](../../canon/rfc/0069-lifecycle-measurements-and-backpressure-limits.md);
   issue [#26](https://github.com/superhero/eventlog/issues/26)
-- **Blocked by:**
-  - `backpressure-stored-counters`
 - **Next step:** Add a lifecycle workload with one consumer that processes four queued events
   at the same time.
 - **Done when:** RFC 0069 has, for short, slow and mixed processing times and for an unfinished

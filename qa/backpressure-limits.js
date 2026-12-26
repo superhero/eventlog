@@ -252,6 +252,31 @@ ORDER BY
       assert.equal(consumers.length, 2);
     }
 
+    // 6b: a finalization with an old snapshot does not see the event that waits, and a publication
+    // with an old snapshot does not see the slot that a finalization freed. Each would leave the event with
+    // a free consumer, and no later call. So each fails with 40001, and its retry assigns the event.
+    {
+      const group = 'qa-limit-snapshot-free';
+      await groupWith(group, { group_unfinished: 1 });
+      const only = await consumer(group);
+      const a = await publish(first, group);
+      assert.equal(await confirm(only, group, a), 'ok');
+      await only.connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await only.connection.query('SELECT 1');
+      const b = await publish(first, group);
+      assert.equal(await finalize(only, group, a), '40001', 'a finalization with an old snapshot fails');
+      await only.connection.query('ROLLBACK');
+      assert.equal(await finalize(only, group, a), 'ok');
+      assert.equal(await owner(group, b), only.id, 'the retry assigns the event that waits');
+      assert.equal(await confirm(only, group, b), 'ok');
+      await second.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await second.query('SELECT 1');
+      assert.equal(await finalize(only, group, b), 'ok', 'a finalization with no waiting work');
+      assert.equal(await publish(second, group).then(() => 'ok', error => error.code), '40001', 'a publication with a snapshot from before a finalization fails');
+      await second.query('ROLLBACK');
+      assert.equal(await owner(group, await publish(second, group)), only.id, 'the retry sees the free slot');
+    }
+
     // 7: 60 events wait. Then six consumers work from their notifications only, and three publishers
     // publish 60 more at the same time. No limit is exceeded in any committed state, and all work ends with no later event:
     // each freed slot gave work to a consumer (no lost wake-up).

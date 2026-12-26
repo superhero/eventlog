@@ -650,6 +650,12 @@ PERFORMANCE
                        points: before the limits, with the lineage in a group
                        with no limits, and with all limits and 100 ongoing
                        events (RFC 0069)
+        backpressure-cost
+                       the same lifecycle in a group with all limits: the
+                       first build, the same with one part of its cost less,
+                       the lineage and stored counters (RFC 0069). SIZES gives
+                       the ongoing events (default 100, at most 998); only
+                       with STEP
         due-drain      the drain of a due backlog after downtime: the step
                        alone, with the pacer paused, for D due rows and k
                        free consumers (RFC 0035); only with STEP

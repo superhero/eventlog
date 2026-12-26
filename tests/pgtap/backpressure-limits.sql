@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (87);
+  plan (94);
 -- The limits of the unconfirmed, the ongoing and the unfinished work of a consumer group (RFC
 -- 0069). qa_state gives the published events of a group in order: "-" waits, "a1" is assigned to
 -- consumer 1, "c1" is confirmed, "f1" is finalized, and "d1" is a dead letter.
@@ -389,6 +389,32 @@ SELECT
     'consumer 1 finalizes');
 SELECT
   IS (pg_temp.qa_state ('qa-group-unfinished'), 'f1 a2 a3 -', 'the finalization assigns one event, and no more');
+-- The group holds exactly the limit of its one consumer, and is below its own limit. The work of the
+-- consumer is counted from this value on (consumer_queues_assign_waiting, consumers_confirm).
+CALL pg_temp.qa_group ('qa-bound', 'DLQ_RECOVERY');
+SELECT
+  pg_temp.qa_limit ('qa-bound', '{"consumer_unfinished": 1, "group_unfinished": 3}');
+CALL consumers_register ('qa-bound', 1000000000301);
+CALL pg_temp.qa_publish ('qa-bound', 2);
+SELECT
+  IS (pg_temp.qa_do ('qa-bound', 'confirm', 1, 1),
+    'ok',
+    'the only consumer confirms');
+SELECT
+  IS (pg_temp.qa_state ('qa-bound'), 'c1 -', 'a group below group_unfinished does not pass consumer_unfinished');
+CALL pg_temp.qa_group ('qa-bound-ongoing', 'DLQ_RECOVERY');
+SELECT
+  pg_temp.qa_limit ('qa-bound-ongoing', '{"consumer_ongoing": 1, "group_ongoing": 3}');
+CALL consumers_register ('qa-bound-ongoing', 1000000000301);
+CALL pg_temp.qa_publish ('qa-bound-ongoing', 2);
+SELECT
+  IS (pg_temp.qa_do ('qa-bound-ongoing', 'confirm', 1, 1),
+    'ok',
+    'the only consumer confirms its first event');
+SELECT
+  IS (pg_temp.qa_do ('qa-bound-ongoing', 'confirm', 1, 2),
+    '53400',
+    'a group below group_ongoing does not pass consumer_ongoing');
 -- A change of the limits.
 SELECT
   pg_temp.qa_limit ('qa-group-unfinished', '{"group_unfinished": 3}');
@@ -526,16 +552,29 @@ SELECT
 CALL consumer_queues_step ('qa-due', pg_catalog.clock_timestamp());
 SELECT
   IS (pg_temp.qa_state ('qa-due'), 'f3 a4', 'the next step assigns the due work');
--- All limits together, on 400 random transitions of three consumers. After each transition,
+-- All limits together, on 400 random transitions of three consumers, in two groups. In the second
+-- group each consumer has one unconfirmed event at most, so a pass can use the consumer choice of a
+-- group with no limits, but only while no consumer can be at its unfinished limit. After each transition,
 -- no limit is exceeded, the counts of the log and of the queue are equal, and no event waits while a
 -- consumer is eligible. The seed makes the run the same each time.
-CALL pg_temp.qa_group ('qa-walk', 'DLQ_RECOVERY');
-SELECT
-  pg_temp.qa_limit ('qa-walk', '{"consumer_unconfirmed": 2, "consumer_ongoing": 2, "consumer_unfinished": 3, "group_unconfirmed": 4, "group_ongoing": 4, "group_unfinished": 6}');
-CALL consumers_register ('qa-walk', 1000000000303);
-CALL consumers_register ('qa-walk', 1000000000304);
-CALL consumers_register ('qa-walk', 1000000000305);
-CREATE FUNCTION pg_temp.qa_walk ()
+CREATE PROCEDURE pg_temp.qa_walk_group (group_name TEXT, limits JSONB)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  appended NUMERIC;
+BEGIN
+  CALL pg_temp.qa_group (group_name, 'DLQ_RECOVERY');
+  PERFORM
+    pg_temp.qa_limit (group_name, limits);
+  FOR consumer IN 3..5 LOOP
+    appended := NULL;
+    CALL consumers_register (group_name, 1000000000300 + consumer, appended);
+  END LOOP;
+END;
+$$;
+CALL pg_temp.qa_walk_group ('qa-walk', '{"consumer_unconfirmed": 2, "consumer_ongoing": 2, "consumer_unfinished": 3, "group_unconfirmed": 4, "group_ongoing": 4, "group_unfinished": 6}');
+CALL pg_temp.qa_walk_group ('qa-walk-one', '{"consumer_unconfirmed": 1, "consumer_ongoing": 2, "consumer_unfinished": 2, "group_unconfirmed": 2, "group_ongoing": 5, "group_unfinished": 5}');
+CREATE FUNCTION pg_temp.qa_walk (group_name TEXT)
   RETURNS TABLE
   (
     problems TEXT[],
@@ -545,6 +584,7 @@ CREATE FUNCTION pg_temp.qa_walk ()
   LANGUAGE plpgsql
   AS $$
 DECLARE
+  limits consumer_group_limits;
   picked RECORD;
   held RECORD;
   result TEXT;
@@ -552,6 +592,12 @@ DECLARE
 BEGIN
   PERFORM
     pg_catalog.setseed(0.42);
+  SELECT
+    l.* INTO limits
+  FROM
+    consumer_group_limits AS l
+  WHERE
+    l.consumer_group_name = group_name;
   problems := '{}';
   refused := 0;
   FOR step IN 1..400 LOOP
@@ -562,21 +608,21 @@ BEGIN
     FROM
       consumer_queues AS q
     WHERE
-      q.consumer_group_name = 'qa-walk'
+      q.consumer_group_name = group_name
       AND q.consumer_id IS NOT NULL
       AND q.consumer_finalized_queued_event IS NULL
     ORDER BY
       pg_catalog.random()
     LIMIT 1;
     IF picked.event_id IS NULL OR pg_catalog.random() < 0.35 THEN
-      CALL pg_temp.qa_publish ('qa-walk', 1);
+      CALL pg_temp.qa_publish (group_name, 1);
     ELSIF picked.confirmed AND pg_catalog.random() < 0.6 THEN
       appended := NULL;
-      CALL consumers_finalize ('qa-walk', picked.consumer_id, picked.event_id, appended);
+      CALL consumers_finalize (group_name, picked.consumer_id, picked.event_id, appended);
     ELSIF NOT picked.confirmed THEN
       BEGIN
         appended := NULL;
-        CALL consumers_confirm ('qa-walk', picked.consumer_id, picked.event_id, appended);
+        CALL consumers_confirm (group_name, picked.consumer_id, picked.event_id, appended);
       EXCEPTION
         WHEN configuration_limit_exceeded THEN
           refused := refused + 1;
@@ -589,25 +635,26 @@ BEGIN
       COALESCE(SUM(c.unconfirmed), 0) AS group_unconfirmed,
       COALESCE(SUM(c.ongoing), 0) AS group_ongoing,
       COALESCE(SUM(c.unconfirmed + c.ongoing), 0) AS group_unfinished,
-      COALESCE(pg_catalog.bool_or(c.unconfirmed < 2 AND c.unconfirmed + c.ongoing < 3), FALSE) AS eligible,
-      (
-        SELECT
-          pg_catalog.count(*)
-        FROM
-          consumer_queues AS q
-        WHERE
-          q.consumer_group_name = 'qa-walk'
-          AND q.consumer_id IS NULL
-      ) AS waiting,
-      (
-        SELECT
-          pg_catalog.count(*) FILTER (WHERE e.event = 'event confirmed') - pg_catalog.count(*) FILTER (WHERE e.event = 'event finalized')
-        FROM
-          log AS e
-        WHERE
-          e.aggregate = 'system consumer coordination'
-          AND e.root = 'qa-walk'
-      ) AS logged_ongoing INTO held
+      COALESCE(pg_catalog.bool_or(c.unconfirmed < limits.limit_consumer_unconfirmed
+          AND c.unconfirmed + c.ongoing < limits.limit_consumer_unfinished), FALSE) AS eligible,
+          (
+            SELECT
+            pg_catalog.count(*)
+            FROM
+            consumer_queues AS q
+            WHERE
+            q.consumer_group_name = group_name
+            AND q.consumer_id IS NULL
+          ) AS waiting,
+          (
+            SELECT
+            pg_catalog.count(*) FILTER (WHERE e.event = 'event confirmed') - pg_catalog.count(*) FILTER (WHERE e.event = 'event finalized')
+            FROM
+            log AS e
+            WHERE
+            e.aggregate = 'system consumer coordination'
+            AND e.root = group_name
+          ) AS logged_ongoing INTO held
     FROM
     (
       SELECT
@@ -619,23 +666,23 @@ BEGIN
       LEFT JOIN consumer_queues AS q ON q.consumer_group_name = r.consumer_group_name
         AND q.consumer_id = r.consumer_id
       WHERE
-      r.consumer_group_name = 'qa-walk'
+      r.consumer_group_name = group_name
       GROUP BY
       r.consumer_id
     ) AS c;
-    result := CASE WHEN held.consumer_unconfirmed > 2
-      OR held.consumer_ongoing > 2
-      OR held.consumer_unfinished > 3
-      OR held.group_unconfirmed > 4
-      OR held.group_ongoing > 4
-      OR held.group_unfinished > 6 THEN
+    result := CASE WHEN held.consumer_unconfirmed > limits.limit_consumer_unconfirmed
+      OR held.consumer_ongoing > limits.limit_consumer_ongoing
+      OR held.consumer_unfinished > limits.limit_consumer_unfinished
+      OR held.group_unconfirmed > limits.limit_group_unconfirmed
+      OR held.group_ongoing > limits.limit_group_ongoing
+      OR held.group_unfinished > limits.limit_group_unfinished THEN
       'above a limit'
     WHEN held.logged_ongoing <> held.group_ongoing THEN
       'the log and the queue differ'
     WHEN held.waiting > 0
       AND held.eligible
-      AND held.group_unconfirmed < 4
-      AND held.group_unfinished < 6 THEN
+      AND held.group_unconfirmed < limits.limit_group_unconfirmed
+      AND held.group_unfinished < limits.limit_group_unfinished THEN
       'work waits with a free slot'
     END;
     IF result IS NOT NULL THEN
@@ -647,42 +694,42 @@ BEGIN
   FROM
     consumer_queues AS q
   WHERE
-    q.consumer_group_name = 'qa-walk'
+    q.consumer_group_name = group_name
     AND q.consumer_finalized_queued_event IS NOT NULL;
   RETURN NEXT;
 END;
 $$;
 CREATE TEMPORARY TABLE qa_walked AS
 SELECT
+  g.name AS group_name,
   w.problems,
   w.refused,
   w.finalized
 FROM
-  pg_temp.qa_walk () AS w;
+(
+  VALUES ('qa-walk'),
+    ('qa-walk-one')
+) AS g (name)
+  CROSS JOIN LATERAL pg_temp.qa_walk (g.name) AS w;
 SELECT
-  IS
-  (
-    (
-      SELECT
-        w.problems
-      FROM
-        qa_walked AS w
-    ),
-      '{}'::TEXT[],
-      'after each transition, no limit is exceeded, and no work waits with a free slot'
-  );
+  IS (w.problems, '{}'::TEXT[], w.group_name || ': after each transition, no limit is exceeded, and no work waits with a free slot')
+FROM
+  qa_walked AS w
+ORDER BY
+  w.group_name;
 SELECT
-  ok
-  (
-    (
-      SELECT
-        w.refused > 5
-        AND w.finalized > 40
-      FROM
-        qa_walked AS w
-    ),
-      'the walk has refused confirmations and finalized work'
-  );
+  cmp_ok (w.finalized, '>', 40::BIGINT, w.group_name || ': the walk has finalized work')
+FROM
+  qa_walked AS w
+ORDER BY
+  w.group_name;
+-- Only in the first group can a consumer hold unconfirmed work while its ongoing slots are full.
+SELECT
+  cmp_ok (w.refused, '>', 5::BIGINT, w.group_name || ': the walk has refused confirmations')
+FROM
+  qa_walked AS w
+WHERE
+  w.group_name = 'qa-walk';
 -- Who limits a group (ADR C04). limiter_consumer_group adds to the role that calls the entry point.
 CREATE ROLE qa_limit_writer NOLOGIN IN ROLE writer_log;
 CREATE ROLE qa_limit_limiter NOLOGIN IN ROLE writer_log;

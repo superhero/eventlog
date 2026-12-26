@@ -99,8 +99,9 @@ Feature: Backpressure limits of a consumer group
 
     @pgtap:backpressure-limits
     Scenario: All limits together, after each transition
-      Given three consumers in a group with all six limits
-      When 400 random publications, confirmations and finalizations run
+      Given three consumers in each of two groups with all six limits
+      And consumer_unconfirmed is 2 in the first group, and 1 in the second
+      When 400 random publications, confirmations and finalizations run in each group
       Then after each one no limit is exceeded
       And the unfinished work is the unconfirmed work plus the ongoing work of the log
       And no event waits while a consumer and the group have a free slot
@@ -166,6 +167,16 @@ Feature: Backpressure limits of a consumer group
       Given a transaction under REPEATABLE READ has a snapshot from before an assignment in a full group
       When it publishes an event for the group
       Then the call raises SQLSTATE 40001, and its retry leaves the event waiting
+
+    @qa:backpressure-limits
+    Scenario: An old snapshot leaves no work waiting with a free slot
+      Given a consumer has the only slot of its group with an ongoing event
+      And its transaction under REPEATABLE READ has a snapshot from before an event that waits
+      When it finalizes the ongoing event
+      Then the call raises SQLSTATE 40001, and its retry assigns the event that waits
+      Given another transaction under REPEATABLE READ has a snapshot from before a finalization with no waiting work
+      When it publishes an event for the group
+      Then the call raises SQLSTATE 40001, and its retry assigns the event
 
     @qa:backpressure-limits
     Scenario: Many consumers and publishers at the same time

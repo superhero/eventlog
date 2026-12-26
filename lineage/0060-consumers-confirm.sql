@@ -16,6 +16,9 @@ AS $$
 DECLARE
   group_name TEXT := normalize_lowercased_text (consumer_group_name);
   limits RECORD;
+  -- The ongoing work of the group, at most its limit, or null when the group has no such limit.
+  ongoing BIGINT;
+  refused BOOLEAN;
 BEGIN
   CALL consumer_group_lock (group_name);
   SELECT
@@ -32,13 +35,22 @@ BEGIN
       limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
     WHERE
       limited.consumer_group_name = group_name;
-    IF limits.limit_consumer_ongoing <=
-    (
+    -- A consumer never holds more than its group, so its own work is counted only when the group
+    -- holds at least the limit of the consumer, or has no count.
+    IF limits.limit_group_ongoing IS NOT NULL THEN
       SELECT
-        COUNT(*)
+        counted.ongoing INTO ongoing
       FROM
-        consumer_queues_unfinished (group_name, ARRAY[consumers_confirm.consumer_id], TRUE)
-    ) OR limits.limit_group_ongoing <= consumer_queues_held (group_name, TRUE, limits.limit_group_ongoing) THEN
+        consumer_queues_held (group_name, NULL, limits.limit_group_ongoing) AS counted;
+    END IF;
+    refused := COALESCE(ongoing >= limits.limit_group_ongoing, FALSE);
+    IF NOT refused AND limits.limit_consumer_ongoing <= COALESCE(ongoing, limits.limit_consumer_ongoing) THEN
+      SELECT
+        COUNT(*) >= limits.limit_consumer_ongoing INTO refused
+      FROM
+        consumer_queues_unfinished (group_name, ARRAY[consumers_confirm.consumer_id], TRUE);
+    END IF;
+    IF refused THEN
       IF EXISTS
       (
         SELECT

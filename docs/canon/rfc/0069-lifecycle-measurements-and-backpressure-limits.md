@@ -195,26 +195,27 @@ not review them, and can change each one.
 
 ### Design
 
-| Topic                      | Design                                                                                                                                                                                                                              | Reason                                                                                                                                                                                                     |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Events                     | `consumer group limited` sets all limits of the group, and `consumer group unlimited` removes them. The fields are `consumer_` or `group_` with `unconfirmed`, `ongoing` or `unfinished`, each 1 to 1000. At least one is necessary | Question 4. An event is the whole configuration, as for the pace. The maximum keeps each count short                                                                                                       |
-| Projection                 | `consumer_group_limits` (lineage 0195 to 0197). A group with no row has the behavior of before                                                                                                                                      | Question 8: no new default. The row of a limited group has `consumer_unconfirmed` 1 when the event leaves it out                                                                                           |
-| Role                       | `limiter_consumer_group`, with `writer_log`, `publisher_log` or `deriver_log`                                                                                                                                                       | Question 4, and the pattern of `pacer_consumer_group` (ADR C04)                                                                                                                                            |
-| Assignment                 | The limits of the group reduce the allowance of the pace: the smallest value applies. The limits of a consumer decide which consumers are eligible (`consumer_queues_select_limited`)                                               | Each limit that applies must pass. The routine of a group with no limits (`consumer_queues_select_consumer`) stays as it was                                                                               |
-| Order of the consumers     | The least unconfirmed work first, then the order of before                                                                                                                                                                          | A limit above 1 must not give all work to one consumer. At a limit of 1, the order is the order of before                                                                                                  |
-| Count                      | The rows under the group lock (question 7). Each count stops at its limit, reads one index in its order, and has the settings of RFC 0073                                                                                           | The cost follows the limit, not the queue. A stored counter can be wrong after an end that it does not see                                                                                                 |
-| Old snapshot               | A pass and a confirmation read the row of the limits. When it exists, they update it before they count                                                                                                                              | Under `REPEATABLE READ`, a count of old rows would exceed the limit. The update fails with 40001 (ADR C02)                                                                                                 |
-| Full ongoing limit         | The confirmation raises SQLSTATE 53400 (`configuration_limit_exceeded`), before it appends. Work that the consumer cannot confirm keeps the error 55000                                                                             | Question 5. No other routine of the system raises 53400                                                                                                                                                    |
-| Next try of a confirmation | After the own finalization, or after a pause. The SDK has `confirmWhenAdmitted`, with a pause of 100 ms                                                                                                                             | The refusal rolls back, so the database has no record of who waits. The work is assigned already, so no assignment is lost. A pending confirmation with a notification is option C, which was not selected |
-| Finalization               | `consumers_finalize_with_retry` appends `event finalized`. In a group with a row of limits, it runs the assignment pass. `log_insert_with_retry` refuses `event finalized`                                                          | Question 6. A finalization on the old path would free a slot and assign nothing, so work could wait with a free consumer. One path is the pattern of the confirmation                                      |
-| Change of the limits       | Each of the two events runs a pass in the same call, after the append. A lower limit takes no work back                                                                                                                             | As for `consumer group unpaced`. A pass in the projection would decide again in a replay (ADR B02)                                                                                                         |
-| Group `index builder`      | `consumer group limited` is refused with 42501                                                                                                                                                                                      | The builder finalizes with no pass, so a limit could stop the builds                                                                                                                                       |
+| Topic                      | Design                                                                                                                                                                                                                                 | Reason                                                                                                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Events                     | `consumer group limited` sets all limits of the group, and `consumer group unlimited` removes them. The fields are `consumer_` or `group_` with `unconfirmed`, `ongoing` or `unfinished`, each 1 to 1000. At least one is necessary    | Question 4. An event is the whole configuration, as for the pace. The maximum keeps each count short                                                                                                       |
+| Projection                 | `consumer_group_limits` (lineage 0195 to 0197). A group with no row has the behavior of before                                                                                                                                         | Question 8: no new default. The row of a limited group has `consumer_unconfirmed` 1 when the event leaves it out                                                                                           |
+| Role                       | `limiter_consumer_group`, with `writer_log`, `publisher_log` or `deriver_log`                                                                                                                                                          | Question 4, and the pattern of `pacer_consumer_group` (ADR C04)                                                                                                                                            |
+| Assignment                 | The limits of the group reduce the allowance of the pace: the smallest value applies. The limits of a consumer decide which consumers are eligible (`consumer_queues_select_limited`)                                                  | Each limit that applies must pass. The routine of a group with no limits (`consumer_queues_select_consumer`) stays as it was                                                                               |
+| Order of the consumers     | The least unconfirmed work first, then the order of before                                                                                                                                                                             | A limit above 1 must not give all work to one consumer. At a limit of 1, the order is the order of before                                                                                                  |
+| Count                      | The rows under the group lock (question 7). Each count stops at its limit, reads one index in its order, and has the settings of RFC 0073                                                                                              | The cost follows the limit, not the queue. A stored counter can be wrong after an end that it does not see                                                                                                 |
+| Old snapshot               | A pass and a confirmation read the row of the limits. When it exists, they update it before they count                                                                                                                                 | Under `REPEATABLE READ`, a count of old rows would exceed the limit. The update fails with 40001 (ADR C02)                                                                                                 |
+| Full ongoing limit         | The confirmation raises SQLSTATE 53400 (`configuration_limit_exceeded`), before it appends. Work that the consumer cannot confirm keeps the error 55000                                                                                | Question 5. No other routine of the system raises 53400                                                                                                                                                    |
+| Next try of a confirmation | After the own finalization, or after a pause. The SDK has `confirmWhenAdmitted`, with a pause of 100 ms                                                                                                                                | The refusal rolls back, so the database has no record of who waits. The work is assigned already, so no assignment is lost. A pending confirmation with a notification is option C, which was not selected |
+| Finalization               | `consumers_finalize_with_retry` appends `event finalized`. In a group with a row of limits, it updates the row, and runs the assignment pass when work waits ("Cost of the limits"). `log_insert_with_retry` refuses `event finalized` | Question 6. A finalization on the old path would free a slot and assign nothing, so work could wait with a free consumer. One path is the pattern of the confirmation                                      |
+| Change of the limits       | Each of the two events runs a pass in the same call, after the append. A lower limit takes no work back                                                                                                                                | As for `consumer group unpaced`. A pass in the projection would decide again in a replay (ADR B02)                                                                                                         |
+| Group `index builder`      | `consumer group limited` is refused with 42501                                                                                                                                                                                         | The builder finalizes with no pass, so a limit could stop the builds                                                                                                                                       |
 
-**No waiting work stays when a slot becomes free.** Each end of a slot runs a pass: the confirmation,
-the finalization, the release at an unregister, and the change of the limits run it in their own
-call. A recovery and a dead letter happen in the pass, before its counts. The connection watcher
-runs a pass after a crash. A pass that stops at a full window of the pace, and due work, continue in
-the pacer step.
+**No waiting work stays when a slot becomes free.** Each end of a slot runs a pass: the
+confirmation, the finalization, the release at an unregister, and the change of the limits run it
+in their own call. A recovery and a dead letter happen in the pass, before its counts. The
+connection watcher runs a pass after a crash. A finalization with no waiting work has nothing to
+assign, so it runs no pass. A pass that stops at a full window of the pace, and due work, continue
+in the pacer step.
 
 **Breaking change.** A consumer that appends `event finalized` with `log_insert_with_retry` gets
 SQLSTATE 42501, and must call `consumers_finalize_with_retry`. In the SDK,
@@ -369,3 +370,240 @@ environment problem. The second run is the result. Each took about 5 minutes.
 - L3 is above its limit, so question 7 needs a measurement of the stored counters (backlog item
   `backpressure-stored-counters`). The `limited` design is the most expensive configuration: all
   six limits, each at 1000 except `consumer_unconfirmed`, and 100 ongoing events for each count.
+
+## Cost of the limits (2026-12-26)
+
+Backlog item `backpressure-stored-counters`. Claude Code decided the points below. The developer did
+not review them, and can change each one.
+
+### Method and limits, set before the runs on sds-01
+
+**Step.** `backpressure-cost` in `qa/microbench.js`, only with `STEP`. It has the workload of the step
+`backpressure-limits`: 400 events in each round, 5 warm-up rounds, 40 measured rounds, and a balanced
+order. `SIZES` gives the number of ongoing events, 100 by default. Each design replaces the same
+routines, so the DDL is the same for all. `qa/backpressure-cost.js` has the designs:
+
+| Design                           | Routines                                                                                    | Limits    |
+| -------------------------------- | ------------------------------------------------------------------------------------------- | --------- |
+| `before`, `control`              | As in the step `backpressure-limits`                                                        | None      |
+| `counts`                         | The first build of the limits (commit `b6a26f8`), a frozen copy                             | All       |
+| `no_update`                      | `counts` with no update of the limits row                                                   | All       |
+| `no_group_counts`                | `counts` with no count of the group                                                         | All       |
+| `no_consumer_count`              | `counts` with no count of the consumer in the confirmation                                  | All       |
+| `no_finalize_pass`               | `counts` with no assignment pass after a finalization                                       | All       |
+| `plain_choice`                   | `counts` with the consumer choice of a group with no limits                                 | All       |
+| `no_parts`                       | `counts` with none of these five parts                                                      | All       |
+| `lineage`                        | The lineage: the counts with fewer reads                                                    | All       |
+| `counters`, `counters_no_limits` | Stored counters in the rows of the limits and of the consumer, which the projections change | All, none |
+
+The cost of a part is `counts` less the design with no such part. The designs with no part are not
+correct, and only show the cost.
+
+Autovacuum is off, and a design with no limits never reads the indexes of the unconfirmed and the
+ongoing work of the group. Its dead entries then stay in them, and the counts of the next designs
+read them. Thus the step vacuums the queue, the limits and the consumers before each round. The
+step `backpressure-limits` does not, and it does not change, because L1 to L3 were set for it. At
+its end, the step runs only the lineage for 25 rounds with no vacuum (`steady_item_us`). This
+shows if the work of a limited group makes its own counts slower. The report also gives the sizes
+of the indexes.
+
+| ID  | Rule                                                                                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | A run is valid when the report has no environment problem, and `control_over_before` of `cost_item` is from 0.98 to 1.02. Repeat a run that is not valid one time                                                                                                                                                 |
+| C2  | The lineage stays when, with 100 ongoing events, `lineage_over_before` of `cost_item` is at most 0.10 above `counters_over_before`. The lineage also stays when `counters_no_limits_over_before` is above 1.03, because the counters then fail L2. If not, the stored counters need a new review and a full build |
+| C3  | L1, L2 and L3 do not change. The step `backpressure-limits` judges the lineage by them                                                                                                                                                                                                                            |
+
+The value 0.10 of C2 is the price of the counts: they need no stored state that an end of an attempt
+can make wrong.
+
+**Commands.** Run them on sds-01, with no other benchmark container (SOP 0019). The first two
+judge the lineage by L1, L2 and L3. The last three give the parts and rule C2:
+
+```sh
+# in a clean worktree of the commit, with .agents linked, as for RFC 0073
+node .agents/qa/swarm.js micro backpressure-limits backpressure-limits-smoke-2 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-limits backpressure-limits-2 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-smoke-1 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-1 \
+  --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+node .agents/qa/swarm.js micro backpressure-cost backpressure-cost-900 \
+  --sizes 900 --cpuset 4,12 --cgroup-parent bench.slice --memory 1
+```
+
+The equivalent make commands are `make bench-micro STEP=backpressure-limits` and
+`make bench-micro STEP=backpressure-cost`, the last one also with `SIZES=900`, each with
+`CPUSET=4,12 CGROUP_PARENT=bench.slice MEMORY=1`.
+
+| Resource | Configured limit          | Expected peak                                                                                               | Observed use |
+| -------- | ------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------ |
+| CPU      | database `4,12`, no quota | 1 logical CPU                                                                                               | unknown      |
+| RAM      | database 1 GiB            | below 1 GiB                                                                                                 | unknown      |
+| Storage  | none                      | below 1 GiB: estimate                                                                                       | unknown      |
+| Time     | none                      | 5 minutes for `backpressure-limits`, and 15 minutes for `backpressure-cost`: estimate, 12 designs against 4 | unknown      |
+| I/O      | none                      | unknown                                                                                                     | unknown      |
+
+### The designs
+
+| Design                      | What it does                                                                                                                                                                                                                                                                                                                              | What it can break                                                                                                                                                                                                                                                                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fewer reads (the lineage)   | A finalization runs the pass only when work waits. One call of `consumer_queues_held` gives the two counts of the group. The work of one consumer is counted only when the group holds at least the limit of the consumer. With one unconfirmed event for each consumer, the consumer choice is then the choice of a group with no limits | Nothing new is stored. An end that no routine sees cannot make a count wrong, because each count reads the queue                                                                                                                                                                                                                               |
+| Stored counters (prototype) | The row of the limits and the row of the consumer hold their unconfirmed and ongoing work. The projections of the queue events change them in the same transaction                                                                                                                                                                        | Each projection that ends an attempt must change two counters: 7 events (`queued`, `assigned`, `confirmed`, `finalized`, `released`, `recovered`, `dead-lettered`). `consumer group limited` must count the queue at its place in the log. An error stays until the limits change. A group with no limits pays for a lookup in each projection |
+
+**The row of the limits is still updated in each call.** A finalization with no waiting work
+updates it too. If not, an old snapshot leaves work that waits with a free slot, in two cases: a
+finalization does not see a new waiting event, or a publication does not see the free slot. The
+probe `qa/backpressure-limits.js`, case 6b, tests the two cases.
+
+**One change of behavior.** A finalization in a group with limits finds a closed connection only
+when work waits, because only then it runs a pass. Otherwise the connection watcher finds it, as
+it does in a group with no limits.
+
+### Mutations of the cheaper counts
+
+Each mutation was made in a separate worktree, with `make check-integration
+ONLY=backpressure-limits`, and then removed. Each run failed with exit 2.
+
+| Mutation                                                                 | What found it                                                                                                                                   |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| A finalization does not update the row of the limits                     | The probe, case 6b: "a finalization with an old snapshot fails"                                                                                 |
+| A finalization never runs the pass                                       | `backpressure-limits.sql`, for example "the finalization of A assigns B"                                                                        |
+| The consumer choice compares with `>`, not `>=`                          | "a group below group_unfinished does not pass consumer_unfinished". The first form of the tests did not find it, so the group `qa-bound` is new |
+| The consumer choice reads only the unconfirmed work of the group         | The random walk of `qa-walk-one`                                                                                                                |
+| `consumer_unconfirmed` above 1 uses the choice of a group with no limits | 4 tests, for example "consumer_unconfirmed 2 gives each consumer two events, and spreads them"                                                  |
+| The confirmation compares the limit of the consumer with `<`, not `<=`   | 5 tests, for example "a confirmation above consumer_ongoing fails"                                                                              |
+| The confirmation compares the limit of the group with `>`, not `>=`      | 3 tests, for example "group_ongoing 1 refuses the confirmation of another consumer"                                                             |
+
+### Local runs of the parts and the designs: an indication only (2026-12-26)
+
+Development machine, with other work on it (load 9 to 18 on 4 CPUs), `CPU=2`. The values are
+ratios to `before` in the same round (median of 40 rounds). They are not a result for C1, C2 or L1
+to L3. Each run took 26 to 38 minutes. The control of runs 1 and 2 is outside C1.
+
+| Design, item         | Run 1, 100 ongoing | Run 2, 100 ongoing | Run 3, 900 ongoing | Run 4, 100 ongoing, a vacuum before each round |
+| -------------------- | ------------------ | ------------------ | ------------------ | ---------------------------------------------- |
+| `control`            | 1.042              | 1.026              | 0.992              | 1.007                                          |
+| `counts`             | 1.507              | 1.591              | 1.647              | 1.413                                          |
+| `no_parts`           | 1.004              | 0.980              | 0.974              | 1.038                                          |
+| `lineage`            | 1.157              | 1.189              | 1.207              | 1.167                                          |
+| `counters`           | 1.092              | 1.108              | 1.051              | 1.153                                          |
+| `counters_no_limits` | 1.017              | 1.037              | 0.995              | 1.028                                          |
+
+In run 1, the lineage counted the unconfirmed and the ongoing work of the group in two calls, and
+not in one. Runs 1 to 3 had no vacuum. The method got the vacuum after run 3, before any run on
+sds-01.
+
+**The cost of each part,** as a share of the time of an event with no limits (`before`):
+
+| Part                                          | Run 2 | Run 3, 900 ongoing | Run 4, vacuum | Where                                              |
+| --------------------------------------------- | ----- | ------------------ | ------------- | -------------------------------------------------- |
+| All limits (`counts` less `before`)           | 0.591 | 0.647              | 0.413         | All three calls                                    |
+| The assignment pass of the finalization       | 0.216 | 0.184              | 0.077         | Only the finalization: 0.19 to 0.21, 0.11 in run 4 |
+| The counts of the group                       | 0.179 | 0.206              | 0.051         | The publication, and the confirmation              |
+| The count of the consumer in the confirmation | 0.084 | 0.113              | 0.165         | The confirmation                                   |
+| The updates of the limits row                 | 0.083 | 0.010              | -0.023        | All three calls. Not above the noise               |
+| The consumer choice                           | 0.016 | 0.060              | -0.005        | The publication. Not above the noise               |
+
+- **The noise** is about 0.05: compare the three runs with 100 ongoing events, and the parts that
+  have no code in a call.
+- **The dead entries are a large part of the counts.** With no vacuum,
+  `consumer_queues_unconfirmed_group` grew from 8 kB to 4.9 MB in run 3, because the designs with
+  no limits never read it. With the vacuum, the counts of the group cost 0.05 and not 0.18. The
+  run on sds-01 shows the same: `limited` less `before` in the publication was 258 us in the first
+  10 rounds and 673 us in the last 10.
+- **With no vacuum, the lineage also becomes slower.** The step ends with 25 rounds of the lineage
+  alone. The median of the last 5 rounds was 18 % above the first 5 in run 3, and 6 % in run 4. In
+  these 10,000 events of run 4, `consumer_queues_unconfirmed_group` grew from 74 kB to 295 kB, and
+  the table of the limits from 115 kB to 2.8 MB. The load of the machine also changed, so the
+  cause is not proved. Autovacuum is on in an installation.
+
+`make bench-micro STEP=backpressure-limits` (15 minutes, commit `f74d65d`), also only an
+indication. A SQL probe of this work ran in another container during a part of this run:
+
+| Ratio to `before` (median) | `control` | `lineage` | `limited` |
+| -------------------------- | --------- | --------- | --------- |
+| Item                       | 0.989     | 1.050     | 1.234     |
+| Publication                | 0.976     | 1.020     | 1.200     |
+| Confirmation               | 1.016     | 1.067     | 1.220     |
+| Finalization               | 1.023     | 1.097     | 1.311     |
+
+The two local runs of the first build gave 1.751 and 1.515 for `limited`, item. For `lineage`,
+item, the first build gave 1.037 on this machine and 1.017 on sds-01.
+
+**Risk for L2.** `lineage` is the group with no limits here, and 1.050 is above 1.03. This build
+adds one expression to the pass of such a group. The local noise is too large to show if it costs
+something. Only the run on sds-01 can judge L2.
+
+### Result of the cheaper counts on sds-01 (2026-12-26)
+
+**All rules pass: L1, L2, L3, C1 and C2.** Five runs on commit `40922a6`, with no environment
+problem, on the CPUs `4,12` with 1 GiB. The memory peak was below 0.12 GiB in each run.
+
+| Run                           | Receipt    | Time             | Use           |
+| ----------------------------- | ---------- | ---------------- | ------------- |
+| `backpressure-limits-smoke-2` | `69400d08` | About 5 minutes  | Smoke         |
+| `backpressure-limits-2`       | `dece5acc` | About 5 minutes  | L1, L2 and L3 |
+| `backpressure-cost-smoke-1`   | `f71dce2e` | Below 30 minutes | Smoke         |
+| `backpressure-cost-1`         | `7143f54d` | About 25 minutes | C1 and C2     |
+| `backpressure-cost-900`       | `c6ffd3c4` | About 27 minutes | 900 ongoing   |
+
+| Ratio to `before` (median) | First build | Smoke | Result | Limit            |
+| -------------------------- | ----------- | ----- | ------ | ---------------- |
+| `control`, item            | 0.996       | 1.000 | 0.995  | L1: 0.98 to 1.02 |
+| `lineage`, item            | 1.017       | 1.039 | 1.026  | L2: 1.03 at most |
+| `lineage`, finalization    | 1.053       | 1.121 | 1.126  | none             |
+| `limited`, item            | 1.652       | 1.280 | 1.258  | L3: 1.50 at most |
+| `limited`, publication     | 1.413       | 1.252 | 1.236  | none             |
+| `limited`, confirmation    | 1.812       | 1.294 | 1.283  | none             |
+| `limited`, finalization    | 2.032       | 1.320 | 1.322  | none             |
+
+**L2 passes with a small margin.** The smoke was above the limit, at 1.039. The method selected the
+second run as the result before the runs, so L2 passes. But the two runs together say that a group
+with no limits costs 3 % to 4 % more, and not surely below 3 %. Most of it is in the finalization.
+
+The step `backpressure-cost`, item:
+
+| Design                     | 100 ongoing | 900 ongoing |
+| -------------------------- | ----------- | ----------- |
+| `control`                  | 1.002       | 0.995       |
+| `counts` (the first build) | 1.457       | 1.718       |
+| `no_parts`                 | 1.003       | 1.006       |
+| `lineage`                  | 1.137       | 1.201       |
+| `counters`                 | 1.152       | 1.153       |
+| `counters_no_limits`       | 0.998       | 1.017       |
+
+- **C2: the lineage stays.** With 100 ongoing events it is 0.014 below the counters, and the rule
+  permits 0.10 above. With 900 it is 0.048 above them: the counts become slower with more ongoing
+  events, and the counters do not.
+- **The cost of each part** with 100 and with 900 ongoing events, as a share of `before`: the count
+  of the consumer in the confirmation 0.170 and 0.316, the pass of the finalization 0.116 and 0.115,
+  the counts of the group 0.064 and 0.149, the updates of the limits row 0.064 and 0.063, and the
+  consumer choice 0.011 and 0.080.
+- **With no vacuum, the lineage becomes a little slower.** In the last 25 rounds, the median of the
+  last 5 is 5 % above the first 5 with 100 ongoing events, and 6 % with 900. The table of the limits
+  grew from 0.1 MB to 3.0 MB.
+
+### Decision: keep the counts, with fewer reads
+
+Decided by Claude Code, not reviewed by the developer.
+
+- **The gain is almost the same.** With a vacuum before each round, the counters are 0.01 below
+  the lineage. With the dead entries of the benchmark they are 0.07 to 0.16 below it.
+- **The counters have a risk in each group.** Each projection of the queue looks up the row of the
+  limits, also in a group with no limits. The local runs show no cost above the noise, but L2 had
+  only 0.013 left on sds-01.
+- **The counters can be wrong, and a count cannot.** The queue is the only state. A new end of an
+  attempt frees its slot with no change in the limits.
+- C2 confirms this decision, with the runs on sds-01.
+
+### Open
+
+- **L2 has little margin** (1.026, and 1.039 in the smoke). A later change of the finalization must
+  measure L2 again.
+- **The table of the limits grows.** 36,000 updates in 9,000 events made a table of 1.8 MB, with
+  autovacuum off for it. A session that made its plans while the table had one page keeps a
+  sequential scan of it (RFC 0073). The same 9,000 events took 80 s with this plan and 73 s with
+  the index: one run each, in this order, on a loaded machine. That is not enough evidence for a
+  change. The row of the pace has the same form, and was not measured.
