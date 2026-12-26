@@ -1,14 +1,13 @@
 As the operator of an event log, I want the memory of a long database session to stay bounded,
 so that a writer or a consumer session that runs for days does not reach the memory limit.
 
-plv8 keeps about 32 bytes in the server process for each execution of a statement, for each
-plv8 routine that the statement calls: a procedure (`CALL`), a function (`SELECT` or `PERFORM`)
-or a trigger function. More rows in one statement add nothing. The memory is in no PostgreSQL
-memory context. It stays until the session ends or until `plv8_reset ()`. The measured range
-is 29.4 to 32.7 bytes, in plv8 3.2.4 and 3.2.5, from a plv8 or a plpgsql caller, also for an
-empty plv8 routine. An append by `log_insert_with_retry` keeps 64.6 bytes. These measurements
-are from probes in temporary containers, not from a real session (RFC 0072, "Cause of the OOM
-kill").
+plv8 keeps about 32 bytes in the server process for each execution of a statement, for each plv8
+routine that the statement calls: a procedure (`CALL`), a function (`SELECT` or `PERFORM`) or a
+trigger function. More rows in one statement add nothing. The memory is in no PostgreSQL memory
+context. It stays until the session ends or until the owner of the routines runs `plv8_reset ()`.
+The measured range is 29.4 to 32.7 bytes, in plv8 3.2.4 and 3.2.5, from a plv8 or a plpgsql
+caller, also for an empty plv8 routine. An append by `log_insert_with_retry` keeps 64.6 bytes.
+These measurements are from probes in temporary containers (RFC 0072, "Cause of the OOM kill").
 
 Each execution of a prepared statement with arguments from plv8 also holds memory until the
 plv8 caller returns: about 1.2 kB with 4 arguments (text, text, text and jsonb). This memory
@@ -41,19 +40,17 @@ statement (the plv8 calls are counted with `pg_stat_xact_user_functions`):
 | Publish, `log_insert_and_queue_with_retry`, 1 group      | 4          | 111 MB/day  | 1,106 MB/day |
 | Confirm, `consumers_confirm_with_retry`, no waiting work | 2          | 55 MB/day   | 553 MB/day   |
 | Confirm, with waiting work                               | 4          | 111 MB/day  | 1,106 MB/day |
+| Finalize, `consumers_finalize_with_retry`                | 2          | 55 MB/day   | 553 MB/day   |
 | Pacer (a new pg_cron worker each minute)                 | 2 or more  | none (ends) | none (ends)  |
 
 - **Source:** [RFC 0072](../../canon/rfc/0072-instrument-cost.md), "Cause of the OOM kill"
-- **Next step:** Measure `RssAnon` of a real writer session and a real consumer session over
-  1,000,000 operations, with the SDK, and compare with 32 bytes for each plv8 call. Then select
-  an option:
-  - A limit of the session lifetime in the pool.
-  - `SELECT plv8_reset ()` at an interval. It frees the memory for reuse (`DISCARD ALL` does
-    not). Its cost: it clears the caches of plv8 in the session (the validators and the
-    connection ID), so the next operations load them again. `writer_log` and `publisher_log`
-    can execute it: the extension grants `EXECUTE` to `PUBLIC`.
-  - An upstream report to plv8 with the smallest case (an empty plv8 procedure called in a
-    loop).
+- **Measured (2026-12-26):** a writer keeps 64.5 bytes for each append, and a consumer 264 to
+  281 bytes for each event (RFC 0072, "Memory of a real session"). A session with no plv8 call
+  keeps nothing.
+- **Next step:** the developer selects an option. The RFC recommends a limit on the operations of a
+  session: `maxUses` of the pool for a writer (SOP 0009), and a new option of `startConsumer` for
+  a consumer, which then gets a new consumer ID at each limit. Do not use `plv8_reset ()`: by a
+  login it frees nothing, and as the owner it can stop the server.
 - **Done when:** the RFC gives the measured growth of each session for each operation, and the
   chosen option keeps the memory of each session below a stated limit, or the developer accepts
   the growth with its record.
