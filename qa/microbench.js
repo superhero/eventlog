@@ -25,7 +25,7 @@ import { idempotentProbePlanStep } from './idempotent-probe-plan.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName, spanChanges, spanCounters, withSiblings } from './environment.js';
 import { levels, windowFacts } from './job-interval.js';
-import { blockFacts } from './pace-window.js';
+import { blockFacts, medianInterval } from './pace-window.js';
 
 // Measures one step of the write path in isolation, inside the database (RFC 0016). The two
 // designs alternate in short rounds in one session, so load from other processes hits both
@@ -2554,6 +2554,10 @@ const aggregatesDesigns = ['none', 'control', 'e'];
 // A batch is 100 appends in one transaction, as an append batch of 100 items, which appends
 // each item with its own insert (RFC 0052).
 const aggregatesKinds = { single: 1, batch: 100 };
+// The measured rounds. The three designs have 6 balanced orders, so each order runs 14 times. With
+// 40 rounds, chance alone could put the batch control out of its range (RFC 0071, "Why the
+// batch control of L fails").
+const aggregatesRounds = 84;
 
 // One design for `operations` appends, with a commit after each `batch` appends. Step n always
 // gives the same aggregate and root, as in the roots step, so each design writes the same
@@ -4585,6 +4589,10 @@ FROM
   const aggregates = {};
   if (selected.has('aggregates'))
   {
+    // The jobs run at random times in a round of 0.3 s, and add WAL, so they are paused.
+    await pauseWatcher(client);
+    const aggregatesJobs = (await client.query("SELECT\n  j.jobid\nFROM\n  cron.job AS j\nWHERE\n  j.active;")).rows.map(row => row.jobid);
+    for (const jobid of aggregatesJobs) await client.query("SELECT\n  cron.alter_job ($1, active => FALSE);", [jobid]);
     for (const aggregate of rootsAggregates) await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', $1::TEXT, 'event', 'qa event'::TEXT, 'schema', '{}'::JSONB));", [aggregate]);
     const { rows: missing } = await client.query("SELECT\n  n.aggregate\nFROM\n  pg_catalog.unnest($1::TEXT[]) AS n (aggregate)\nWHERE\n  pg_catalog.to_regclass (pg_catalog.format('aggregate_partitions.%I', aggregate_partition_name (n.aggregate))) IS NULL;", [rootsAggregates]);
     if (missing.length) throw new Error(`aggregates: no partition for ${missing.map(row => row.aggregate).join(', ')}`);
@@ -4612,29 +4620,41 @@ FROM
     await client.query("VACUUM ANALYZE;");
     // Commits wait for no WAL flush, so the flush time of the disk does not hide the step.
     await client.query("SET synchronous_commit = OFF;");
+    // The blocks of the copy of the log and its indexes, and the WAL of the server. Both are read
+    // outside of the timed call. The numbers do not depend on the load of the host.
+    const work = async design =>
+    {
+      await client.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
+      const { rows: [{ blocks, wal }] } = await client.query("SELECT\n  s.heap_blks_hit + s.heap_blks_read + s.idx_blks_hit + s.idx_blks_read AS blocks,\n  pg_catalog.pg_current_wal_insert_lsn () - '0/0'::PG_LSN AS wal\nFROM\n  pg_catalog.pg_statio_user_tables AS s\nWHERE\n  s.relid = $1::REGCLASS;", [`qa_aggregates_log_${design}`]);
+      return { blocks: Number(blocks), wal: Number(wal) };
+    };
     // Before its round, each design empties its copy of the log and gets a pause, and e also a
-    // VACUUM of the projection, as in the roots step. The designs rotate, and the first rounds
-    // are dropped.
-    for (const kind of Object.keys(aggregatesKinds)) rounds[`aggregates_${kind}`] = Object.fromEntries(aggregatesDesigns.map(design => [design, []]));
-    for (let round = 0; round < 5 + ROUNDS; round++)
+    // VACUUM of the projection, as in the roots step. The designs run in a balanced order: in a
+    // cycle, the control always ran directly after none (RFC 0071). The first rounds are dropped.
+    for (const kind of Object.keys(aggregatesKinds)) for (const part of ['', '_blocks', '_wal_bytes']) rounds[`aggregates_${kind}${part}`] = Object.fromEntries(aggregatesDesigns.map(design => [design, []]));
+    for (let round = 0; round < 5 + aggregatesRounds; round++)
     {
       for (const [kind, batch] of Object.entries(aggregatesKinds))
       {
-        for (let index = 0; index < aggregatesDesigns.length; index++)
+        for (const design of balanced(aggregatesDesigns, round))
         {
-          const design = aggregatesDesigns[(index + round) % aggregatesDesigns.length];
           await client.query(`TRUNCATE qa_aggregates_log_${design};`);
           if (design === 'e') await client.query("VACUUM aggregates;");
           await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
+          const before = await work(design);
           const { microseconds } = (await client.query("CALL qa_micro_aggregates ($1, $2, $3, $4, NULL);", [design, round * rootsOperations, rootsOperations, batch])).rows[0];
-          if (round >= 5) rounds[`aggregates_${kind}`][design].push(microseconds);
+          const after = await work(design);
+          if (round < 5) continue;
+          rounds[`aggregates_${kind}`][design].push(microseconds);
+          rounds[`aggregates_${kind}_blocks`][design].push((after.blocks - before.blocks) / rootsOperations);
+          rounds[`aggregates_${kind}_wal_bytes`][design].push((after.wal - before.wal) / rootsOperations);
         }
       }
     }
     await client.query("RESET synchronous_commit;");
     // The trigger ran for each append of e: the seed and each round of both kinds.
     const { rows: [{ rows: written }] } = await client.query("SELECT\n  pg_catalog.count(*) AS rows\nFROM\n  aggregates\nWHERE\n  aggregate = ANY ($1::TEXT[]);", [rootsAggregates]);
-    const events = rootsSeedRoots * 4 + (5 + ROUNDS) * rootsOperations * Object.keys(aggregatesKinds).length;
+    const events = rootsSeedRoots * 4 + (5 + aggregatesRounds) * rootsOperations * Object.keys(aggregatesKinds).length;
     if (Number(written) !== events) throw new Error(`aggregates: the projection holds ${written} rows of the 20 aggregates, not ${events}`);
     // The trigger cost: each design less the append without a trigger, round by round.
     for (const kind of Object.keys(aggregatesKinds))
@@ -4645,8 +4665,10 @@ FROM
         const costs = measured[design].map((value, round) => value - measured.none[round]);
         return [design, { median_us: at(costs, 0.5), p25_us: at(costs, 0.25), p75_us: at(costs, 0.75) }];
       }));
-      aggregates[`aggregates_${kind}`] = { ...summaries(measured), trigger_cost: triggerCost };
+      aggregates[`aggregates_${kind}`] = { ...summaries(measured), control_over_none_interval: medianInterval(measured.none.map((value, round) => measured.control[round] / value)), trigger_cost: triggerCost,
+        blocks_per_operation: blockFacts(rounds[`aggregates_${kind}_blocks`], 'none'), wal_bytes_per_operation: blockFacts(rounds[`aggregates_${kind}_wal_bytes`], 'none') };
     }
+    aggregates.aggregates_rounds = aggregatesRounds;
     aggregates.aggregates_rows = Number(written);
     // The reads. The 10 million log takes minutes to build; a failure there keeps the rest.
     await client.query("SET statement_timeout = 0;");
@@ -4660,6 +4682,8 @@ FROM
       aggregates.aggregates_reads[10000000] = { error: error.message };
     }
     await client.query("RESET statement_timeout;");
+    for (const jobid of aggregatesJobs) await client.query("SELECT\n  cron.alter_job ($1, active => TRUE);", [jobid]);
+    await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
   }
   // The attempt checkpoint of option E2 (RFC 0057, question 5), with the limits of RFC 0057,
   // "The attempt checkpoint", set before the run. Part a: each shape against no checkpoint, in
@@ -4679,13 +4703,29 @@ FROM
     await client.query(attemptCheckpointTrigger);
     await client.query(attemptCheckpointTriggerCreate);
     await client.query(attemptCheckpointProcedure);
+    // Each item leaves dead versions of its queue row and dead entries in the partial indexes. With
+    // autovacuum, one item read 179 to 547 blocks of the queue, by the time since the last
+    // autovacuum (RFC 0071, "Cell S"). So each round starts with a vacuum, autovacuum is off, and no
+    // job holds a snapshot that keeps the dead versions.
+    await pauseWatcher(client);
+    const attemptJobs = (await client.query("SELECT\n  j.jobid\nFROM\n  cron.job AS j\nWHERE\n  j.active;")).rows.map(row => row.jobid);
+    for (const jobid of attemptJobs) await client.query("SELECT\n  cron.alter_job ($1, active => FALSE);", [jobid]);
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} SET (autovacuum_enabled = OFF);`);
+    const queueBlocks = async () =>
+    {
+      await client.query("SELECT\n  pg_catalog.pg_stat_force_next_flush ();");
+      return Number((await client.query("SELECT\n  s.heap_blks_hit + s.heap_blks_read + s.idx_blks_hit + s.idx_blks_read AS blocks\nFROM\n  pg_catalog.pg_statio_user_tables AS s\nWHERE\n  s.relid = 'consumer_queues'::REGCLASS;")).rows[0].blocks);
+    };
     const run = async design =>
     {
+      await client.query("VACUUM (INDEX_CLEANUP ON) consumer_queues;");
+      const before = await queueBlocks();
       await client.query("SELECT\n  pg_catalog.pg_sleep(0.3);");
-      return (await client.query("CALL qa_micro_attempt_checkpoint ($1, $2, $3, $4, NULL, NULL, NULL);", [design, lifecycleGroup, consumers[0], operations])).rows[0];
+      const times = (await client.query("CALL qa_micro_attempt_checkpoint ($1, $2, $3, $4, NULL, NULL, NULL);", [design, lifecycleGroup, consumers[0], operations])).rows[0];
+      return { ...times, blocks: (await queueBlocks() - before) / operations };
     };
     const shapes = ['none', 'control', 'append', 'project'];
-    for (const key of ['attempt_checkpoint_item', 'attempt_checkpoint_confirm']) rounds[key] = Object.fromEntries(shapes.map(name => [name, []]));
+    for (const key of ['attempt_checkpoint_item', 'attempt_checkpoint_confirm', 'attempt_checkpoint_blocks']) rounds[key] = Object.fromEntries(shapes.map(name => [name, []]));
     rounds.attempt_checkpoint_over_confirm = { append: [], project: [] };
     const noneSeconds = [];
     for (let round = 0; round < 5 + ROUNDS; round++)
@@ -4696,6 +4736,7 @@ FROM
         if (round < 5) continue;
         rounds.attempt_checkpoint_item[name].push(times.item_us);
         rounds.attempt_checkpoint_confirm[name].push(times.confirm_us);
+        rounds.attempt_checkpoint_blocks[name].push(times.blocks);
         if (name in rounds.attempt_checkpoint_over_confirm) rounds.attempt_checkpoint_over_confirm[name].push(times.checkpoint_us / times.confirm_us);
         if (name === 'none') noneSeconds.push(times.item_us * operations / 1e6);
       }
@@ -4709,7 +4750,7 @@ FROM
     // Part b: the cost of the trigger for items with no checkpoint. Each design drops and
     // creates the trigger before its round, and without and control drop it again.
     const taxes = ['without', 'control', 'with_trigger'];
-    rounds.attempt_checkpoint_tax = Object.fromEntries(taxes.map(name => [name, []]));
+    for (const key of ['attempt_checkpoint_tax', 'attempt_checkpoint_tax_blocks']) rounds[key] = Object.fromEntries(taxes.map(name => [name, []]));
     for (let round = 0; round < 5 + ROUNDS; round++)
     {
       for (const name of balanced(taxes, round))
@@ -4718,7 +4759,9 @@ FROM
         await client.query(attemptCheckpointTriggerCreate);
         if (name !== 'with_trigger') await client.query("DROP TRIGGER qa_micro_on_attempt ON log;");
         const times = await run('none');
-        if (round >= 5) rounds.attempt_checkpoint_tax[name].push(times.item_us);
+        if (round < 5) continue;
+        rounds.attempt_checkpoint_tax[name].push(times.item_us);
+        rounds.attempt_checkpoint_tax_blocks[name].push(times.blocks);
       }
     }
     const overConfirm = Object.fromEntries(Object.entries(rounds.attempt_checkpoint_over_confirm).map(([name, values]) => [name, { median: at(values, 0.5), p25: at(values, 0.25), p75: at(values, 0.75) }]));
@@ -4727,6 +4770,8 @@ FROM
       attempt_checkpoint_confirm: summaries(rounds.attempt_checkpoint_confirm),
       attempt_checkpoint_over_confirm: overConfirm,
       attempt_checkpoint_tax: summaries(rounds.attempt_checkpoint_tax),
+      attempt_checkpoint_queue_blocks: blockFacts(rounds.attempt_checkpoint_blocks, 'none'),
+      attempt_checkpoint_tax_queue_blocks: blockFacts(rounds.attempt_checkpoint_tax_blocks, 'without'),
       attempt_checkpoint_facts: { operations, items_for_each_design: items, ...counts, ...sizes, log_rows_for_each_item: { none: 3, append: 4, project: 4 },
         none_round_seconds: { median: at(noneSeconds, 0.5), minimum: Math.min(...noneSeconds) } },
     });
@@ -4734,6 +4779,9 @@ FROM
     await client.query("DROP FUNCTION qa_micro_on_attempt ();");
     await client.query("DROP PROCEDURE qa_micro_attempt_checkpoint;");
     await client.query("ALTER TABLE consumer_queues\n  DROP COLUMN qa_attempt_started;");
+    for (const table of ['log', 'consumer_queues']) await client.query(`ALTER TABLE ${table} RESET (autovacuum_enabled);`);
+    for (const jobid of attemptJobs) await client.query("SELECT\n  cron.alter_job ($1, active => TRUE);", [jobid]);
+    await client.query("SELECT\n  cron.alter_job (j.jobid, active => TRUE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'connection watcher';");
   }
   // The sorted dead-letter list (RFC 0053): the read of each sort column with many open and
   // many handled dead letters, at each size of SIZES.
