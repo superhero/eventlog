@@ -144,25 +144,36 @@ BEGIN
         WHERE
           stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
       ) INTO allowance;
-    -- The row of the limits is updated before the queue is counted, for the same reason: each
-    -- call that can fill a slot updates the row, so an old snapshot fails with 40001 and never
-    -- counts old work. LEAST leaves out a null, so a limit that is not set changes nothing.
-    UPDATE
-      consumer_group_limits AS limited
-    SET
-      limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
-    WHERE
-      limited.consumer_group_name = group_name
-    RETURNING
+    -- A group without a row has no limits. A row is updated before the queue is counted, for the
+    -- same reason as the pace: each call that can fill a slot updates the row, so an old snapshot
+    -- fails with 40001 and never counts old work. The read comes first, because most groups have
+    -- no row, and an update costs more than a read.
+    SELECT
       limited.limit_consumer_unconfirmed,
       limited.limit_consumer_unfinished,
       limited.limit_group_unconfirmed,
-      limited.limit_group_unfinished INTO limits;
-    IF limits.limit_group_unconfirmed IS NOT NULL THEN
-      allowance := LEAST (allowance, limits.limit_group_unconfirmed - consumer_queues_held (group_name, FALSE, limits.limit_group_unconfirmed));
-    END IF;
-    IF limits.limit_group_unfinished IS NOT NULL THEN
-      allowance := LEAST (allowance, limits.limit_group_unfinished - consumer_queues_held (group_name, FALSE, limits.limit_group_unfinished) - consumer_queues_held (group_name, TRUE, limits.limit_group_unfinished));
+      limited.limit_group_unfinished INTO limits
+    FROM
+      consumer_group_limits AS limited
+    WHERE
+      limited.consumer_group_name = group_name;
+    IF FOUND THEN
+      UPDATE
+        consumer_group_limits AS limited
+      SET
+        limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
+      WHERE
+        limited.consumer_group_name = group_name;
+      -- The counts are not necessary when no work waits, as after most finalizations. LEAST
+      -- leaves out a null, so a limit that is not set changes nothing.
+      IF consumer_first OR clock IS NOT NULL OR consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
+        IF limits.limit_group_unconfirmed IS NOT NULL THEN
+          allowance := LEAST (allowance, limits.limit_group_unconfirmed - consumer_queues_held (group_name, FALSE, limits.limit_group_unconfirmed));
+        END IF;
+        IF limits.limit_group_unfinished IS NOT NULL THEN
+          allowance := LEAST (allowance, limits.limit_group_unfinished - consumer_queues_held (group_name, FALSE, limits.limit_group_unfinished) - consumer_queues_held (group_name, TRUE, limits.limit_group_unfinished));
+        END IF;
+      END IF;
     END IF;
     LOOP
       -- The choices of this call count too, the published event's as well.

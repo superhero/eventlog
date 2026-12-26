@@ -18,16 +18,20 @@ DECLARE
   limits RECORD;
 BEGIN
   CALL consumer_group_lock (group_name);
-  UPDATE
-    consumer_group_limits AS limited
-  SET
-    limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
-  WHERE
-    limited.consumer_group_name = group_name
-  RETURNING
+  SELECT
     limited.limit_consumer_ongoing,
-    limited.limit_group_ongoing INTO limits;
+    limited.limit_group_ongoing INTO limits
+  FROM
+    consumer_group_limits AS limited
+  WHERE
+    limited.consumer_group_name = group_name;
   IF COALESCE(limits.limit_consumer_ongoing, limits.limit_group_ongoing) IS NOT NULL THEN
+    UPDATE
+      consumer_group_limits AS limited
+    SET
+      limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
+    WHERE
+      limited.consumer_group_name = group_name;
     IF limits.limit_consumer_ongoing <=
     (
       SELECT
