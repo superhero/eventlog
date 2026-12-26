@@ -10,6 +10,9 @@
 -- has it as a dead letter, handled or not. The root is the exact instance ID, and the
 -- aggregate is normalized. The body of a "connection registered" event comes without its
 -- token (ADR E03).
+-- Custom plans only: a generic plan locks the partition of each aggregate. A custom plan knows
+-- the size of the root, and could then scan the log for a large root. The lateral read with
+-- LIMIT 1 keeps one read of the key for each event (RFC 0074).
 CREATE FUNCTION aggregate_read_events (aggregate TEXT, root TEXT, row_limit INTEGER DEFAULT 1000)
   RETURNS TABLE
   (
@@ -23,6 +26,7 @@ CREATE FUNCTION aggregate_read_events (aggregate TEXT, root TEXT, row_limit INTE
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
+  SET plan_cache_mode = force_custom_plan
   AS $$
 DECLARE
   aggregate_key TEXT := normalize_lowercased_text (aggregate_read_events.aggregate);
@@ -54,7 +58,21 @@ BEGIN
     )
   FROM
     aggregates AS a
-    INNER JOIN log AS l ON l.event_id = a.event_id
+    CROSS JOIN LATERAL
+    (
+      SELECT
+        e.event_id,
+        e.aggregate,
+        e.event,
+        e.version,
+        e.event_body,
+        e.recorded_at
+      FROM
+        log AS e
+      WHERE
+        e.event_id = a.event_id
+      LIMIT 1
+    ) AS l
   WHERE
     a.aggregate = aggregate_key
     AND a.root = aggregate_read_events.root

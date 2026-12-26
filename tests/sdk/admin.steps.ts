@@ -158,3 +158,26 @@ Then('the administrator reads {int} dead letters of aggregate {string} in the la
   const rows = (await sdk.statisticsReadDeadLetters(await world.as('administrator'), days)).filter(row => row.aggregate === world.name(aggregate));
   assert.deepEqual(rows, [{ aggregate: world.name(aggregate), deadLetters: count, formerDeadLetters: 0 }]);
 });
+
+When('the administrator reads the projections in an open transaction', async (world: SdkWorld) =>
+{
+  const reader = await world.as('administrator');
+  await reader.query('BEGIN');
+  await world.attempt(() => sdk.catalogReadProjections(reader));
+});
+
+Then('the size of the projection {string} is the size of all its partitions', async (world: SdkWorld, name: string) =>
+{
+  const summary = world.result<sdk.ProjectionSummary[]>().find(projection => projection.name === name);
+  const { rows: [expected] } = await (await world.as('owner')).query<{ bytes: string; partitions: string }>('SELECT pg_catalog.sum(pg_catalog.pg_total_relation_size(t.relid)) AS bytes, pg_catalog.count(*) FILTER (WHERE t.isleaf) AS partitions FROM pg_catalog.pg_partition_tree($1::pg_catalog.regclass) AS t', [name]);
+  assert.ok(Number(expected?.partitions) > 0, 'the projection has partitions');
+  assert.equal(summary?.bytes, Number(expected?.bytes));
+});
+
+Then('that transaction holds no lock on a partition of an aggregate', async (world: SdkWorld) =>
+{
+  const reader = await world.as('administrator');
+  const { rows } = await reader.query("SELECT c.relname FROM pg_catalog.pg_locks AS k JOIN pg_catalog.pg_class AS c ON c.oid = k.relation WHERE k.pid = pg_catalog.pg_backend_pid() AND c.relnamespace = 'aggregate_partitions'::pg_catalog.regnamespace");
+  await reader.query('ROLLBACK');
+  assert.deepEqual(rows, []);
+});

@@ -64,6 +64,19 @@ Feature: Reads for the admin portal
       And each system aggregate of the setup has its partition
       And the projection has no default partition
 
+    @pgtap:aggregate-locks
+    Scenario: The number of aggregates does not change the locks of a read or an append
+      Given the database has 60 other aggregates
+      When a session runs each routine that reads the projection 12 times
+      Then each routine locks only the partition of its aggregate
+      And a session that forces generic plans gets the same locks
+
+    @qa:aggregate-locks
+    Scenario: Each connection of the server appends at the same time with many aggregates
+      Given the database has 1,000 other aggregates, and the default max_locks_per_transaction
+      When a session in each free connection appends 12 idempotent events to its own aggregate
+      Then no append fails with "out of shared memory"
+
     @pgtap:aggregates
     Scenario: A partition stays when the contracts of its aggregate go
       Given the writer registered a contract of "qa aggregates removed"

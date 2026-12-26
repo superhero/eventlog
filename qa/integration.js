@@ -31,6 +31,7 @@ import { validateConcurrentIndexes } from './concurrent-indexes.js';
 import { validateTransactions } from './transactions.js';
 import { validateCoordination } from './coordination.js';
 import { validateValidatorCache } from './validator-cache.js';
+import { validateAggregateLocks } from './aggregate-locks.js';
 import { validateRestart } from './restart.js';
 import { validateRoleLogins } from './role-logins.js';
 
@@ -61,6 +62,8 @@ const probes = [
   ['role-logins', (client, network, uri) => validateRoleLogins(client, uri)],
   ['replay-order', client => validateReplayOrder(client)],
   ['replay-structure', client => validateStructureReplay(client)],
+  // It adds 1,000 partitions, so it runs after the replays.
+  ['aggregate-locks', (client, network, uri) => validateAggregateLocks(client, uri)],
   // The restart ends every backend, so it runs last.
   ['restart', (client, network, uri, container) => validateRestart(client, container)],
 ];
