@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (39);
+  plan (42);
 -- The reads of the admin portal (RFC 0051). The events have event IDs at chosen times, so the
 -- reads by day and by week have known results. The queue rows are inserted directly, with
 -- the times that the reads use. A test has one connection, so c1 and c2 are stand-in
@@ -195,6 +195,49 @@ SELECT
   results_eq ($$SELECT d.event_id FROM consumer_queue_read_dead_letters (group_filter => 'qa-admin-g', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters (consumer_filter => '1000000000194', descending => TRUE) AS d UNION ALL SELECT d.event_id FROM consumer_queue_read_dead_letters ('qa-admin-b', 'qa-admin-h', sort_column => 'event') AS d$$, $$VALUES (pg_temp.qa_event (2)), (pg_temp.qa_event (5)), (pg_temp.qa_event (5))$$, 'the filters apply in each order');
 SELECT
   results_eq ($$SELECT d.event_id, d.root FROM consumer_queue_read_dead_letters (group_filter => 'qa-admin-g', handled_filter => TRUE, sort_column => 'root') AS d$$, $$VALUES (pg_temp.qa_event (3), 'r2')$$, 'the handled dead letters sort too');
+-- One event is a dead letter in three groups at the same time. The group is the last key of each
+-- order, so a page cuts such a tie in the same place, open or handled.
+CREATE FUNCTION pg_temp.qa_ties (handled BOOLEAN, sort_column TEXT, descending BOOLEAN, aggregate TEXT DEFAULT NULL)
+  RETURNS TEXT
+  LANGUAGE sql
+  AS $$
+  SELECT
+    pg_catalog.string_agg(pg_catalog.right (d.consumer_group_name, 1), '' ORDER BY d.n)
+  FROM
+    consumer_queue_read_dead_letters (aggregate_filter => aggregate, handled_filter => handled, sort_column => sort_column, descending => descending)
+  WITH ORDINALITY AS d (event_id, aggregate, root, event, recorded, consumer_group_name, consumer_id, assigned, confirmed, dead_lettered, handled_at, due, deadline, n)
+WHERE
+  d.consumer_group_name LIKE 'qa-tie-%';
+$$;
+INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_id, consumer_assigned_queued_event, consumer_confirmed_queued_event, consumer_dead_lettered_queued_event, consumer_handled_queued_event)
+SELECT
+  'qa-tie-' || h.name,
+  pg_temp.qa_event (1),
+  'qa-admin',
+  '1000000000193',
+  pg_temp.qa_today (),
+  pg_temp.qa_today (),
+  pg_temp.qa_today (),
+  CASE WHEN h.handled THEN
+    pg_temp.qa_today ()
+  END
+FROM
+(
+  VALUES ('open-b', FALSE),
+    ('open-c', FALSE),
+    ('open-a', FALSE),
+    ('handled-y', TRUE),
+    ('handled-z', TRUE),
+    ('handled-x', TRUE)
+) AS h (name, handled);
+SELECT
+  results_eq ($$SELECT DISTINCT pg_temp.qa_ties (FALSE, s.sort_column, FALSE, a.aggregate), pg_temp.qa_ties (FALSE, s.sort_column, TRUE, a.aggregate), pg_temp.qa_ties (TRUE, s.sort_column, FALSE, a.aggregate), pg_temp.qa_ties (TRUE, s.sort_column, TRUE, a.aggregate) FROM pg_catalog.unnest(ARRAY['dead lettered', 'aggregate', 'root', 'event', 'consumer group']) AS s (sort_column) CROSS JOIN pg_catalog.unnest(ARRAY[NULL, 'qa-admin']) AS a (aggregate)$$, $$VALUES ('abc', 'cba', 'xyz', 'zyx')$$, 'the group is the last key of each order of the dead letters, in the two directions');
+SELECT
+  results_eq ($$SELECT pg_catalog.count(*)::INTEGER FROM consumer_queue_read_dead_letters (aggregate_filter => ' QA-Admin ', handled_filter => TRUE) AS d WHERE d.aggregate <> 'qa-admin' OR d.consumer_handled_queued_event IS NULL$$, ARRAY[0], 'the history of all groups of one aggregate has only its handled dead letters');
+SELECT
+  results_eq ($$SELECT 'max_parallel_workers_per_gather=0' = ANY (p.proconfig) FROM pg_catalog.pg_proc AS p WHERE p.oid = 'consumer_queue_read_dead_letters'::REGPROC$$, ARRAY[TRUE], 'the list of the dead letters by time starts no parallel workers');
+DELETE FROM consumer_queues AS q
+WHERE q.consumer_group_name LIKE 'qa-tie-%';
 -- The caller turns sorting off, so a leak of the sort setting of a sorted list shows.
 SET LOCAL enable_sort = OFF;
 SELECT

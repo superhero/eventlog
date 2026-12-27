@@ -182,7 +182,8 @@ an assignment deadline.
     dead letter is a dead letter that a consumer marked as handled.
   - The default of `handled_filter` is `FALSE`. A `handled_filter` of `NULL` fails.
   - `sort_column`: the column of the order, one of `dead lettered` (the default),
-    `aggregate`, `root`, `event` and `consumer group`. The event ID is the second key.
+    `aggregate`, `root`, `event` and `consumer group`. The event ID and
+    the consumer group are the last keys.
   - `descending => TRUE`: the order is reversed. The default is `FALSE`.
   - An index gives the default order. The other columns sort the rows in memory
     (RFC 0053).

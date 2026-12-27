@@ -2,9 +2,8 @@
 
 2026-12-07 to 2026-12-27 · Developer and Claude Code · Outcome: option A built for the admin
 portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
-groups comes first; stage 1 has two valid runs (2026-12-27): an index makes the timeline possible,
-but not with a sparse aggregate, and its write cost is below each limit; open items 1, 3 and 4 wait
-for the developer
+groups comes first; stage 1 is done, and its index is built (2026-12-27); open item 4 waits for
+stages 2 and 3
 
 ## Problem
 
@@ -54,13 +53,12 @@ letters than one page.
 
 ## Open items
 
-1. **Handled dead letters.** Measured (see "Results of runs a and b"). Proposal: option A. The
-   developer decides. Issue #29 makes option A the fallback: see "Cross-group history of the
-   handled dead letters".
+1. **Handled dead letters.** Done for the dead-lettered time (2026-12-27): see "Built: the history
+   of all groups". The other columns wait for stages 2 and 3.
 2. **Benchmark.** Done (2026-12-12).
 3. **Parallel workers on the default column.** At 10 million events, the default read starts
-   workers and takes 29 ms; without them it takes 1.8 ms. The developer decides (proposal 2).
-   Stage 1 measured the descending order without workers: 2.1 to 2.7 ms.
+   workers and takes 29 ms; without them it takes 1.8 ms. Done (2026-12-27): the dead-lettered time
+   has no workers, in the two directions.
 4. **Other columns on the open list.** `root` and `event` are above the upper limit when many
    dead letters are open. The developer decides (proposal 3). It waits for stages 2 and 3 of
    "Cross-group history of the handled dead letters".
@@ -914,8 +912,29 @@ equal (2.0 to 2.1 ms with no filter).
 The build must check the plans again. The benchmark indexes have a second term in their predicate,
 and an index of the lineage does not need it.
 
+### Built: the history of all groups (2026-12-27)
+
+The developer accepted the change of item 3, and told Claude Code to proceed with item 1.
+
+- **Index:** `lineage/0203`, with the time, the event ID and the group, for the handled rows.
+- **Order:** the group is the last key of each order, on the two lists and for each column (F1). On
+  the open list, an incremental sort adds it. On the handled list, the index has it.
+- **Workers:** the dead-lettered time starts none. The other columns keep the default of the session,
+  because most of them are slower without workers ("Proposal for the developer", 2).
+- **Different from the proposal of S10:** the aggregate filter with no group stays on the handled list.
+  To refuse it removes a read that works now. A large aggregate is now fast (2.5 ms at size 10). A
+  sparse one stays above the limit (76 to 1,092 ms at size 10), as before.
+- **Plans, checked on the lineage at 3 million events** (a local container, so the times are no
+  evidence): the time order has no worker and no full sort in each cell with no filter, an aggregate
+  or a group. The history of all groups reads the new index, forward and backward, and each group
+  filter keeps its index.
+- **History of a consumer, found by this check:** with the new index, the filter on a consumer alone
+  read all handled rows again for each group of the consumer. A range on the group now keeps this
+  read on the index by group.
+- **Benchmark steps:** `dead-letter-history` and `handled-index-cost` compared copies of the earlier
+  routine, so they are removed. The commits `6844f80` and `5ed2574` have them.
+
 ### Decision on the issue
 
 The plan and the results of stage 1 are in this RFC, and the work is in the backlog item
-`dead-letter-sort-bench`. Open items 1 and 3 wait for the developer. Open item 4 waits for stages 2
-and 3.
+`dead-letter-sort-bench`. Open items 1 and 3 are done. Open item 4 waits for stages 2 and 3.
