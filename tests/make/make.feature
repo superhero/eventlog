@@ -67,6 +67,9 @@ Feature: The plan of each make target
       | bench-compare     | REFERENCE=a.json REPORT=b.json MODE=profile | --mode profile                           |
       | bench-compare     | REFERENCE=a.json REPORT=b.json VARY=cores | --vary cores                               |
       | images-qa         | QA_POSTGRES_IMAGE=eventlog-qa-postgres:abc | docker build --target qa -t eventlog-qa-postgres:abc . |
+      | images-hint-plan  | HINT_PLAN_VERSION=1.8.1                 | --build-arg HINT_PLAN_VERSION=1.8.1 -t eventlog-qa-hint-plan:1.8.1 . |
+      | images-hint-plan  | QA_POSTGRES_IMAGE=eventlog-qa-postgres:abc | --build-arg BASE=eventlog-qa-postgres:abc |
+      | check-hint-plan   | HINT_PLAN_VERSION=1.8.1                 | npm run qa:hint-plan -- eventlog-qa-hint-plan:1.8.1 1.8.1 |
       | bench-micro       | OUTPUT=out.json                         | npm run qa:microbench -- out.json            |
       | bench-micro       | MAX_CONNECTIONS=200                     | --max-connections 200                        |
       | bench-micro       | STEP=validation                         | --step validation                            |

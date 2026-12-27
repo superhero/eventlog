@@ -18,8 +18,8 @@ BENCH_VOLUMES ?= eventlog-bench-
 # loader gives the local environment no TLS to the database by default (x-local-default).
 SETTINGS = settings="$$(EVENTLOG_ENV=$(ENV) npm run --silent config -- env)" && eval "$$settings" &&
 
-.PHONY: all build depend deps depend-update depend-audit sdk check check-deep test lint check-integration check-sdk check-config check-selftest check-make check-make-deep chaos \
-	config config-init upgrade qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
+.PHONY: all build depend deps depend-update depend-audit sdk check check-deep test lint check-integration check-sdk check-config check-selftest check-make check-make-deep check-hint-plan chaos \
+	config config-init upgrade qa-build format fmt format-check fmt-check sql js md portal portal-up portal-image check-portal images images-qa images-hint-plan bench benchmark bench-micro bench-latency bench-compare bench-clean up start down stop \
 	reset psql logs backlog clean mostlyclean distclean cleandir realclean help
 
 all: node_modules/.package-lock.json
@@ -167,6 +167,16 @@ images: all
 images-qa: qa-build
 	docker build --target qa -t $(QA_POSTGRES_IMAGE) .
 
+# The version of pg_hint_plan in the optional image of RFC 0040. The default is the version of RDS
+# for PostgreSQL 18.6. No other target uses this image, unless QA_POSTGRES_IMAGE names it.
+HINT_PLAN_VERSION ?= 1.8.0
+
+images-hint-plan:
+	docker build -f qa/Dockerfile.hint-plan --build-arg BASE=$(QA_POSTGRES_IMAGE) --build-arg HINT_PLAN_VERSION=$(HINT_PLAN_VERSION) -t eventlog-qa-hint-plan:$(HINT_PLAN_VERSION) .
+
+check-hint-plan: qa-build
+	npm run qa:hint-plan -- eventlog-qa-hint-plan:$(HINT_PLAN_VERSION) $(HINT_PLAN_VERSION)
+
 bench: qa-build
 	npm run qa:capacity -- --profile $(PROFILE) $(if $(OUTPUT),--output $(OUTPUT)) $(if $(ONLY),--only $(ONLY)) $(if $(VARIANT),--variant $(VARIANT)) \
 		$(if $(filter 1,$(PLANS_ONLY)),--plans-only) $(if $(RANDOM_PAGE_COST),--random-page-cost $(RANDOM_PAGE_COST)) \
@@ -277,6 +287,14 @@ SETUP
       When: once per machine, and after changing Dockerfile or qa/Dockerfile.tools.
       Why: check, bench and up need them. The first build compiles plv8 with
       half the CPUs and can take an hour; later builds reuse that layer.
+  make images-hint-plan [HINT_PLAN_VERSION=n]
+      Builds the image eventlog-qa-hint-plan:<version>: the QA PostgreSQL image
+      (QA_POSTGRES_IMAGE) with pg_hint_plan built and preloaded (RFC 0040). The
+      default version is 1.8.0, as on RDS for PostgreSQL 18.6.
+      When: before make check-hint-plan. To turn the extension on in another QA
+      target, give it the image, for example
+      make check-integration QA_POSTGRES_IMAGE=eventlog-qa-hint-plan:1.8.0.
+      Why: the extension is not accepted, so no other image has it.
 
 BUILD
   make | make all | build [ENV=<env>]
@@ -378,6 +396,12 @@ QUALITY
       When: after changing src/config, config.schema.json, build.js, ./config
       or the targets that read the settings.
       Needs the QA image from make images-qa, as check-sdk does.
+  make check-hint-plan [HINT_PLAN_VERSION=n]
+      Answers the open questions of RFC 0040 on two disposable PostgreSQL with
+      pg_hint_plan, and fails when an answer is not the recorded one. It measures
+      no time. About half a minute. make check does not run it.
+      When: after a new version of pg_hint_plan, or before a decision on it.
+      Needs the image from make images-hint-plan.
   make qa-build
       Builds build/ from config.default.json only, with no config file and
       no variable (the environment "defaults"). The QA targets run it.
