@@ -1,6 +1,6 @@
 # RFC 0065: Sustainable capacity
 
-2026-12-16 to 2026-12-26 · Developer and Claude Code · Outcome: Accepted as a definition; the
+2026-12-16 to 2026-12-27 · Developer and Claude Code · Outcome: Accepted as a definition; the
 rules of a parallel run and of the steady-state criteria are set before the pilot, the values
 come from the pilot at the new seeds, and the measured run held no rate
 
@@ -648,7 +648,7 @@ the signal limits do not change. A lower bound below 344/s is a regression to ex
   gives the limit `not known`, because the database is at 88 % of its CPUs, below the 90 % of the
   rule. So the bound of this sweep is close: the limit is between 344 and 365/s.
 
-## CPU and RAM profiles: the pilot matrix (method set 2026-12-26, before any run)
+## CPU and RAM profiles: the pilot matrix (method of 2026-12-26, run 2026-12-27)
 
 Backlog item `cpu-and-ram-profiles`,
 [issue #11](https://github.com/superhero/eventlog/issues/11). The pilot shows that the matrix works,
@@ -841,17 +841,94 @@ the measured time. It then proposes the larger stage to the developer, by these 
 A profile with a CPU quota needs a change first: `limitOf` divides by the logical CPUs, not by the
 quota.
 
+### Results of the pilot matrix (2026-12-27)
+
+All 25 runs of S, K, O and Q are done, from commit `bfa5c6b`, with one image and one cache volume,
+and no run was made again. **The matrix works: each profile has its valid K, O and Q reports.** The
+reports are `profile-<stage>-<profile>` in `.agents/benchmarks/capacity/`.
+
+**Validity.** V1 to V4 pass for each run: `complete`, no environment problem, `alone`, the CPU list,
+the cores and the RAM of the table, no quota, and no neighbor CPU time. V7 passes: the two K runs
+differ by at most 1 % at the writer count of `K`. By V5, each run of `c2m4`, `c3m4` and `c2m1`, and
+the Q runs of `t2m4`, `c1m4` and `c1m1`, are `hot`: 22 to 270 package throttle events each minute for
+the 2 and 3 cores with two threads, 34 for `t2m4`, and 6 to 7 for one core. **So the rates of the
+larger profiles are lower bounds.** No O hold has a flag.
+
+**K, events each second.** Each value is the mean of the two K runs. Lifecycle is the `K` of the
+method. Append is the highest rate of `append-independent`, at 16 writers (8 writers for one core).
+
+| Profile | Lifecycle (writers) | Factor | Append | Factor | CPU at `K` | Frequency of the runs |
+| ------- | ------------------- | ------ | ------ | ------ | ---------- | --------------------- |
+| `c1m4`  | 476 (4)             | 1.00   | 4,195  | 1.00   | 86 %       | 4.80 GHz              |
+| `c2m4`  | 827 (4)             | 1.74   | 7,404  | 1.76   | 73 %       | 4.60 to 4.66 GHz      |
+| `c3m4`  | 1,090 (16)          | 2.29   | 9,768  | 2.33   | 77 %       | 4.41 GHz              |
+| `t2m4`  | 589 (8)             | 1.24   | 5,362  | 1.28   | 83 %       | 4.61 GHz              |
+| `c2m1`  | 827 (4)             | 1.74   | 7,410  | 1.77   | 73 %       | 4.60 to 4.65 GHz      |
+| `c1m1`  | 476 (4)             | 1.00   | 4,193  | 1.00   | 87 %       | 4.80 GHz              |
+
+- **Limit at `K`: not known** by the rule of 90 %, in each profile. No generator flag.
+- **Cores:** each larger profile differs from the smaller one by the rule of K. A second core gives
+  0.74 of the first one, and a third 0.55. The lower frequency is a part of that loss (8 % from one
+  core to three).
+- **Threads:** the second threads of two cores give 1.40 times the rate (`c2m4` against `t2m4`). Two
+  cores with one thread each give 1.24 times one core with two threads.
+- **RAM: no difference.** `K` is the same for 1 and 4 GiB, with no limit event in K. In Q, no valid
+  cell with a stable control differs by more than 25 %, but for the leads below.
+
+**O, the four rates of each hold,** in events each second: commits / assignments / notifications /
+finalizations.
+
+| Profile | `0.5K`    | Finalization p99 | `1.2K`                         | Limit at `1.2K`        |
+| ------- | --------- | ---------------- | ------------------------------ | ---------------------- |
+| `c1m4`  | 238, each | 14.6 ms          | 571: 531 / 273 / 273 / 273     | database (96 %)        |
+| `c2m4`  | 413, each | 11.9 ms          | 992: 932 / 487 / 487 / 487     | database (90 %)        |
+| `c3m4`  | 545, each | 12.5 ms          | 1,308: 1,265 / 658 / 658 / 658 | connections or storage |
+| `t2m4`  | 294, each | 13.5 ms          | 707: 705 / 370 / 370 / 370     | database (94 %)        |
+| `c2m1`  | 413, each | 12.3 ms          | 992: 943 / 493 / 493 / 493     | database (91 %)        |
+| `c1m1`  | 238, each | 14.0 ms          | 572: 530 / 272 / 272 / 272     | database (96 %)        |
+
+- At `0.5K`, each profile finalizes each event, with no growth of the backlog.
+- **At `1.2K`, each profile finalizes only 0.57 to 0.63 of its own `K`.** The commits take the time,
+  so the backlog grows. More cores or more RAM do not change this. The pilot found it on one core
+  before. The backpressure of RFC 0069 is the answer of the system to it.
+- `c3m4` used 86 % of its CPUs at `1.2K`, so the CPU is not proved to be its limit.
+
+**Leads from Q** (one sample for each cell, windows of 5 s, so no verdict):
+
+- **One group with 4 writers gets no gain from more cores.** The cells with one group
+  (`publish-single-group`, `publish-history-*`, `publish-patterns-*`) are at 0.92 to 0.99 of one core
+  with 2 cores, and at 0.74 to 0.88 with 3 cores. `publish-distinct-groups` gains 1.67 and 2.20.
+  A lock of the group can be the cause. No wait was examined.
+- **One writer with a lifecycle is slower on 2 and 3 cores** (`lifecycle-history-*`: 0.54 to 0.65 of
+  one core). K shows the same: 296 on `c1m4`, 230 and 204 on `c2m4`, 199 and 186 on `c3m4`. The
+  frequency and the wake of an idle core are possible causes. The method does not judge these cells.
+- `append-shared` with 4 writers is 1,823 with 4 GiB and 1,485 with 1 GiB on two cores.
+  `c3m4` with 4 GiB has 1,466, so the cell changes between runs, and it is no evidence for the RAM.
+- `lifecycle-history-100000` with one writer is 175 and 259 on `c2m4` and `c2m1`: again the cell with
+  one writer, faster with less RAM.
+
+**Measured time:** S 13 minutes, a K run 2.4, an O run 6.5, a Q run 9. The complete matrix took 3.1
+hours, with the wait for the load of the host between the runs.
+
+**Proposal for the larger stage, for the developer:**
+
+1. **Cores:** keep 1, 2 and 3 cores. Each one gives a clear step.
+2. **RAM:** no more runs with small data. The publication with 10,000,000 rows is also equally fit
+   with 1 and 4 GiB (RFC 0071, set H). Only the lists with that history are open.
+3. **4 cores:** drop it on this host. The factors fall with each core, the host is hot from 2 cores,
+   and a wider reservation takes cores from the other work of sds-01.
+4. **Sustainable rate:** one full pilot, for the profile that is nearest to a real deployment, when
+   that size is known. Do not make one for each profile.
+
 ### Not verified
 
-- No run on sds-01 exists for this method. On the workstation, `PILOT=1` ran at 40 and 2,000
-  events/s with a quota and no CPU list, and the closed loop and the comparison ran at 1 and 4 GiB.
-  These runs show the mechanics only.
-- A pilot with a CPU list passed its refusals there, but the start gate stopped it, because the CPUs
-  were busy. So no hold ran on a CPU list.
+- The cause of each lead of Q, and of the lower gain of the third core.
+- The effect of the heat: no run had more cooling or a fixed frequency.
+- The profile-tuned PostgreSQL settings, and a profile with a CPU quota.
 
 ## What stays open
 
-- The runs of the pilot matrix, the profile with 4 cores and the profile-tuned PostgreSQL settings
+- The next stage of the matrix, the profile with 4 cores and the profile-tuned PostgreSQL settings
   (backlog item `cpu-and-ram-profiles`).
 - Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
   (backlog item `queue-plan-steady-cost`).

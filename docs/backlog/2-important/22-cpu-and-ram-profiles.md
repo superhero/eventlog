@@ -1,18 +1,16 @@
 As the developer of this project, I want the capacity and the latency of the current code on
 a matrix of CPU and RAM profiles, so that a result is not bound to one size of the database.
 
-Now the pilot matrix has its method and its commands (RFC 0065, "CPU and RAM profiles"), and no
-run. The capacity reference of main (RFC 0061, "Capacity reference R", 2026-12-23, class A)
-gives one reference size, not a matrix.
+Now the pilot matrix is done, with valid reports for its 6 profiles (RFC 0065, "Results of the pilot
+matrix"). Independent work gains 1.74 with 2 cores and 2.29 with 3. The RAM makes no difference with
+small data. The developer has not decided the next stage.
 
 - **Source:** [RFC 0065](../../canon/rfc/0065-sustainable-capacity.md),
   [RFC 0061](../../canon/rfc/0061-isolated-benchmark-host.md),
   [issue #11](https://github.com/superhero/eventlog/issues/11)
 - **Started:** 2026-12-26
-- **Approval:** the pilot needs none. The profile with 4 cores is open: it needs the developer's
-  approval of a wider reservation on sds-01, or the developer drops it.
-- **Next step:** Merge the change, then run the stages S, K and O of RFC 0065, "CPU and RAM
-  profiles", in one cycle, and Q in a second one. Then propose the larger stage.
+- **Next step:** The developer decides the proposal of RFC 0065: keep 1, 2 and 3 cores, drop 4 cores
+  on this host, and make one full pilot when the size of a real deployment is known.
 - **Done when:** each of the 6 pilot profiles has its reports, with the four rates of RFC 0065,
   the limit of each run and the effective limits, and the developer accepted the next stage.
 - **Estimate:**
@@ -26,10 +24,10 @@ gives one reference size, not a matrix.
 
 | Resource | Configured limit            | Expected peak                           | Observed use |
 | -------- | --------------------------- | --------------------------------------- | ------------ |
-| CPU      | 1, 2 or 3 cores, no quota   | the profile, and below 1 CPU for `7,15` | unknown      |
+| CPU      | 1, 2 or 3 cores, no quota   | the profile, and below 1 CPU for `7,15` | 5.1 CPUs     |
 | RAM      | 1 or 4 GiB, generator 2 GiB | the profile                             | unknown      |
-| Storage  | none, 50 GiB free           | about 10 GB in the volume `profiles`    | unknown      |
-| Time     | 3600 s for each run         | 15 minutes                              | unknown      |
+| Storage  | none, 50 GiB free           | about 10 GB in the volume `profiles`    | 8.1 GB       |
+| Time     | 3600 s for each run         | 15 minutes                              | 13 minutes   |
 | I/O      | none                        | unknown                                 | unknown      |
 
 Notes:
