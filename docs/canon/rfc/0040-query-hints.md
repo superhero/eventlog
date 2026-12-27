@@ -1,8 +1,7 @@
 # RFC 0040: Query hints with pg_hint_plan
 
-2026-11-28 · Developer and Claude Code · Outcome: open. The questions have an answer from
-runs of 2026-12-27, and nothing is measured. The proposal is to stop before the measurements. The
-developer decides
+2026-11-28 · Developer and Claude Code · Outcome: rejected (the developer, 2026-12-27),
+from the answers of the runs of 2026-12-27. Nothing is measured
 
 Follows RFC 0033.
 
@@ -16,10 +15,10 @@ Follows RFC 0033.
 - `pg_hint_plan` names the plan in a comment, for example
   `/*+ IndexScan(q consumer_queues_ongoing_subject) */`. Amazon RDS supports it (ADR A02).
 
-## Conclusion (2026-12-27, Claude Code, not reviewed by the developer)
+## Conclusion (2026-12-27, accepted by the developer)
 
 **`pg_hint_plan` is unfit for this project in its present form, and the measurements cannot change
-that.** The proposal is to stop here. The reasons, in the order of their weight:
+that.** The extension is rejected. The reasons, in the order of their weight:
 
 1. **It breaks ADR C02 when it is only loaded.** A hint comment in a statement of a caller changes
    the plans inside a `SECURITY DEFINER` routine that has no hint. Version 1.8.1 has the same
@@ -155,7 +154,7 @@ the context `user`.
 
 The `SET plan_cache_mode` clause of RFC 0074 stays necessary.
 
-## Measurements, only if the developer continues
+## Measurements, not done (rejected)
 
 **Gate, before any measurement:** a version of the extension passes both rules.
 
@@ -237,7 +236,5 @@ host, use the runner of SOP 0019. It must first get the image and `QA_POSTGRES_I
 
 ## To do
 
-- The developer decides: reject, wait for an upstream version, or continue in spite of the faults.
-- If it is rejected: remove `qa/Dockerfile.hint-plan`, `qa/hint-plan.js` and their two targets, or
-  keep them to test a later version.
-- If it is accepted: write an ADR, and follow SOP 0008 for the production image.
+- Nothing. `make images-hint-plan` and `make check-hint-plan` stay, to test a later version. If one
+  passes the gate of "Measurements", the question can open again.

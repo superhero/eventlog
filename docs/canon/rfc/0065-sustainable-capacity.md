@@ -650,7 +650,7 @@ the signal limits do not change. A lower bound below 344/s is a regression to ex
 
 ## CPU and RAM profiles: the pilot matrix (method of 2026-12-26, run 2026-12-27)
 
-Backlog item `cpu-and-ram-profiles`,
+Backlog item `cpu-and-ram-profiles` (done; `system-requirement-profiles` follows it),
 [issue #11](https://github.com/superhero/eventlog/issues/11). The pilot shows that the matrix works,
 and proposes the larger stage. It is not a regression verdict, and it claims no capacity.
 
@@ -910,6 +910,10 @@ finalizations.
 **Measured time:** S 13 minutes, a K run 2.4, an O run 6.5, a Q run 9. The complete matrix took 3.1
 hours, with the wait for the load of the host between the runs.
 
+**Decided (the developer, 2026-12-27):** points 1 to 3 are accepted. Point 4 is replaced: the solution
+is a foundation for many projects, so there is no size of a real deployment. RFC 0075 defines
+resource profiles.
+
 **Proposal for the larger stage, for the developer:**
 
 1. **Cores:** keep 1, 2 and 3 cores. Each one gives a clear step.
@@ -928,8 +932,8 @@ hours, with the wait for the load of the host between the runs.
 
 ## What stays open
 
-- The next stage of the matrix, the profile with 4 cores and the profile-tuned PostgreSQL settings
-  (backlog item `cpu-and-ram-profiles`).
+- The resource profiles and the profile-tuned PostgreSQL settings (RFC 0075, backlog item
+  `system-requirement-profiles`).
 - Why B uses 8 % more CPU for each event in a steady hold at 284/s than the second hold of A
   (backlog item `queue-plan-steady-cost`).
 - The compare of reports from different profiles (issue #14) is a separate topic.
