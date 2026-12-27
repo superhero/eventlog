@@ -45,9 +45,8 @@ The hourly agent loop does these steps in each cycle (RFC 0063, "Decided backlog
      a claim with no newer agent comment and no commit with `Refs #N` for 24 hours expired.
 4. To ask the developer a question, write a blocker comment on the issue.
 5. After the issues, also when no issue is open, do SOP 0020.
-6. Push at the end of the cycle, after the review and the checks. Backlog work also gets a
-   review by a second agent before the push. The developer approved this push in the loop
-   prompt (2026-12-16, RFC 0063). Other sessions do not push (AGENTS.md).
+6. Push each commit (SOP 0022, "Push"). Backlog work also gets a review by a second agent before the
+   merge into the release branch.
 
 ## Agent comments
 

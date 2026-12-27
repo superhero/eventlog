@@ -40,7 +40,19 @@ the rounds 1 and 2 (RFC 0076). The levels 2 and 3 run later, on a server with be
 - Do not make a branch `qa` or `qa/{foo}`. Git cannot keep it together with `qa/{foo}/lvl_1`.
 - Do not start a branch from a `qa` branch, and do not commit on one.
 
-A push of any branch needs the developer (AGENTS.md).
+## Push
+
+The developer decided on 2026-12-27 to push after each commit, on each branch.
+
+- Push with `git push -u origin <branch>` immediately after a commit, a merge or a new branch of the
+  table.
+- After a rebase of a `feature` or `patch` branch, use `git push --force-with-lease`. Never force
+  `main` or a release branch.
+- When a branch is deleted, delete it on GitHub also: `git push origin --delete <branch>`.
+- A push starts the workflow of GitHub. It does not replace `make check` in level 1, because the
+  workflow has fewer checks.
+- This approval is for the branches of the table. A tag, a `refs/runs/*` reference or a different
+  branch needs the developer.
 
 ## Steps
 
@@ -73,7 +85,8 @@ A push of any branch needs the developer (AGENTS.md).
    ```
 
    If not, a patch or a feature came first. Go back to step 3. Thus the release branch always has
-   the same content as the last commit that passed `make check`.
+   the same content as the last commit that passed `make check`. After the merge, delete the feature
+   branch and its level 1 branch.
 
 6. **Finish the version:** merge the release branch into `main` with `git merge --no-ff`, and delete
    the release branch. The levels 2 and 3 of its features can still be open.
