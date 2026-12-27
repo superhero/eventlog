@@ -11,9 +11,9 @@ document updates that explain it.
 
 1. **Format:** `make format`.
 2. **Check fast:** `make lint`, and fix every finding. Never use a fixer to silence a rule.
-3. **Check in rounds** (SOP 0022): the tests of the changed parts before the merge into `qa`, and
-   `make check` on `qa` before the merge into `main`, after any change to `sql/`, `lineage/`, `src/`,
-   `build.js` or `qa/`.
+3. **Check in rounds** (SOP 0022): the tests of the changed parts on the feature branch, and
+   `make check` on `qa/{foo}/lvl_1` before the merge into the release branch, after any change to
+   `sql/`, `lineage/`, `src/`, `build.js` or `qa/`.
    Never reset the development database to make it pass. For a deeper analysis, for example after
    a change to `src/portal/`, the closure, the recovery modes or the connection watcher, also run
    `make check-deep`.
