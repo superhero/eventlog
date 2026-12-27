@@ -3,8 +3,8 @@
 2026-12-07 to 2026-12-27 · Developer and Claude Code · Outcome: option A built for the admin
 portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
 groups comes first; stage 1 has two valid runs (2026-12-27): an index makes the timeline possible,
-but not with a sparse aggregate; its write cost is next; open items 1, 3 and 4 wait for the
-developer
+but not with a sparse aggregate, and its write cost is below each limit; open items 1, 3 and 4 wait
+for the developer
 
 ## Problem
 
@@ -811,7 +811,7 @@ descending order has the same verdict in each cell.
 **Limits of this evidence.** The seed has 10 groups, one shape of the aggregates and one server with
 1 GiB of RAM. The reads run on a queue with no writes.
 
-**For the developer, after S10:**
+**For the developer** ("Results of S10" has the full proposal):
 
 - **Item 1:** the timeline of all groups is possible with one more index. By the table above, the
   developer decides if the timeline permits the aggregate filter without a group, because a sparse
@@ -821,7 +821,7 @@ descending order has the same verdict in each cell.
 - **Item 3:** proposal (Claude Code): the time order runs without workers in the two directions, on
   the open list and on the handled list.
 
-#### Method of S10, the write cost of the index (set 2026-12-27, before any run)
+#### Method of S10, the write cost of the index (set 2026-12-27, before the runs)
 
 Claude Code set the method and the limits. The developer did not review them.
 
@@ -876,8 +876,46 @@ workstation. It is not evidence for the times: two of its three controls are not
 the rows are correct. The WAL of an item with an index is at most 0.2 % from the reference when the
 event ends finalized or dead-lettered, and 1.0 to 1.4 % more when it ends handled.
 
+#### Results of S10 (2026-12-27)
+
+Runs a, b and c have the commit `5ed2574`, the label `alone` and no environment problem. Each run
+took 11 minutes. The receipts are `0449ccbe`, `c9f7bb0f` and `f09a89b2`.
+
+**The two indexes are fit: W2, W3 and W4 pass.** Each ending has two valid runs or more. Run c was
+necessary (W5), because the ending `handled` is not valid in run b: the interval of its control is
+0.0405 wide, and the limit is 0.04. No verdict is different between valid runs.
+
+Median ratio of the item over `without`, run a / b / c:
+
+| Ending          | `without`       | `control`                 | `index2`                  | `index3`                  | Limit |
+| --------------- | --------------- | ------------------------- | ------------------------- | ------------------------- | ----- |
+| `finalized`     | 1.76 to 1.77 ms | 0.990 / 1.000 / 1.000     | 0.998 / 1.007 / 0.996     | 0.997 / 1.000 / 0.993     | 1.03  |
+| `dead_lettered` | 1.71 to 1.72 ms | 1.000 / 0.994 / 0.998     | 0.999 / 0.992 / 1.001     | 0.999 / 0.999 / 1.003     | 1.03  |
+| `handled`       | 2.07 to 2.10 ms | 1.012 / not valid / 1.004 | 1.010 / not valid / 1.010 | 1.003 / not valid / 1.011 | 1.10  |
+
+- **Time:** no ending shows a cost above the difference of the control.
+- **WAL:** no measurable change for `finalized` and `dead_lettered`. An item that ends `handled` writes
+  1.0 to 1.2 % more with `index2`, and 1.4 to 1.5 % more with `index3`.
+- **Size at 170,400 handled rows:** `index2` 5.4 MB, `index3` 8.5 MB. That is about 32 and 50 bytes
+  for each handled row, and handled rows only grow.
+
+**Proposal for the developer (Claude Code).** W6: the two indexes are fit, and their reads are almost
+equal (2.0 to 2.1 ms with no filter).
+
+1. **Item 1:** build the index with three keys (time, event ID, group). It gives the total order with
+   no sort, so the routine keeps its settings. The index with two keys is smaller, but it needs the
+   incremental sort in this branch. The aggregate filter on the handled list then needs a group
+   filter, because a sparse aggregate is not fit.
+2. **Item 3:** the order of the dead-lettered time runs without parallel workers, in the two
+   directions, on the open list and on the handled list.
+3. **The tie order:** the group becomes the last key of the order. F1 is an error of the present list
+   also on the open list.
+
+The build must check the plans again. The benchmark indexes have a second term in their predicate,
+and an index of the lineage does not need it.
+
 ### Decision on the issue
 
-The plan and the results of the reads are in this RFC, and the work is in the backlog item
-`dead-letter-sort-bench`. Open items 1, 3 and 4 wait for the evidence of the stages and for the
-developer.
+The plan and the results of stage 1 are in this RFC, and the work is in the backlog item
+`dead-letter-sort-bench`. Open items 1 and 3 wait for the developer. Open item 4 waits for stages 2
+and 3.

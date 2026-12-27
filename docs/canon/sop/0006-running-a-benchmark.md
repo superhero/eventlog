@@ -274,8 +274,8 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      of stage 1". It takes 57 minutes with `SIZES=1`, and 69 to 77 with `SIZES=10`.
    - `handled-index-cost` runs only when `STEP` names it. It compares the lifecycle of a queued event
      with no index and with each index for the handled dead letters of all groups. The report judges
-     each ending of the event (`valid`, `fit`). Its rules are in RFC 0053, S10. It takes about 25
-     minutes (an estimate).
+     each ending of the event (`valid`, `fit`). Its rules are in RFC 0053, S10. It takes 11
+     minutes.
    - `idempotent-probe-plan` runs only when `STEP` names it. It compares the plan cache modes of the
      idempotent probe, with one transaction for each call, with and without a large root in another
      aggregate. `SIZES` gives the numbers of other aggregates after 0 (default `100,500,1000`), and

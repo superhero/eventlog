@@ -755,7 +755,7 @@ PERFORMANCE
       and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
       1.1 and idle-commit-4 about 0.7 (reserved CPUs, no CPU quota).
       dead-letter-history 57 with SIZES=1 and 69 to 77 with SIZES=10
-      (CPUSET=4-6, RFC 0053). handled-index-cost about 25 (an estimate).
+      (CPUSET=4-6, RFC 0053). handled-index-cost 11.
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in
