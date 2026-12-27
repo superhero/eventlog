@@ -724,6 +724,11 @@ PERFORMANCE
                        the time: the built read against two indexes and a
                        merge of the groups, with ties at the page cut
                        (RFC 0053, stage 1); only with STEP, and alone
+        handled-index-cost
+                       the write cost of an index for the handled dead
+                       letters of all groups: a queued event that ends
+                       finalized, dead-lettered or handled, with no index
+                       and with two indexes (RFC 0053, S10); only with STEP
         pace-read      the admin read of the paces: the peak from the log
                        events, against the earlier read of the queue rows
                        and against statistics_read_events, on a log of 14
@@ -749,8 +754,8 @@ PERFORMANCE
       (reserved CPUs, no CPU quota; due-drain about 300 to 360 at 0.5 CPU),
       and due-read about 40 (reserved CPUs, no CPU quota). idle-commit about
       1.1 and idle-commit-4 about 0.7 (reserved CPUs, no CPU quota).
-      dead-letter-history about 65 with SIZES=1 and 100 to 135 with SIZES=10
-      (an estimate for CPUSET=4-6, RFC 0053).
+      dead-letter-history 57 with SIZES=1 and 69 to 77 with SIZES=10
+      (CPUSET=4-6, RFC 0053). handled-index-cost about 25 (an estimate).
       MAX_CONNECTIONS sets the server setting, because the closed-connection
       check reads every backend slot. SIZES sets the numbers of consumers of
       watcher-loop (default 100,1000): integers from 1 to 1000, run in

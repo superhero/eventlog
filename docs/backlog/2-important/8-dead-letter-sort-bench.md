@@ -10,8 +10,8 @@ aggregate with no group filter stays too slow.
 
 - **Source:** [RFC 0053](../../canon/rfc/0053-sortable-dead-letter-list.md), "Benchmark plan
   of stage 1"; [issue #29](https://github.com/superhero/eventlog/issues/29)
-- **Next step:** Set the method of the write cost of the index in RFC 0053 (S10), then build and
-  run it.
+- **Next step:** Run `handled-index-cost` two times on sds-01 (RFC 0053, "Method of S10"), and record
+  the write cost of the index.
 - **Done when:** RFC 0053 has the results of stage 1 from two valid runs of size 10, and for
   stages 2 and 3 the results or the reason that they are not necessary, and the developer
   decides open items 1, 3 and 4. Issue #29 changed this field on 2026-12-21.
@@ -20,7 +20,8 @@ aggregate with no group filter stays too slow.
   - Process time: unknown for the runs that remain.
     - Done: two smokes of 56 and 57 minutes, and runs a and b of 69 and 77 minutes.
     - `make check`: about 10 minutes (RFC 0064), 2 runs.
-    - S10 and stages 2 and 3: unknown.
+    - S10: about 25 minutes, 2 runs (an estimate, RFC 0053).
+    - Stages 2 and 3: unknown.
   - AI work: 350k to 600k tokens.
 
 | Resource | Configured limit                     | Expected peak  | Observed use |

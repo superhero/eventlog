@@ -22,6 +22,7 @@ import { backpressureDesigns, counterColumns, counterRoutines } from './backpres
 import { heldCommitStep, idleCommitStep } from './idle-commit.js';
 import { paceReadStep } from './pace-read.js';
 import { AGGREGATES as deadLetterAggregates, GROUPS as deadLetterGroups, deadLetterHistoryStep } from './dead-letter-history.js';
+import { handledIndexCostStep } from './handled-index-cost.js';
 import { idempotentProbePlanStep } from './idempotent-probe-plan.js';
 import { databaseContainer, otherContainers, preflight, verifyDatabaseContainer } from './database-container.js';
 import { counterDelta, counterReader, cpuList, cpuQuota, environmentProblems, finishEnvironment, hostCounters, hostSettings, memorySize, runCollector, runCommit, sliceName, spanChanges, spanCounters, withSiblings } from './environment.js';
@@ -114,6 +115,7 @@ const STEPS = {
   'backpressure-cost': 'the same lifecycle in a group with all limits: the first build of the limits, the same with one part of its cost less, the lineage, and stored counters (RFC 0069); only with STEP',
   'dead-letter-sort': 'the read of the dead letters by each sort column, for the open and the handled list, at 1 and 10 million events (RFC 0053)',
   'dead-letter-history': 'the list of the handled dead letters of all groups in the order of the time: the built read against two indexes and a merge of the groups, with a total order (RFC 0053, stage 1). Only when STEP names it, alone',
+  'handled-index-cost': 'the write cost of an index for the handled dead letters of all groups: the lifecycle of a queued event that ends finalized, dead-lettered or handled, with no index and with each of the two indexes (RFC 0053, S10). Only when STEP names it',
   'pace-read': 'the admin read of the paces: the peak from the log events, against the earlier read of the queue rows and against statistics_read_events, on a log of 14 days (RFC 0069). Only when STEP names it',
   'idempotent-probe-plan': 'the plan of the idempotent probe: the default plan cache against a forced generic plan and a statement form with a small estimate, with and without a large root in another aggregate, at different numbers of aggregates (RFC 0057). Only when STEP names it',
   'due-drain': 'the drain of a due backlog after downtime: the step alone, with the pacer paused, for D due rows and k free consumers (RFC 0035). Only when STEP names it',
@@ -128,7 +130,7 @@ const STEPS = {
   'idle-commit-4': 'four writers after a held lock of 250 ms against the tenth commit of a steady sequence of the four, in 100 rounds (item 17, RFC 0061). Only when STEP names it. It needs CPUSET',
 };
 // The drain steps take hours, so a run without STEP leaves them out.
-const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'dead-letter-history', 'pace-read', 'idempotent-probe-plan'];
+const onDemand = ['due-drain', 'due-drain-pacer', 'due-read', 'due-read-vacuum', 'plv8-threads', 'plv8-memory', 'instrument-idle', 'instrument-busy', 'idle-commit', 'idle-commit-4', 'backpressure-cost', 'dead-letter-history', 'handled-index-cost', 'pace-read', 'idempotent-probe-plan'];
 const requested = option('--step') === null ? Object.keys(STEPS).filter(name => !onDemand.includes(name)) : option('--step').split(',').map(name => name.trim());
 const unknown = requested.filter(name => !Object.hasOwn(STEPS, name));
 if (requested.includes('due-read') && requested.includes('due-read-vacuum')) throw new Error('microbench: STEP due-read and due-read-vacuum cannot run together');
@@ -4854,14 +4856,14 @@ WHERE
   // The history of the handled dead letters of all groups (RFC 0053, stage 1): only when STEP names
   // it. After each cell, a failed run keeps the report so far.
   const history = {};
+  const throttledUsec = async () =>
+  {
+    const before = await readCounters();
+    return async () => counterDelta(before, await readCounters(), 'throttled_usec');
+  };
   if (selected.has('dead-letter-history'))
   {
     await client.query(rootsReadFunction);
-    const throttledUsec = async () =>
-    {
-      const before = await readCounters();
-      return async () => counterDelta(before, await readCounters(), 'throttled_usec');
-    };
     const { report, raw } = await deadLetterHistoryStep({ client, size: HISTORY_SIZE[0], source: deadLetterSource(), seed: to => deadLetterSeed(client, 0, to), planNumbers, balanced, throttledUsec,
       checkpoint: (partial, rawSoFar) =>
       {
@@ -4869,6 +4871,17 @@ WHERE
       } });
     history.dead_letter_history = report;
     rounds.dead_letter_history = raw;
+  }
+  // The write cost of an index for that history (RFC 0053, S10): only when STEP names it.
+  if (selected.has('handled-index-cost'))
+  {
+    const { report, raw } = await handledIndexCostStep({ client, balanced, throttledUsec,
+      checkpoint: (partial, rawSoFar) =>
+      {
+        checkpointed = { handled_index_cost: partial, raw: { handled_index_cost: rawSoFar } };
+      } });
+    history.handled_index_cost = report;
+    rounds.handled_index_cost = raw;
   }
   // The drain of a due backlog (RFC 0035), and the comparison of the due reads (RFC 0062): only
   // when STEP names them.
