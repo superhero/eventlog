@@ -11,6 +11,8 @@ export const ROW_LIMIT = 1001;
 const TIE_RANK = 1000;
 const ROUND_MS = 1200;
 const LEAST_ROUNDS = 28;
+// The most calls in a round. A read of 0.36 ms needs about 3,300 calls for a round (RFC 0053).
+const MOST_CALLS = 5000;
 // The limits of RFC 0053. They are set before the runs: never change them after one.
 export const LIMITS = { controlLow: 0.98, controlHigh: 1.02, intervalWidth: 0.04, referenceRoundMs: 800, recordedMs: 57.8, recordedSize: 10 };
 
@@ -425,7 +427,7 @@ async function capturePlans(client, name, cell, designs, planNumbers)
 async function timeCell({ client, cell, designs, rounds, roundMs: target, balanced, throttledUsec })
 {
   const time = async (design, calls) => at((await client.query("SELECT\n  qa_micro_roots_read ($1, $2) AS times;", [readOf(cell, design), calls])).rows[0].times, 0.5);
-  const bounded = value => Math.max(3, Math.min(2000, Math.ceil(value)));
+  const bounded = value => Math.max(3, Math.min(MOST_CALLS, Math.ceil(value)));
   const warm = Object.fromEntries(designs.map(name => [name, Infinity]));
   for (let round = 0; round < 3; round++) for (const design of balanced(designs, round)) warm[design] = Math.min(warm[design], await time(design, 1));
   const calls = {};

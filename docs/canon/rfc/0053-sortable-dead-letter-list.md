@@ -736,6 +736,22 @@ plans and the blocks do not depend on the load.
 - **`merge` uses the JIT compiler** at size 10, because the planner expects about 100 groups and not
   10. The compiler took 16 to 830 ms of a call under load. The other designs do not use it.
 
+#### First smoke on sds-01 (2026-12-27): the gate fails, and one change
+
+Run `rfc0053-history-smoke`, commit `fe67c09`, receipt `4a3d1c25`, size 1, `alone`, 56 minutes, no
+environment problem.
+
+- **Lines 1, 3, 4 and 5 pass.** All 11 cells are valid, with controls of 0.9925 to 1.0050 and
+  intervals of at most 0.028.
+- **Line 2 fails in one cell:** in `handled_small_group_small_aggregate`, a round of the reference
+  took 728 ms, not 800 ms or more.
+- **Cause:** a round has at most 2,000 calls, and one call of this cell takes 0.36 ms. So the round
+  cannot be longer. The other 10 cells use at most 1,512 calls, and their shortest round is 1,120 ms.
+- **Change:** a round of this step has at most 5,000 calls. The round of 1,200 ms, the limit of 800
+  ms and each other limit stay. The earlier step `dead-letter-sort` does not change.
+- **Then:** the smoke runs again, as `rfc0053-history-smoke2`, with the commit of the change. Run a
+  starts only when its gate passes.
+
 ### Decision on the issue
 
 The plan is in this RFC, and the work is in the backlog item `dead-letter-sort-bench`. Open
