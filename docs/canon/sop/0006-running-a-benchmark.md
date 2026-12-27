@@ -211,7 +211,10 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
      `CGROUP_PARENT=<slice>` puts its container in that systemd slice. The run fails when
      the CPU list in effect is different (RFC 0061). `MEMORY=<GiB>` sets the memory limit
      (default 1). The report gives the memory facts of the run as changes, and a new OOM kill
-     fails it; limit events alone do not (issue #16). With a quota other than 0.5,
+     fails it; limit events alone do not (issue #16). Use `MEMORY=4` with a step that builds
+     more data than 1 GiB (`aggregates`, `roots`) for a decision from its build time, or from the
+     ratio of a design with a large projection. The build is 26 to 29 % faster than with 1 GiB
+     (RFC 0071, set L). With a quota other than 0.5,
      `pace-window` runs its designs in a balanced order (RFC 0035, B1). Run a step
      for a decision with no other run on a CPU of the run (SOP 0019, "Runs at the same
      time"). It is enough only when its seed holds what

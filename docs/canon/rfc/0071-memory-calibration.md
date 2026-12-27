@@ -1,9 +1,9 @@
 # RFC 0071: Memory calibration
 
-2026-12-22 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is I/O-sensitive).
-S is memory-sensitive by R5, but two causes that are not the memory size explain it. L is
-inconclusive. The cell of 10,000,000 rows is I/O-sensitive too (2026-12-26), and the second look at
-S stopped with no valid set. L runs again
+2026-12-22 to 2026-12-27 · Claude Code · Outcome: the capacity reference keeps 1 GiB (C is
+I/O-sensitive, and also the cell of 10,000,000 rows). L is memory-sensitive in its build and not in
+its reads, so a decision from a large build uses 4 GiB. S is memory-sensitive by R5, but two causes
+that are not the memory size explain it, and its second look has no valid set
 
 ## Job
 
@@ -449,8 +449,9 @@ list. Its list is from a host snapshot: `5,13` for `frosty_boyd`, `happy_leakey`
 
 ## Follow-up (2026-12-26): causes, changes and rules, before any run
 
-Backlog item `memory-calibration-follow-up`. Everything in this section is from before the first run
-of the new sets. No limit changed: the control range, r, n and R1 to R5 are as above.
+Backlog item `memory-calibration-follow-up`, closed 2026-12-27. The rules are from before the first
+run of the new sets, and the results are at the end. No limit changed: the control range, r, n and
+R1 to R5 are as above.
 
 ### Why the batch control of L fails
 
@@ -714,6 +715,41 @@ Run B1 (`mem-s2-b1-2026-12-26`, receipt `c0870208`) is not valid by V7, so the s
 - **Decision: no second set.** V7 needs the cause first, and the limit does not change after a run.
   The set has the lowest value of the three ("Is it worth its runtime?"): no open decision uses S. The
   class "memory-sensitive by R5" stays a record, and is no evidence for a memory size.
+
+### Result of set L (2026-12-27): memory-sensitive, only in the build
+
+Commit `3cd498a`, receipts `aabc510e`, `6780709d`, `f2ad23be` and `8efd5c36`. Each run is `alone` and
+valid: the single control is 1.006 to 1.012, the batch control 0.992 to 1.010, and the blocks and the
+WAL of the control are equal. A run before it (`mem-l2-a1-2026-12-26`, receipt `4b13d780`) stopped at
+the check of the lineage reads and measured nothing, because RFC 0074 changed them. The step was
+corrected in `3cd498a`, and the set started again from A1.
+
+| Measure            | A1       | B1       | B2       | A2       | E1    | E2    | N_A   | N_B   | Result                  |
+| ------------------ | -------- | -------- | -------- | -------- | ----- | ----- | ----- | ----- | ----------------------- |
+| `build_seconds`    | 95.0     | 70.2     | 68.8     | 96.4     | 0.739 | 0.714 | 1.014 | 0.980 | an effect, B faster, R1 |
+| `roots_first`      | 0.775 ms | 0.772 ms | 0.775 ms | 0.776 ms | 0.996 | 0.999 | 1.001 | 1.004 | equally fit, R2         |
+| `roots_page_100`   | 0.806 ms | 0.803 ms | 0.802 ms | 0.804 ms | 0.996 | 0.998 | 0.998 | 0.999 | equally fit, R2         |
+| `timeline_short`   | 0.191 ms | 0.191 ms | 0.191 ms | 0.191 ms | 1.000 | 1.000 | 1.000 | 1.000 | equally fit, R2         |
+| `timeline_typical` | 0.260 ms | 0.261 ms | 0.260 ms | 0.262 ms | 1.004 | 0.992 | 1.008 | 0.996 | equally fit, R2         |
+| `timeline_long`    | 0.287 ms | 0.288 ms | 0.287 ms | 0.288 ms | 1.003 | 0.997 | 1.003 | 0.997 | equally fit, R2         |
+
+| Run | Memory | File refaults | Read    | Written | I/O stall | Memory stall | OOM kills |
+| --- | ------ | ------------- | ------- | ------- | --------- | ------------ | --------- |
+| A1  | 1 GiB  | 7,690,806     | 31.5 GB | 39.0 GB | 9.5 %     | 0.4 %        | 0         |
+| B1  | 4 GiB  | 1,626,442     | 6.7 GB  | 33.5 GB | 2.6 %     | 0.1 %        | 0         |
+| B2  | 4 GiB  | 1,639,833     | 6.7 GB  | 33.1 GB | 3.9 %     | 0.1 %        | 0         |
+| A2  | 1 GiB  | 7,646,309     | 31.3 GB | 39.2 GB | 9.5 %     | 0.3 %        | 0         |
+
+- **Class: memory-sensitive (class 1).** The build is 26 to 29 % faster with 4 GiB, with fewer
+  refaults and read bytes in both pairs. The five reads do not change.
+- **Not judged, but the same direction:** `e_over_none` of the single append is 2.33 and 2.29 at 1
+  GiB, and 1.72 and 1.74 at 4 GiB. So a small memory makes a design with a large projection look
+  worse than it is.
+- **Decision:** a step that builds more data than the memory limit (`aggregates`, `roots`) uses
+  `MEMORY=4` for a decision from its build time, or from the ratio of a design with a large
+  projection (SOP 0006). `MEMORY` of `make bench-micro` stays 1.
+- The earlier results of these steps at 1 GiB stay as records. Their ratios for a large projection
+  can be too high. This item did not judge the decisions that used them again.
 
 ### Not verified
 
