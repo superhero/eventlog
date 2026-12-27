@@ -85,8 +85,8 @@ does not count as the item of the cycle.
    Put the item in a class.
 2. **Done:** record the evidence in the RFC of the item. Remove the item in the same
    commit.
-3. **Decided:** do the work with SOP 0005. Record the result in the RFC of the item. Remove
-   the item in the commit that finishes the work.
+3. **Decided:** do the work with SOP 0005, in the rounds of SOP 0022. Record the result in the RFC
+   of the item. Remove the item in the commit that finishes the work.
 4. **Needs a decision:** write the options and one recommendation in its RFC, one time
    for each item. Set `Next step: The developer decides ...`. Do not ask again. Then take
    the next item.
