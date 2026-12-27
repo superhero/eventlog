@@ -2748,7 +2748,6 @@ ORDER BY
 // and the roots are almost unique. The dead-lettered time is not in the event order.
 const deadLetterEvents = ['created', 'updated', 'paid', 'shipped', 'closed'];
 const deadLetterChunk = 1000000;
-const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGroups[0]], small_group: [null, deadLetterGroups[9]], large_aggregate: [deadLetterAggregates[0], null] };
 // The reference, its control, and each other sort. The other columns run ascending only: a sort
 // costs the same in both directions.
 // The dead-lettered time has no workers. Each `_serial` design calls a copy of the routine with
@@ -2756,6 +2755,7 @@ const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGr
 // after smoke 3").
 const deadLetterGroups = Array.from({ length: 10 }, (_, index) => `qa-dl-g${index}`);
 const deadLetterAggregates = Array.from({ length: 20 }, (_, index) => `qa-dl-a${index}`);
+const deadLetterFilters = { none: [null, null], large_group: [null, deadLetterGroups[0]], small_group: [null, deadLetterGroups[9]], large_aggregate: [deadLetterAggregates[0], null] };
 const deadLetterDesigns = { dead_lettered: ['dead lettered', false], control: ['dead lettered', false], dead_lettered_desc: ['dead lettered', true],
   aggregate: ['aggregate', false], root: ['root', false], event: ['event', false], consumer_group: ['consumer group', false],
   aggregate_serial: ['aggregate', false, true], root_serial: ['root', false, true],
