@@ -47,7 +47,7 @@ An accepted design does not give the approval for these operations:
 - install software on a host
 - read, write or show a secret
 - give a wider privilege, or change a GitHub setting
-- push (AGENTS.md). The loop has a standing approval (SOP 0018, "Work cycle").
+- push a tag or a `refs/runs/*` reference. Branches have a standing approval (SOP 0022, "Push").
 
 An approval covers the named operation on the named target, one time. Record the link to
 the approval in the item or in the RFC.

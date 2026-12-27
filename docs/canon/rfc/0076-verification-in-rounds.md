@@ -38,6 +38,7 @@ decision needed no more. The runs of the exact costs took more than four hours.
 
 9. **A release does not wait for the levels 2 and 3,** but we can decide that a feature waits for
    them before it goes into the release. This is an exception, with a reason.
+10. **Each commit is pushed immediately, on each branch.** Before, each push needed an approval.
 
 ## Choices of Claude Code
 
