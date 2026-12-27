@@ -43,9 +43,10 @@ remote is github.com/superhero/eventlog (public). No deployed database.
 - Run everything through make targets (ADR A04, SOP 0007); `make help` lists them. Never
   run `npm`, `node`, `docker` or `docker compose` directly for project operations. If a
   target is missing, add one.
-- Verify in rounds (SOP 0022): the tests of the changed parts on a feature branch, then merge into
-  `qa`. After changing `sql/`, `lineage/`, `src/`, `build.js` or `qa/`, run `make check` on `qa` before
-  the merge into `main`. The open checks are in `docs/verification/`.
+- Verify in rounds (SOP 0022): the tests of the changed parts on `feature/{foo}` or
+  `patch/{foo}`, rebased on the latest `release/{version}`. After changing `sql/`, `lineage/`, `src/`,
+  `build.js` or `qa/`, run `make check` on `qa/{foo}/lvl_1` before the merge into the release branch.
+  Only a finished release goes into `main`. The open checks are in `docs/verification/`.
   Never run `make reset` for QA; it deletes local data.
 - `tests/*.feature` have no harness yet. Never report them as passing. The feature files in
   `tests/sdk/`, `tests/config/` and `tests/make/make.feature` run in `make check` (RFC 0047,
