@@ -120,7 +120,7 @@ Each report, or the RFC that records it, gives the data to run the scenario agai
    | An index                                       | both of the above                                                   |
    | Concurrency: locks, assignment, timeouts       | `make bench PROFILE=capacity`, A and B                              |
    | Pacing: the window and the delivery under load | `make bench PROFILE=capacity JOBS=1 ONLY=publish-paced`             |
-   | Before a merge                                 | `make bench` (smoke), then `PROFILE=quick` and `make bench-compare` |
+   | Round 3 of a change (SOP 0022)                 | `make bench` (smoke), then `PROFILE=quick` and `make bench-compare` |
    | Nightly or weekly, and a release               | `make bench PROFILE=capacity`: every cell three times               |
 
    - `make bench PROFILE=quick OUTPUT=<file>` runs the capacity workloads below 10,000,000

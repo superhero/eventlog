@@ -23,3 +23,4 @@
 | [0019](0019-running-a-benchmark-on-reserved-cpus.md) | Running a benchmark on reserved CPUs                 | ADR A09                                    |
 | [0020](0020-doing-decided-backlog-work.md)           | Doing decided backlog work                           | ADR A01                                    |
 | [0021](0021-writing-a-test.md)                       | Writing a pgTAP test or an integration probe         | ADR A05, A10                               |
+| [0022](0022-verifying-in-rounds.md)                  | Verifying in rounds                                  | ADR A04, A09, A10                          |
