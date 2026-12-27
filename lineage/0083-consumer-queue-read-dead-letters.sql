@@ -14,7 +14,8 @@
 -- because one event can be a dead letter in many groups (RFC 0053).
 -- An index gives the order of the dead-lettered time in both directions, with no parallel
 -- workers: their start takes longer than the read. Each other column turns sorting and the
--- workers on, and sorts the rows in memory.
+-- workers on, and sorts the rows in memory. The aggregate and the group are sorted before
+-- the read of the log, the root and the event after it.
 CREATE FUNCTION consumer_queue_read_dead_letters (aggregate_filter TEXT DEFAULT NULL, group_filter TEXT DEFAULT NULL, consumer_filter NUMERIC DEFAULT NULL, row_limit INTEGER DEFAULT 100, handled_filter BOOLEAN DEFAULT FALSE, sort_column TEXT DEFAULT 'dead lettered', descending BOOLEAN DEFAULT FALSE)
   RETURNS TABLE
   (
@@ -143,6 +144,19 @@ BEGIN
       filters := filters || ' AND q.consumer_id = $3';
     END IF;
     ordering := sort_key || direction || last_keys;
+    IF sort_column IN ('aggregate', 'consumer group') AND (NOT handled_filter OR aggregate_filter IS NULL OR (consumer_filter IS NOT NULL AND sort_column = 'consumer group')) THEN
+      -- The queue has these columns, so only the rows of the answer read the log. The history of
+      -- an aggregate keeps the join, because without it the plan starts no workers for the
+      -- many rows that it reads.
+      -- With few matching rows, the plan can read an index in the order of the column, such as the
+      -- primary key, until it finds them. This is the whole queue for a consumer, or for an
+      -- aggregate in the order of the group. An expression has no index, so the plan finds the
+      -- rows by the filter and sorts them.
+      IF consumer_filter IS NOT NULL OR (NOT handled_filter AND aggregate_filter IS NOT NULL AND sort_column = 'consumer group') THEN
+        sort_key := 'pg_catalog.concat(' || sort_key || ')';
+      END IF;
+      source := '(SELECT q.* FROM consumer_queues AS q WHERE ' || state_predicate || filters || ' ORDER BY ' || sort_key || direction || last_keys || ' LIMIT $4) AS q';
+    END IF;
   END IF;
   RETURN QUERY EXECUTE 'SELECT q.event_id, q.aggregate, e.root, e.event, e.recorded_at, q.consumer_group_name, q.consumer_id, q.consumer_assigned_queued_event, q.consumer_confirmed_queued_event, q.consumer_dead_lettered_queued_event, q.consumer_handled_queued_event, q.consumer_due_queued_event, q.consumer_deadline_queued_event FROM ' || source || ' INNER JOIN log AS e ON e.event_id = q.event_id WHERE ' || state_predicate || filters || ' ORDER BY ' || ordering || ' LIMIT $4'
     USING normalize_lowercased_text (aggregate_filter), normalize_lowercased_text (group_filter), consumer_filter, row_limit;

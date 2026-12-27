@@ -2,8 +2,8 @@
 
 2026-12-07 to 2026-12-27 · Developer and Claude Code · Outcome: option A built for the admin
 portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
-groups comes first; stage 1 is done, and its index is built (2026-12-27); open item 4 waits for
-stages 2 and 3
+groups comes first; stage 1 is done, and its index is built (2026-12-27); stage 2 is built; open
+item 4 and stage 3 wait for one decision of the developer
 
 ## Problem
 
@@ -54,14 +54,15 @@ letters than one page.
 ## Open items
 
 1. **Handled dead letters.** Done for the dead-lettered time (2026-12-27): see "Built: the history
-   of all groups". The other columns wait for stages 2 and 3.
+   of all groups". For the aggregate and the group, see "Built: the sort by
+   aggregate and group".
 2. **Benchmark.** Done (2026-12-12).
 3. **Parallel workers on the default column.** At 10 million events, the default read starts
    workers and takes 29 ms; without them it takes 1.8 ms. Done (2026-12-27): the dead-lettered time
    has no workers, in the two directions.
 4. **Other columns on the open list.** `root` and `event` are above the upper limit when many
-   dead letters are open. The developer decides (proposal 3). It waits for stages 2 and 3 of
-   "Cross-group history of the handled dead letters".
+   dead letters are open. The developer decides (proposal 3, and the
+   recommendation in "Stage 3: root and event").
 
 ## Benchmark plan (set 2026-12-11, before the run)
 
@@ -934,7 +935,50 @@ The developer accepted the change of item 3, and told Claude Code to proceed wit
 - **Benchmark steps:** `dead-letter-history` and `handled-index-cost` compared copies of the earlier
   routine, so they are removed. The commits `6844f80` and `5ed2574` have them.
 
+### Built: the sort by aggregate and group (stage 2, 2026-12-27)
+
+The queue has the aggregate and the group. Thus the read sorts the queue rows first, and only the
+rows of the answer read the log.
+
+**Method:** one comparison of the routine before and after the change (round 1 of SOP 0022). A local
+container with 4 CPUs and 2 GiB, 10 million events, 50,000 open and 100,000 handled dead letters, a
+row limit of 1,001, and the median of 3 reads after 1 warm-up. Each read stops after 20 s. The two
+versions gave the same rows in each cell where the two finished. The host was not isolated, so only
+large differences are evidence.
+
+Time in ms, with the default workers:
+
+| List    | Filter            | Sort        | Before   | After |
+| ------- | ----------------- | ----------- | -------- | ----- |
+| Open    | A consumer        | Group       | > 20,000 | 29    |
+| Open    | A consumer        | Aggregate   | 149      | 52    |
+| Open    | A large aggregate | Group, down | 6,039    | 132   |
+| Open    | A large group     | Aggregate   | 259      | 23    |
+| Open    | None              | Aggregate   | 118      | 133   |
+| Open    | None              | Group       | 61       | 54    |
+| Handled | A consumer        | Group       | 17,723   | 1,422 |
+| Handled | None              | Group       | 43       | 37    |
+| Handled | None              | Aggregate   | 1,726    | 1,712 |
+
+- **Cause of the slow reads:** the plan read an index in the order of the group until it found the few
+  matching rows. An expression as the sort key prevents this. A first version did it for each open
+  read, and made the reads with no filter slower (118 to 519 ms). Thus only a consumer filter, and an
+  aggregate filter with the order of the group, use it.
+- **The history of an aggregate keeps the join with the log.** Without the join, the plan starts no
+  workers, and the read takes 3.8 s and not 1.8 s.
+- **Still slow:** the handled list by aggregate, 1.7 s with no filter. It needs one more index that
+  each handled dead letter writes. No one asked for this order of the history, so it is not built.
+
+### Stage 3: root and event
+
+A sort by root or event reads the log for each matching dead letter: about 2 s at 50,000 open dead
+letters, and 1 s in a large group. A fast sort needs the root and the event in the queue or in a new
+projection, thus more work for each write or each dead letter.
+
+**Recommendation (Claude Code):** keep the two columns on the open list as they are, and build no
+projection. So many open dead letters are a failure burst, and a wait of 2 s is acceptable then.
+
 ### Decision on the issue
 
 The plan and the results of stage 1 are in this RFC, and the work is in the backlog item
-`dead-letter-sort-bench`. Open items 1 and 3 are done. Open item 4 waits for stages 2 and 3.
+`dead-letter-sort-bench`. Open items 1 and 3 are done. Stage 2 is built. Open item 4 needs a decision.
