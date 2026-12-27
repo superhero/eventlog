@@ -18,18 +18,22 @@ the rounds 1 and 2 (RFC 0076). The levels 2 and 3 run later, on a server with be
 
 - **Never late:** the tests of access rights, of the loss of data, and of the delivery of events. A
   change that touches one of them has these tests in round 1.
+- **A deliberate wait:** we can decide that a feature waits for level 2, or also for level 3, before
+  it goes into the release branch. This is an exception. Write `Release waits: <reason>` in the
+  `Question` of its row in the verification plan. The feature waits, not the release: the other
+  features continue.
 - **Not late:** a measurement that decides what to build. Do it in round 1, as short as the
   decision permits. When two designs are too near for a short run, take the simpler one.
 
 ## Branches
 
-| Branch              | Starts from                                        | Goes to                            |
-| ------------------- | -------------------------------------------------- | ---------------------------------- |
-| `main`              |                                                    | It has only what is established    |
-| `release/{version}` | `main`                                             | `main`, when the version is done   |
-| `feature/{foo}`     | `main`, or the feature that it needs               | The release branch, after level 1  |
-| `patch/{foo}`       | The open release branch, or `main` if none is open | The release branch, after level 1  |
-| `qa/{foo}/lvl_{n}`  | The commit that waits for the check of the level   | Nowhere: delete it after the check |
+| Branch              | Starts from                                        | Goes to                                         |
+| ------------------- | -------------------------------------------------- | ----------------------------------------------- |
+| `main`              |                                                    | Only released versions that passed `make check` |
+| `release/{version}` | `main`                                             | `main`, when the version is done                |
+| `feature/{foo}`     | `main`, or the feature that it needs               | The release branch, after level 1               |
+| `patch/{foo}`       | The open release branch, or `main` if none is open | The release branch, after level 1               |
+| `qa/{foo}/lvl_{n}`  | The commit that waits for the check of the level   | Nowhere: delete it after the check              |
 
 - `{foo}` is the same name in all branches of one change.
 - A `qa` branch that exists is a check that waits. `git branch --list 'qa/*/lvl_1'` shows level 1.
@@ -72,7 +76,7 @@ A push of any branch needs the developer (AGENTS.md).
    the same content as the last commit that passed `make check`.
 
 6. **Finish the version:** merge the release branch into `main` with `git merge --no-ff`, and delete
-   the release branch.
+   the release branch. The levels 2 and 3 of its features can still be open.
 7. **Do the levels 2 and 3** when the server is available, on `qa/{foo}/lvl_2` and `qa/{foo}/lvl_3`.
    Take the lowest open level first, and the oldest row in a level. A low level has the highest value.
 8. **After each level, decide again:** remove each row that can no longer change what we do. The

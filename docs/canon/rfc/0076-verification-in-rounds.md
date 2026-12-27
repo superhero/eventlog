@@ -29,12 +29,15 @@ decision needed no more. The runs of the exact costs took more than four hours.
    finding from them.
 5. **The rounds 3 and 4 run on a server** that is available for some hours of a day. It isolates the
    runs better than the workstation.
-6. **`main` has only what is established.** Each version has its own release branch, which goes into
-   `main` when the version is done. A feature always starts from `main`.
+6. **`main` has only released versions that passed `make check`.** Each version has its own release
+   branch, which goes into `main` when the version is done. A feature always starts from `main`.
 7. **A feature is rebased on the latest release branch before its merge.** Then two features that
    depend on each other can be in one release, and a patch that came first stays in it.
 8. **The names of the branches:** `feature/{foo}`, `patch/{foo}` and `qa/{foo}/lvl_{1|2|3}`. Level 1
    is round 2, level 2 is round 3, and level 3 is round 4.
+
+9. **A release does not wait for the levels 2 and 3,** but we can decide that a feature waits for
+   them before it goes into the release. This is an exception, with a reason.
 
 ## Choices of Claude Code
 
