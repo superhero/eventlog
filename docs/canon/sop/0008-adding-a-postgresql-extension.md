@@ -20,7 +20,10 @@ recorded reason.
    - contrib extensions are already present;
    - packaged extensions are installed in the stage matching the scope: runtime for
      deployed, `qa` for QA only;
-   - extensions without a package are compiled in a build stage, as plv8 is.
+   - extensions without a package are compiled in a build stage, as plv8 is;
+   - an extension that is not accepted yet gets a Dockerfile of its own on top of the QA image, as
+     `qa/Dockerfile.hint-plan`. So it cannot enter the other images, and the benchmark seeds stay
+     valid (RFC 0040).
 5. **Configure it in the image** if it needs preloading or settings, so every new cluster
    (Compose, QA, benchmarks) gets the same values. Record the matching RDS parameter group
    values in the RFC.
