@@ -54,7 +54,7 @@ try
     check(checkSettings);
     check(() => markdown());
     check(checkBacklog);
-    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js', 'qa/due-drain.test.js', 'qa/backlog.test.js', 'qa/reservation.test.js', 'qa/plv8-threads.test.js', 'qa/plv8-memory.test.js', 'qa/pacer-tries.test.js', 'qa/capacity-open.test.js', 'qa/capacity-prefetch.test.js', 'qa/instrument-cost.test.js', 'qa/job-interval.test.js', 'qa/pace-window.test.js', 'qa/dead-letter-history.test.js', 'qa/latency-core.test.js', 'qa/latency-class.test.js', 'qa/idle-commit.test.js']));
+    check(() => run('node', ['--test', 'qa/capacity-core.test.js', 'qa/settings.test.js', 'qa/server-log.test.js', 'qa/environment.test.js', 'qa/due-drain.test.js', 'qa/backlog.test.js', 'qa/reservation.test.js', 'qa/plv8-threads.test.js', 'qa/plv8-memory.test.js', 'qa/pacer-tries.test.js', 'qa/capacity-open.test.js', 'qa/capacity-prefetch.test.js', 'qa/instrument-cost.test.js', 'qa/job-interval.test.js', 'qa/pace-window.test.js', 'qa/dead-letter-history.test.js', 'qa/handled-index-cost.test.js', 'qa/latency-core.test.js', 'qa/latency-class.test.js', 'qa/idle-commit.test.js']));
     if (failed) throw new Error('Static checks failed');
   }
   if (stage !== 'static')

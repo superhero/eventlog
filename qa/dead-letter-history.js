@@ -19,7 +19,7 @@ export const LIMITS = { controlLow: 0.98, controlHigh: 1.02, intervalWidth: 0.04
 export const INDEX_2 = 'qa_micro_dl_handled_time_2';
 export const INDEX_3 = 'qa_micro_dl_handled_time_3';
 const HANDLED = 'consumer_queues_dead_letters_handled';
-const BENCH_INDEXES = {
+export const BENCH_INDEXES = {
   [INDEX_2]: `CREATE INDEX ${INDEX_2} ON consumer_queues (consumer_dead_lettered_queued_event, event_id)
 WHERE
   consumer_handled_queued_event IS NOT NULL AND consumer_dead_lettered_queued_event IS NOT NULL;`,

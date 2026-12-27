@@ -629,8 +629,8 @@ The text below is the revised plan. "Revision of the plan" gives each change and
     target. `make help` and SOP 0006 get the step.
 - **S10. Write cost** of an index, only when an index design is fit in runs a and b. A part
   in the form of the step `group-indexes`: the index is created and dropped between the
-  rounds, with a control index that has no entry, and the endings finalized, dead-lettered
-  and handled. Its method goes into this RFC before its run.
+  rounds, with a control, and the endings finalized, dead-lettered and handled. Its method is in
+  "Method of S10".
 - **S11. Record.** The results, both verdicts, the process times and the observed resources
   go into this RFC. Then the method of stage 2 is set here, or the developer decides.
 
@@ -820,6 +820,61 @@ descending order has the same verdict in each cell.
   index that starts with the aggregate is not measured.
 - **Item 3:** proposal (Claude Code): the time order runs without workers in the two directions, on
   the open list and on the handled list.
+
+#### Method of S10, the write cost of the index (set 2026-12-27, before any run)
+
+Claude Code set the method and the limits. The developer did not review them.
+
+**Step.** `handled-index-cost` in `qa/microbench.js`, only with `STEP`. The code and the rules are in
+`qa/handled-index-cost.js`.
+
+- **Seed:** one group with 100,000 finalized events and 100,000 handled dead letters, as many handled
+  rows as at size 10 of `dead-letter-history`. The jobs of pg_cron are paused, and autovacuum is off.
+- **Item:** one queued event, with each call in its own transaction: the publication, the
+  confirmation, and the ending. The ending `handled` is a dead letter, and then the call that marks
+  it as handled. Only this ending adds an entry to the index. The commits wait for no flush of
+  the WAL.
+- **Designs:** `without` (the lineage), `control` (the same again), `index2` and `index3` (the two
+  indexes of S3).
+- **The same DDL before each round:** `without` and `control` create the index with three keys and
+  drop it before the round. The first text of S10 had a control index with no entry. That index hides
+  the cost of the test of a predicate on each change of a queue row, and a new index has this cost
+  in each ending.
+- **Rounds:** 4 warm-up rounds and 40 measured rounds of 400 items, for each ending and design, in a
+  balanced order. Each round starts with a vacuum of the queue.
+- **Record:** the time of each call, the WAL of each item, and the size of the index. The WAL does not
+  depend on the load of the host. At the end, the step counts the rows of each ending, and stops
+  with an error if a round did less work.
+
+| ID  | Rule                                                                                                                                                                                                  |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1  | An ending is valid when the median ratio of its control is from 0.98 to 1.02, the 95 % interval of that median is at most 0.04 wide, and no round is throttled. The report has no environment problem |
+| W2  | Upper limit, `finalized` (each event that succeeds): the median ratio of the item over `without` is at most 1.03                                                                                      |
+| W3  | Upper limit, `dead_lettered` (a burst of failures): at most 1.03                                                                                                                                      |
+| W4  | Upper limit, `handled` (one call for each dead letter that a service or a person handled): at most 1.10                                                                                               |
+| W5  | An index is fit when it passes W2, W3 and W4 in two valid runs. When a verdict is different in the two runs, or an ending is not valid, one run c decides                                             |
+| W6  | When the two indexes are fit, the reads and the size decide between them. When none is fit, option A goes to the developer                                                                            |
+
+The value 1.03 is the limit of L2 in RFC 0069 for a cost that each event pays. The value 1.10 is
+higher, because this ending is rare and does not decide the throughput of the queue.
+
+**Not measured by S10:** more than one session, and a replay. A replay makes the same change of the
+row for each event, so its cost has the same causes.
+
+**Commands,** with the CPU reservation of SOP 0019, `alone`, and the same commit for each run:
+
+```sh
+node .agents/qa/swarm.js micro handled-index-cost rfc0053-index-cost-a \
+  --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 90
+node .agents/qa/swarm.js micro handled-index-cost rfc0053-index-cost-b \
+  --cpuset 4-6 --cgroup-parent bench.slice --max-load 8 --timeout 90
+```
+
+The local form is `make bench-micro STEP=handled-index-cost CPUSET=4-6 CGROUP_PARENT=bench.slice`.
+Estimate: about 25 minutes for each run. One local run took 21 minutes, with other load on the
+workstation. It is not evidence for the times: two of its three controls are not valid. The counts of
+the rows are correct. The WAL of an item with an index is at most 0.2 % from the reference when the
+event ends finalized or dead-lettered, and 1.0 to 1.4 % more when it ends handled.
 
 ### Decision on the issue
 
