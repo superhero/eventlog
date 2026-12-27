@@ -166,12 +166,25 @@ When('the administrator reads the projections in an open transaction', async (wo
   await world.attempt(() => sdk.catalogReadProjections(reader));
 });
 
+// Another session, for example autovacuum, can add a page between two reads. So the read of the SDK
+// stands between two equal reads of the partitions, in the open transaction of the reader.
 Then('the size of the projection {string} is the size of all its partitions', async (world: SdkWorld, name: string) =>
 {
-  const summary = world.result<sdk.ProjectionSummary[]>().find(projection => projection.name === name);
-  const { rows: [expected] } = await (await world.as('owner')).query<{ bytes: string; partitions: string }>('SELECT pg_catalog.sum(pg_catalog.pg_total_relation_size(t.relid)) AS bytes, pg_catalog.count(*) FILTER (WHERE t.isleaf) AS partitions FROM pg_catalog.pg_partition_tree($1::pg_catalog.regclass) AS t', [name]);
-  assert.ok(Number(expected?.partitions) > 0, 'the projection has partitions');
-  assert.equal(summary?.bytes, Number(expected?.bytes));
+  const [owner, reader] = [await world.as('owner'), await world.as('administrator')];
+  const measure = async () => (await owner.query<{ bytes: string; partitions: string }>('SELECT pg_catalog.sum(pg_catalog.pg_total_relation_size(t.relid)) AS bytes, pg_catalog.count(*) FILTER (WHERE t.isleaf) AS partitions FROM pg_catalog.pg_partition_tree($1::pg_catalog.regclass) AS t', [name])).rows[0];
+  const reads: unknown[] = [];
+  for (let attempt = 0; attempt < 20; attempt++)
+  {
+    const before = await measure();
+    const summary = (await sdk.catalogReadProjections(reader)).find(projection => projection.name === name);
+    const after = await measure();
+    assert.ok(Number(after?.partitions) > 0, 'the projection has partitions');
+    reads.push([before?.bytes, summary?.bytes, after?.bytes]);
+    if (before?.bytes !== after?.bytes) continue;
+    assert.equal(summary?.bytes, Number(after?.bytes));
+    return;
+  }
+  assert.fail(`the partitions changed in each read: ${JSON.stringify(reads)}`);
 });
 
 Then('that transaction holds no lock on a partition of an aggregate', async (world: SdkWorld) =>
