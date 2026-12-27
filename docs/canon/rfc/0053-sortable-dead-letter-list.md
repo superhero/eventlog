@@ -1,9 +1,10 @@
 # RFC 0053: Sortable dead letter list
 
-2026-12-07 to 2026-12-26 · Developer and Claude Code · Outcome: option A built for the admin
+2026-12-07 to 2026-12-27 · Developer and Claude Code · Outcome: option A built for the admin
 portal (RFC 0051), benchmark done (2026-12-12). Issue #29 (2026-12-21): the history of all
-groups comes first; the plan of stage 1 was revised before its first run (2026-12-26), not run;
-open items 1, 3 and 4 wait for the evidence and the developer
+groups comes first; stage 1 has two valid runs (2026-12-27): an index makes the timeline possible,
+but not with a sparse aggregate; its write cost is next; open items 1, 3 and 4 wait for the
+developer
 
 ## Problem
 
@@ -59,7 +60,7 @@ letters than one page.
 2. **Benchmark.** Done (2026-12-12).
 3. **Parallel workers on the default column.** At 10 million events, the default read starts
    workers and takes 29 ms; without them it takes 1.8 ms. The developer decides (proposal 2).
-   The descending order without workers is not measured.
+   Stage 1 measured the descending order without workers: 2.1 to 2.7 ms.
 4. **Other columns on the open list.** `root` and `event` are above the upper limit when many
    dead letters are open. The developer decides (proposal 3). It waits for stages 2 and 3 of
    "Cross-group history of the handled dead letters".
@@ -496,7 +497,7 @@ lineage.
 
 Each later stage gets its method in this RFC before its run.
 
-### Benchmark plan of stage 1 (set 2026-12-21, revised 2026-12-26 before any run; not run)
+### Benchmark plan of stage 1 (set 2026-12-21, revised 2026-12-26 before any run)
 
 The text below is the revised plan. "Revision of the plan" gives each change and its reason.
 
@@ -752,7 +753,76 @@ environment problem.
 - **Then:** the smoke runs again, as `rfc0053-history-smoke2`, with the commit of the change. Run a
   starts only when its gate passes.
 
+#### Results of runs a and b (2026-12-27)
+
+| Run                      | Receipt    | Size | Time   | Gate, lines 1 to 4 | Control medians |
+| ------------------------ | ---------- | ---- | ------ | ------------------ | --------------- |
+| `rfc0053-history-smoke2` | `1fc65dc5` | 1    | 57 min | pass               | 0.995 to 1.001  |
+| `rfc0053-history-a`      | `106959ee` | 10   | 69 min | pass               | 0.995 to 1.006  |
+| `rfc0053-history-b`      | `9d33d110` | 10   | 77 min | pass               | 0.995 to 1.008  |
+
+All three runs have the commit `6844f80`, the label `alone` and no environment problem. The smoke
+also passes line 5 (57 + 60 minutes). In runs a and b, all 11 cells are valid, no design has a
+throttled round, and each design has the same verdict in the two runs. So there is no run c. The
+upper limit is 58.8 ms in run a and 58.4 ms in run b, so the fixed limit of 57.8 ms decides. Each
+design has the same verdict with both limits.
+
+**Handled list with no group filter, size 10.** Median in ms, run a / run b, ascending. The
+descending order has the same verdict in each cell.
+
+| Design               | No filter     | Large aggregate | Small aggregate |
+| -------------------- | ------------- | --------------- | --------------- |
+| Built read           | 1,652 / 1,633 | 855 / 837       | 525 / 835       |
+| `index2_incremental` | 2.13 / 2.12   | 2.58 / 2.57     | 75.8 / 1,091    |
+| `index3`             | 28.6 / 28.6   | 29.5 / 29.3     | 90.6 / 630      |
+| `index3_serial`      | 2.05 / 2.04   | 2.54 / 2.52     | 76.3 / 1,092    |
+| `merge`              | 14.1 / 13.8   | 179 / 175       | not timed       |
+| **Fit**              | all four      | the index forms | none            |
+
+- **F1 is confirmed.** In the cells with ties, `total_order_equal` is false for the built read, for
+  `index2_ties` and for the built designs of the open list. In `handled_none`, one of the reference
+  and the control has the total order in run b, and they are the same call. Each design with the
+  group key has the total order. So the order needs the group key, and `index2_ties`, the proposal
+  of the issue as written, is not a form.
+- **The timeline is possible with an index.** Each index form is fit with no filter and with the
+  large aggregate. S10 is next.
+- **`merge` is fit with no filter only.** With the large aggregate, a call takes 170 to 179 ms.
+  In the calls that captured the plan, the JIT compiler took 105 to 120 ms.
+- **No form is fit with the small aggregate.** Each index form reads about 36,000 blocks (280 MB)
+  to find 1,001 rows of the aggregate, and removes about 30,800 rows by the filter. In run b, the
+  ascending index forms took 1.09 s, slower than the built read. The plans are the
+  same as in run a, the two serial forms read the same blocks, and most of the blocks are not in
+  `shared_buffers`. The probable cause is that the page cache of the container did not keep these
+  blocks in run b: that run read 73 GB more from the disk (507 GB against 434 GB). The verdict does
+  not depend on it, because 75.8 ms is also above the limit.
+- **The index does not make the built reads worse.** With a group filter, `index3` has the same
+  index, no sort and the same verdict as the built read. In the two cells with a small group it is
+  1.6 to 3.7 % slower (at most 0.08 ms).
+- **Open item 3, the descending order without workers:** 2.1 to 2.7 ms, against 28.6 to 30.0 ms with
+  workers, in each cell where the built read starts workers. In `open_small_group`, the built read
+  took 2.1 ms with no worker in run a, and 28.5 ms with one worker in run b. The code and the seed
+  are the same, so the planner can change this read after an `ANALYZE`. The read without workers is
+  2.2 ms or less in both runs.
+- **The total order on the open list costs no measurable time.** The median of each
+  `total_incremental*` design is at most 1.4 % from the built design of the same direction.
+- **Size of the indexes at 100,012 handled rows:** two keys 3.2 MB, three keys 4.1 MB, and the index
+  of `lineage/0147` 6.6 MB. Each build took less than 1 s.
+
+**Limits of this evidence.** The seed has 10 groups, one shape of the aggregates and one server with
+1 GiB of RAM. The reads run on a queue with no writes.
+
+**For the developer, after S10:**
+
+- **Item 1:** the timeline of all groups is possible with one more index. By the table above, the
+  developer decides if the timeline permits the aggregate filter without a group, because a sparse
+  aggregate is not fit. Proposal (Claude Code): an index form without workers, with the aggregate
+  filter only together with a group filter. S10 compares the write cost of the two indexes. An
+  index that starts with the aggregate is not measured.
+- **Item 3:** proposal (Claude Code): the time order runs without workers in the two directions, on
+  the open list and on the handled list.
+
 ### Decision on the issue
 
-The plan is in this RFC, and the work is in the backlog item `dead-letter-sort-bench`. Open
-items 1, 3 and 4 wait for the evidence of the stages and for the developer.
+The plan and the results of the reads are in this RFC, and the work is in the backlog item
+`dead-letter-sort-bench`. Open items 1, 3 and 4 wait for the evidence of the stages and for the
+developer.
