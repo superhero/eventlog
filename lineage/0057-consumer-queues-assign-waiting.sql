@@ -24,8 +24,8 @@
 -- Recovered work keeps its place in the event order, so it is waiting work like any other.
 -- Its notification gives the attempt number (RFC 0057).
 -- A paced group gets at most its pace of assignments in any window (RFC 0035). The clock is
--- clock_timestamp(), or the step's clock, which a test sets. Only the step passes a clock, and
--- only the step assigns due work.
+-- clock_timestamp(), or the step's clock, which a test sets. The step assigns due work, and so
+-- does a transition that frees capacity. A publication does not.
 -- The limits of a group are read after the closure, which frees slots, and under the group
 -- lock, so concurrent calls cannot give the same slot two times (RFC 0069). The limits of the
 -- whole group reduce the allowance, together with the pace. The limits of each consumer decide which
@@ -55,6 +55,13 @@ DECLARE
   due_batch NUMERIC[];
   due_batch_at TIMESTAMPTZ[];
   due_batch_size CONSTANT INTEGER := 100;
+  -- The step fills all free consumers, so it reads a batch. A transition usually frees one
+  -- consumer, so it reads one row at a time.
+  due_read_size CONSTANT INTEGER := CASE WHEN clock IS NULL THEN
+    1
+  ELSE
+    due_batch_size
+  END;
   due_position INTEGER;
   -- The due time and the event ID of the last row of the previous batch: the next batch
   -- starts after them.
@@ -80,6 +87,9 @@ DECLARE
   -- The unfinished work of the group before the choices of this call, at least up to its limit.
   -- Null when group_unfinished is not set, or when no work waits.
   held BIGINT;
+  -- The clock of this visit of the group: the clock of the step, or the time under the group
+  -- lock when a transition frees capacity and due work waits. Else null.
+  due_clock TIMESTAMPTZ;
   -- True when the limits of each consumer can decide the choice.
   limited_choice BOOLEAN;
 BEGIN
@@ -106,6 +116,20 @@ BEGIN
     due_position := 1;
     due_after_at := '-infinity';
     due_after := 0;
+    due_clock := clock;
+    IF clock IS NULL AND NOT consumer_first THEN
+      -- A transition that frees capacity also assigns the due work whose time has passed, so a
+      -- free consumer does not wait for the next round of the pacer (RFC 0035, design C1). One
+      -- probe of the due index finds that a group has no such work.
+      IF EXISTS
+      (
+        SELECT
+        FROM
+          consumer_queues_next_due (group_name, pg_catalog.clock_timestamp(), '-infinity', 0, 1)
+      ) THEN
+        due_clock := pg_catalog.clock_timestamp();
+      END IF;
+    END IF;
     -- Consumers whose connection closed get no work (RFC 0026).
     closed_consumers := consumer_queues_release_closed (group_name);
     chosen_consumers := closed_consumers;
@@ -152,7 +176,7 @@ BEGIN
         FROM
           pg_catalog.unnest(paced.pace_assigned) AS stored (assigned_at)
         WHERE
-          stored.assigned_at > COALESCE(clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
+          stored.assigned_at > COALESCE(due_clock, pg_catalog.clock_timestamp()) - pg_catalog.make_interval(secs => paced.pace_seconds)
       ) INTO allowance;
     -- A group without a row has no limits. A row is updated before the queue is counted, for the
     -- same reason as the pace: each call that can fill a slot updates the row, so an old snapshot
@@ -177,7 +201,7 @@ BEGIN
       -- The counts are not necessary when no work waits, as after most confirmations. LEAST
       -- leaves out a null, so a limit that is not set changes nothing. The unconfirmed work is
       -- counted one time, up to the larger of its two limits.
-      IF consumer_first OR clock IS NOT NULL OR consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
+      IF consumer_first OR due_clock IS NOT NULL OR consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
         IF COALESCE(limits.limit_group_unconfirmed, limits.limit_group_unfinished) IS NOT NULL THEN
           SELECT
             LEAST (allowance, limits.limit_group_unconfirmed - counted.unconfirmed, limits.limit_group_unfinished - counted.unconfirmed - counted.ongoing),
@@ -203,8 +227,8 @@ BEGIN
         EXIT WHEN selected IS NULL;
       END IF;
       waiting := NULL;
-      IF clock IS NULL THEN
-        -- Work with a due time waits for the step, even after its time, so the live path
+      IF due_clock IS NULL THEN
+        -- No due work whose time has passed waits, or this is a publication, so the live path
         -- reads one partial index (RFC 0035). A deadline is the latest time work may be
         -- assigned, so work past it waits for the step to expire it. The choice is stored as
         -- an event, so the clock is read only here, never in a replay (ADR B02).
@@ -221,18 +245,18 @@ BEGIN
         -- part reads its own partial index. Work past its deadline is not assigned: the step
         -- expires it, also work released since. The first part reads the waiting index as the
         -- live path does.
-        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, clock);
+        waiting := consumer_queues_next_waiting (group_name, chosen_events, 'Infinity'::NUMERIC, due_clock);
         -- The due index is in the order of the due times, and the step assigns due work in
-        -- that order (RFC 0062). So the read takes the first 100 rows of the index and stops:
+        -- that order (RFC 0062). So the read takes the first rows of the index and stops:
         -- it does not grow with the due work, and it reads no work that is not due yet. It is
         -- read again only when a full batch is used up, after the last row of the batch.
-        IF due_batch IS NULL OR (due_position > pg_catalog.cardinality(due_batch) AND pg_catalog.cardinality(due_batch) = due_batch_size) THEN
+        IF due_batch IS NULL OR (due_position > pg_catalog.cardinality(due_batch) AND pg_catalog.cardinality(due_batch) = due_read_size) THEN
           SELECT
             COALESCE(pg_catalog.array_agg(batch.due_event_id ORDER BY batch.due_at, batch.due_event_id), '{}'::NUMERIC[]),
             COALESCE(pg_catalog.array_agg(batch.due_at ORDER BY batch.due_at, batch.due_event_id), '{}'::TIMESTAMPTZ[]) INTO due_batch,
             due_batch_at
           FROM
-            consumer_queues_next_due (group_name, clock, due_after_at, due_after, due_batch_size) AS batch;
+            consumer_queues_next_due (group_name, due_clock, due_after_at, due_after, due_read_size) AS batch;
           due_position := 1;
           IF pg_catalog.cardinality(due_batch) > 0 THEN
             due_after_at := due_batch_at[pg_catalog.cardinality(due_batch)];

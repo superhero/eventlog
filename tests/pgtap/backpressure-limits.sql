@@ -530,7 +530,7 @@ SELECT
 CALL consumer_queues_step ('qa-both', pg_catalog.clock_timestamp() + INTERVAL '61 seconds');
 SELECT
   IS (pg_temp.qa_state ('qa-both'), 'f3 a4 -', 'with a free slot and an expired window, the step assigns one event');
--- Due work waits for a slot too, and only the step assigns it.
+-- Due work waits for a slot too.
 CALL pg_temp.qa_group ('qa-due', 'DLQ_RECOVERY');
 SELECT
   pg_temp.qa_limit ('qa-due', '{"group_unfinished": 1}');

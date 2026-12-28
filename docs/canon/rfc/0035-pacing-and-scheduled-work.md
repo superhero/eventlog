@@ -1657,9 +1657,34 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
   file refaults), with no OOM kill. I/O: 6.05 GB written, 8.7 s of I/O pressure.
 - **AI work:** unknown.
 
+### Design C1, built and measured (2026-12-28)
+
+The method is shorter than the evidence plan (RFC 0076): one design in the lineage, on the branch
+`feature/event-driven-pacer`, against the release branch, with 1,000 due events.
+
+- **Design:** in `consumer_queues_assign_waiting`, a call with no clock that is not a publication
+  probes the due index under the group lock. When due work whose time has passed waits, the call uses
+  the time as its clock. So a confirmation, a registration and each other transition that frees
+  capacity assigns it. The window, the limits and the deadline have the same checks as in the step.
+- **Measured** with `due-drain-pacer` on the workstation, not isolated, so only large differences
+  count. Each cell was valid by the rows of part B.
+
+  | Cell    | Repeats | Release branch | C1     | C1, one row in each read |
+  | ------- | ------- | -------------- | ------ | ------------------------ |
+  | 1000x1  | 3       | 111.0 s        | 10.3 s | 10.1 s                   |
+  | 1000x10 | 1       | 12.4 s         | 9.7 s  | 9.5 s                    |
+
+- **One row in each read:** a transition usually frees one consumer. The time is the same, and the
+  due index gives about 40 % fewer entries.
+- **Checks:** pgTAP `due-work` for the order, the deadline, the due time and a full window. The probe
+  `due-drain-live` for four consumers and the pacer job at the same time: 60 events, each with one
+  assignment, and at most 10 in each second with a pace of 10.
+- **Not solved by C1:** work that becomes due while a consumer is already free waits for the pacer,
+  also in the pause between two runs (issue #32).
+
 ### Open for the developer
 
-- The design, after the evidence.
+- The design: C1 is recommended. Its merge also changes ADR E04 and decision 4 of RFC 0062.
 - The runs of 2026-12-12 and 2026-12-13. **Decided by Claude Code (2026-12-24)**, because the
   developer delegated the questions that need no input of the developer: part B is accepted.
   Part A stays as history, because RFC 0062 replaced its read. The developer did not review

@@ -137,14 +137,27 @@ Feature: Pacing and due work
       And its queue row has the due time
 
     @pgtap:due-work
-    Scenario: Only the step assigns due work
+    Scenario: A consumer that becomes free gets due work whose time has passed
       Given due work whose time has passed waits in group "qa-due"
-      When an event without a due time is published, and a consumer registers
+      When an event without a due time is published
       Then the event without a due time is assigned at once, and the due work still waits
-      When the step runs with the current clock
+      When a consumer registers
       Then the due work is assigned, and work due in 1 hour waits
+      When the step runs with the current clock
+      Then work due in 1 hour still waits
       When the step runs with a clock 90 minutes later
       Then the work due in 1 hour is assigned
+
+    @pgtap:due-work
+    Scenario: A confirmation gives the next due work, within the pace and before its deadline
+      Given group "qa-due-free" has one consumer, a pace of 3 events in 60 seconds, and 3 due events whose time has passed
+      And one more due event is past its deadline, and one is due in 1 hour
+      When the consumer confirms its work two times
+      Then it gets the oldest due event, and then the next one
+      When it confirms again, and the window is full
+      Then no due event is assigned
+      When the step runs with a clock 61 seconds later
+      Then the third due event is assigned
 
     @pgtap:due-work
     Scenario: The step assigns the older due work before newer work within the pace
@@ -307,6 +320,14 @@ Feature: Pacing and due work
       And each published run expires after its deadline
       When the publisher removes the schedule
       Then the schedule is deleted, and the three runs stay
+
+    @qa:due-drain-live
+    Scenario: Confirmations and the pacer job share the window of a paced group
+      Given group "qa-due-live" is paced at 10 events in 1 second, and 60 due events whose time has passed wait
+      When 4 consumers confirm and finalize each event that they get, while the pacer job runs
+      Then each event has one assignment, and no due event stays
+      And no window of 1 second has more than 10 assignments
+      And the consumers and the pacer job each assign a part of the events
 
     @qa:pacer-back-off
     Scenario: A failing group is logged once in a run of the pacer

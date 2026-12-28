@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (46);
+  plan (50);
 -- Work can become due at a time, and expire at a deadline (RFC 0035). The times are stored
 -- in the events in UTC, so a replay reads the same times.
 SELECT
@@ -115,7 +115,7 @@ SELECT
   results_eq ($$SELECT event_id, consumer_due_queued_event, consumer_deadline_queued_event FROM consumer_queue_read_unassigned (group_filter => 'qa-due')$$, $$VALUES (pg_temp.qa_event ('past'), pg_catalog.now() - INTERVAL '1 minute', NULL::TIMESTAMPTZ), (pg_temp.qa_event ('later'), pg_catalog.now() + INTERVAL '1 hour', pg_catalog.now() + INTERVAL '2 hours')$$, 'the unassigned list shows waiting due work with its due time and deadline, also work that is not due yet');
 CALL consumers_register ('qa-due', '1000000000194');
 SELECT
-  results_eq ($$SELECT pg_temp.qa_owner ('past')$$, ARRAY[NULL]::NUMERIC[], 'a registration does not assign due work');
+  results_eq ($$SELECT pg_temp.qa_owner ('past'), pg_temp.qa_owner ('later')$$, $$VALUES ('1000000000194'::NUMERIC, NULL::NUMERIC)$$, 'a registration assigns due work whose time has passed, and not work that is not due');
 CALL consumer_queues_step ('qa-due', pg_catalog.clock_timestamp());
 SELECT
   results_eq ($$SELECT pg_temp.qa_owner ('past'), pg_temp.qa_owner ('later')$$, $$VALUES ('1000000000194'::NUMERIC, NULL::NUMERIC)$$, 'the step assigns due work whose time has passed, and not work that is not due');
@@ -216,6 +216,43 @@ CALL log_insert ('system consumer coordination', 'qa-due-merge', 'consumer group
 CALL consumer_queues_step ('qa-due-merge', pg_catalog.clock_timestamp() + INTERVAL '30 minutes');
 SELECT
   results_eq ($$SELECT d.label, q.consumer_id IS NOT NULL FROM qa_due AS d JOIN consumer_queues AS q USING (event_id) WHERE q.consumer_group_name = 'qa-due-merge' AND d.label LIKE 'merge _' ORDER BY d.label$$, $$VALUES ('merge A', TRUE), ('merge B', FALSE), ('merge C', TRUE), ('merge W', TRUE)$$, 'the step takes the work that became assignable first: due work at its due time, waiting work at the time of its event');
+-- A confirmation frees its consumer, which gets the oldest due work whose time has passed, one
+-- event at a time (RFC 0035, design C1). It gets no work past its deadline, no work that is not
+-- due yet, and no work when the window of the pace is full.
+CALL log_insert ('system consumer coordination', 'qa-due-free', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-due-free","aggregate":"qa-due","event":"created","version":"1.0"}'::JSONB);
+CALL log_insert ('system consumer coordination', 'qa-due-free', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-due-free","events":3,"seconds":60}'::JSONB);
+CALL consumers_register ('qa-due-free', '1000000000193');
+CALL pg_temp.qa_publish ('free fill', NULL);
+CALL pg_temp.qa_publish ('free late', pg_catalog.now() - INTERVAL '9 minutes', pg_catalog.now() - INTERVAL '8 minutes');
+CALL pg_temp.qa_publish ('free 2', pg_catalog.now() - INTERVAL '2 minutes');
+CALL pg_temp.qa_publish ('free 1', pg_catalog.now() - INTERVAL '3 minutes');
+CALL pg_temp.qa_publish ('free 3', pg_catalog.now() - INTERVAL '1 minute');
+CALL pg_temp.qa_publish ('free future', pg_catalog.now() + INTERVAL '1 hour');
+CREATE FUNCTION pg_temp.qa_free ()
+  RETURNS TEXT
+  LANGUAGE sql
+  AS $$
+  SELECT
+    pg_catalog.string_agg(d.label, ', ' ORDER BY d.label)
+  FROM
+    qa_due AS d
+    JOIN consumer_queues AS q USING (event_id)
+  WHERE
+    q.consumer_group_name = 'qa-due-free'
+    AND q.consumer_id IS NOT NULL;
+$$;
+CALL consumers_confirm ('qa-due-free', '1000000000193', pg_temp.qa_event ('free fill'));
+SELECT
+  results_eq ($$SELECT pg_temp.qa_free ()$$, ARRAY['free 1, free fill'], 'a confirmation gives the free consumer the oldest due work, and no work past its deadline');
+CALL consumers_confirm ('qa-due-free', '1000000000193', pg_temp.qa_event ('free 1'));
+SELECT
+  results_eq ($$SELECT pg_temp.qa_free ()$$, ARRAY['free 1, free 2, free fill'], 'the next confirmation gives the next due work');
+CALL consumers_confirm ('qa-due-free', '1000000000193', pg_temp.qa_event ('free 2'));
+SELECT
+  results_eq ($$SELECT pg_temp.qa_free ()$$, ARRAY['free 1, free 2, free fill'], 'a confirmation assigns no due work when the window of the pace is full');
+CALL consumer_queues_step ('qa-due-free', pg_catalog.clock_timestamp() + INTERVAL '61 seconds');
+SELECT
+  results_eq ($$SELECT pg_temp.qa_free ()$$, ARRAY['free 1, free 2, free 3, free fill'], 'the step assigns the due work that the full window held back');
 -- Two rows with the same due time: the lower event ID goes first.
 CALL log_insert ('system consumer coordination', 'qa-due-tie', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-due-tie","aggregate":"qa-due","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-due-tie', 'consumer group paced', '1.0', '{"consumer_group_name":"qa-due-tie","events":1,"seconds":60}'::JSONB);

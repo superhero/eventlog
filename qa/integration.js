@@ -21,6 +21,7 @@ import { validateDeadLetterLock, validateDeadLetterSnapshot } from './dead-lette
 import { validatePaceSnapshot } from './pace-snapshot.js';
 import { validateBackpressureLimits } from './backpressure-limits.js';
 import { validatePacer } from './pacer.js';
+import { validateDueDrainLive } from './due-drain-live.js';
 import { validatePacerBackOff } from './pacer-back-off.js';
 import { validatePacerFailingSchedule } from './pacer-failing-schedule.js';
 import { validateValidatorCacheKey } from './validator-cache-key.js';
@@ -51,6 +52,7 @@ const probes = [
   ['pace-snapshot', (client, network, uri) => validatePaceSnapshot(client, uri)],
   ['backpressure-limits', (client, network, uri) => validateBackpressureLimits(client, uri)],
   ['pacer', (client, network, uri) => validatePacer(client, uri)],
+  ['due-drain-live', (client, network, uri) => validateDueDrainLive(client, uri)],
   ['pacer-back-off', (client, network, uri, container) => validatePacerBackOff(client, uri, container)],
   ['pacer-failing-schedule', (client, network, uri, container) => validatePacerFailingSchedule(client, uri, container)],
   ['validator-cache-key', (client, network, uri) => validateValidatorCacheKey(client, uri)],
