@@ -1290,6 +1290,13 @@ It finds a new plv8 call, but not a growth with another cause. That is a questio
 **Level 2:** one run of 1,000,000 events with the selected solution, and one run each for a client
 that holds its connection, for batches, for several groups and for a slow handler.
 
+- **The sessions of the step:** each session of `plv8-memory` holds one connection from start to
+  end, so `writer` and `consumer` are the client that holds its connection. `writer_batch` appends
+  batches of 100. `consumer_groups` is one consumer of 5 groups. `consumer_ongoing` is the slow
+  handler: it confirms at once, and has up to 100 events that are confirmed and not finalized.
+- **The test of the test:** the new sessions also run with the original plv8, for 200,000
+  operations. They must show its growth, or they cannot show that a correction removes it.
+
 **Level 3:** the plateau. One session with no renewal, with checkpoints at 250,000, 500,000,
 1,000,000 and 2,000,000 events, then double. It stops when three windows of equal size show no
 growth, or when the growth is still linear after the last checkpoint of the time budget. Then the

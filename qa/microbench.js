@@ -51,17 +51,18 @@ const CPU = cpuQuota(option('--cpu'), CPUSET, databaseLimits.cpu);
 const limits = { ...databaseLimits, memoryGiB: memorySize(option('--memory'), databaseLimits.memoryGiB), cpu: CPU, cpuset: CPUSET, cgroupParent: CGROUP_PARENT };
 // The numbers of consumers of the watcher-loop step (make bench-micro SIZES=...), in ascending
 // order, without duplicates. Each is a positive integer of at most 1000. 0 alone runs only its
-// crash delay.
+// crash delay. The step plv8-memory alone takes at most 4000, for 1,000,000 events of a consumer.
 const sizes = value =>
 {
+  const most = option('--step') === 'plv8-memory' ? 4000 : 1000;
   if (value === null) return [100, 1000];
   if (value.trim() === '0') return [];
   const parts = value.split(',').map(part => part.trim());
   for (const part of parts)
   {
-    if (!/^\d+$/.test(part)) throw new Error(`--sizes: "${part}" is not a number; give positive integers of at most 1000, separated by commas, or 0 alone`);
+    if (!/^\d+$/.test(part)) throw new Error(`--sizes: "${part}" is not a number; give positive integers of at most ${most}, separated by commas, or 0 alone`);
     const size = Number(part);
-    if (size < 1 || size > 1000) throw new Error(`--sizes: ${size} is not from 1 to 1000; give positive integers of at most 1000, or 0 alone`);
+    if (size < 1 || size > most) throw new Error(`--sizes: ${size} is not from 1 to ${most}; give positive integers of at most ${most}, or 0 alone`);
   }
   return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 };
@@ -142,7 +143,7 @@ const QUIET_ROWS = selected.has('instrument-idle') || selected.has('instrument-b
 // The sessions of the plv8-memory step (make bench-micro SESSIONS=...), or null for all.
 const SESSIONS = sessionList(option('--sessions'));
 if (SESSIONS && !selected.has('plv8-memory')) throw new Error('--sessions: only the step plv8-memory has sessions');
-if (selected.has('plv8-memory') && option('--sizes') !== null && SIZES.length !== 1) throw new Error('--sizes: the step plv8-memory takes one number of thousands of operations, from 1 to 1000');
+if (selected.has('plv8-memory') && option('--sizes') !== null && SIZES.length !== 1) throw new Error('--sizes: the step plv8-memory takes one number of thousands of operations, from 1 to 4000');
 // The log sizes of the dead-letter-sort step and the pace-read step, in millions of events (SIZES=...): integers from
 // 1 to 10, in ascending order. A larger size adds newer events to the smaller one.
 const deadLetterSizes = value =>
