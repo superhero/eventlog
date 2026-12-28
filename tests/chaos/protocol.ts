@@ -97,8 +97,8 @@ export const exitFailed = 4;
 export const exitUnregistered = 5;
 
 // The time limit of a run: the wait until the work is done (settle), and the time of the
-// producers. Due work waits for the pacer, whose first run after a start of the database
-// waits for the next minute (SOP 0010, step 6), so the settle limit is two minutes, and more
+// producers. Due work waits for the pacer, whose first run starts some seconds after a start
+// of the database (SOP 0010, step 6). The settle limit is two minutes, and more
 // for a large run. The producer sends each item each 50 ms, and two times after a crash.
 export const settleMilliseconds = (count: number): number => 120_000 + count * 500;
 export const produceMilliseconds = (count: number): number => count * 200;

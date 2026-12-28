@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-labelledby="title desc">
   <title id="title">Pacer and schedules: time decides only in the live path</title>
-  <desc id="desc">Level 2, component 07. A stopwatch: pg_cron starts the pacer each full minute, and a run works in pacer rounds for about 55 seconds. Each round makes the schedule runs and one pacer step for each consumer group. The pacer appends each decision to the chain of the log, so a replay never reads the clock. Two timelines show the assignment due time and a publication schedule with a late run.</desc>
+  <desc id="desc">Level 2, component 07. A stopwatch: pg_cron keeps one run of the pacer active, and a run works in pacer rounds for about 55 seconds. Each round makes the schedule runs and one pacer step for each consumer group. The pacer appends each decision to the chain of the log, so a replay never reads the clock. Two timelines show the assignment due time and a publication schedule with a late run.</desc>
   <style>
     text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #C8CDD2; }
 
@@ -94,9 +94,9 @@
     <text x="1674" y="62" class="tag mid">07 · Pacer and schedules</text>
   </g>
 
-  <!-- The stopwatch: one job run each full minute, about 55 seconds long -->
+  <!-- The stopwatch: one job run after the other, each about 55 seconds long -->
   <g id="stopwatch">
-    <text x="240" y="246" class="tb a07 mid">each full minute</text>
+    <text x="240" y="246" class="tb a07 mid">one run after the other</text>
     <rect class="crown" x="226" y="262" width="28" height="16" rx="4"/>
     <circle class="dial" cx="240" cy="390" r="110"/>
     <path class="run-arc" d="M240 298 A92 92 0 1 1 194 310.3"/>

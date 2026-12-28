@@ -158,9 +158,9 @@ every payload form it can be sent.
      serial profile of the chaos consumer (`tests/chaos/consumer.ts`) is an example. This
      does not make direct statements on the consumer client safe.
 6. **Know the time rules of your group** (ADR E04). The pacer, a system job, applies them
-   about each 100 ms, with a pause of about 5 s once a minute, when the job restarts. After
-   a cluster start, such as a restart or a failover, the first run waits for the next minute
-   boundary, so paced and due work waits up to about 1 minute. Due work whose deadline falls
+   about each 100 ms. One run of the job follows the other without a pause. After
+   a cluster start, such as a restart or a failover, the first run starts some seconds after
+   the server, so paced and due work waits until then. Due work whose deadline falls
    in that wait is expired by the first run, not assigned. Live work is not affected
    (RFC 0035, RFC 0036 OL6).
    - **A pace.** A paced group gets at most `events` assignments in any `seconds`, for

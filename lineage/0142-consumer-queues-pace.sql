@@ -1,9 +1,9 @@
 -- event: procedure created
 -- name: consumer_queues_pace
--- The pacer: the system job runs it each minute, and it loops for the seconds of the setting
+-- The pacer: the system job keeps one run active, which loops for the seconds of the setting
 -- pacer.run_length_seconds, 55 by default (RFC 0035, RFC 0058). A run reads it at its start.
--- One connection each minute, not each second, so a busy pacer appends at most one
--- "connection registered" each minute. The connection is identified by its first append, so an
+-- One connection for each run, not for each round, so a busy pacer appends at most one
+-- "connection registered" in a run. The connection is identified by its first append, so an
 -- idle pacer appends nothing (ADR B05). Each round first runs the schedules whose time has
 -- passed, the earliest first, so the steps after them can assign the published work. Each
 -- schedule runs once in a round, so missed runs follow each other in order, one each round,
@@ -16,7 +16,7 @@ CREATE PROCEDURE consumer_queues_pace (run_for INTERVAL DEFAULT NULL)
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  ending TIMESTAMPTZ := pg_catalog.clock_timestamp() + COALESCE(run_for, pg_catalog.make_interval(secs => (system_setting_value ('pacer.run_length_seconds'))::INTEGER));
+  ending TIMESTAMPTZ;
   stepped TEXT;
   running TEXT;
   published NUMERIC;
@@ -34,7 +34,9 @@ DECLARE
   waiting JSONB := '{}';
   reported TEXT[] := '{}';
 BEGIN
-  -- pg_cron never removes run rows, and this job adds one each minute.
+  -- pg_cron never removes run rows, and this job adds one for each run. The removal is before the
+  -- read of the setting: a run that fails at its start is followed by the next one after about a
+  -- second, and each of them adds a row.
   DELETE FROM cron.job_run_details AS d
   WHERE d.jobid IN
   (
@@ -47,6 +49,7 @@ BEGIN
   )
     AND d.end_time < pg_catalog.now() - build_setting ('pacer.run_log_seconds') * INTERVAL '1 second';
   COMMIT;
+  ending := pg_catalog.clock_timestamp() + COALESCE(run_for, pg_catalog.make_interval(secs => (system_setting_value ('pacer.run_length_seconds'))::INTEGER));
   WHILE pg_catalog.clock_timestamp() < ending LOOP
     -- A limit of the schedules in each round, so the steps keep their pace after downtime.
     FOR running IN

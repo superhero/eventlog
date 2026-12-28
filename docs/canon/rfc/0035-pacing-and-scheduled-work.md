@@ -1590,6 +1590,84 @@ groups, and the lateness of scheduled work.
 **Not measured:** RDS, a quota of 0.5 CPU, and the gates of issues #25 and #26 until they
 exist.
 
+### The schedule of the job (issue #32, measured 2026-12-28)
+
+A run ends after 55 seconds, and the job started the next one at the next whole minute. For about 5
+seconds in each minute no pacer ran. Issue #32 asks for an interval of seconds.
+
+**Method:** three containers on the workstation at the same time, one for each schedule, 4 minutes.
+One free consumer got about 4 events in each second. Each event was due after 0.5 s, with a deadline
+2 s later. Design C1 was in each container. Then one run of 185 s, and the starts after it.
+
+| Schedule     | Between two runs | Expired   | Largest lateness | Starts that waited after 185 s |
+| ------------ | ---------------- | --------- | ---------------- | ------------------------------ |
+| `* * * * *`  | 4.9 s            | 48 of 934 | 2.14 s           | 3                              |
+| `55 seconds` | 0.0 s            | 0 of 934  | 0.27 s           | 1                              |
+| `1 second`   | 0.0 s, one 1.0 s | 0 of 936  | 0.96 s           | 1                              |
+
+- The predictions of the issue are correct. Not more than one pacer was active at a time.
+- **Selected: `1 second`.** After an early end, `55 seconds` can wait for almost a minute. The number
+  of starts is the same while the runs take 55 s, because a start occurs only after the end of a run.
+- **The run length stays.** A run with no end would keep the memory of its plv8 calls (RFC 0072), and
+  would read a changed setting only at its next start.
+- **The 100 ms between two rounds stay** for this comparison, as the issue asks. A round with work can
+  continue without it: this is the next step (T1).
+- **Not built:** the durable record of a failure, and the hold and the release of failed work, from
+  the same issue. They are a feature of their own.
+
+### Review of the schedule before the decision (2026-12-28)
+
+The developer asked for a review with the findings and the reasons, and decides after it.
+
+#### Findings on the schedule, corrected on the branch
+
+- **A run that fails at its start** read its setting before it removed the old run rows, so they
+  could grow without a limit. The removal is now first.
+- **The gap had no test.** The probe `pacer` now makes the runs short, and fails when the next run
+  starts more than 2 s after the end of a run. It measured 0.00 s three times. With the schedule of
+  each minute, the gap is almost a minute.
+- **False texts:** SOP 0010, the handbook, the glossary, the diagram and the description of
+  `pacer.run_length_seconds`.
+
+**Measured: a pacer that always fails at its start,** 60 s, one container:
+
+| Pacer   | Runs added | Failed runs | CPU time of the container | Server log |
+| ------- | ---------- | ----------- | ------------------------- | ---------- |
+| normal  | 1          | 0           | 14.2 s                    | 1.6 kB     |
+| failing | 60         | 60          | 14.4 s                    | 31 kB      |
+
+The CPU time is the same. The log would grow by about 45 MB in a day. The rows stay limited by
+`pacer.run_log_seconds`, when the failure is after the removal.
+
+**Recommendation: accept `1 second`.** The reasons, the most important first:
+
+1. The schedule of each minute loses work: 5 % of the events with a deadline of 2 s expired while a
+   consumer was free. The two seconds schedules lost none.
+2. After a crash or an early end, the pacer is back in about a second, not in up to a minute.
+3. pg_cron keeps at most one start ready, so a long run makes no queue of starts.
+4. It changes one line of the job, and nothing in the assignment.
+
+#### Against the schedule
+
+- A failing pacer tries again each second, with no pause that grows. Measured, this is a cost of the
+  log only. A step that stops the server process was not tested: it would come back sooner too.
+- To stop the pacer for maintenance, set the job to not active. The end of its session is not enough.
+
+#### The checklist of issue #32
+
+| Check                                                                              | State                                         |
+| ---------------------------------------------------------------------------------- | --------------------------------------------- |
+| The three schedules, a run of 185 s, the pending starts, one active run            | Done                                          |
+| Short deadlines through the seconds 55 to 60                                       | Done                                          |
+| Long deadlines, and the pace after downtime                                        | Open. The assignment code is not changed here |
+| An early end, repeated failures, the CPU time and the log                          | Done                                          |
+| A hung round, a maintenance stop, the detection of no progress, a pause that grows | Open                                          |
+| The record of a failure, hold and release                                          | Open: backlog item `pacer-failure-record`     |
+| Housekeeping in a long session, a changed setting, the memory                      | Not necessary while a run ends after 55 s     |
+
+The comparison of the schedules had design C1 in each container. This branch has no C1, and has only
+the tests of the suite.
+
 ### Baseline of main (set 2026-12-22, before the run)
 
 Part B of main with the read of RFC 0062. It closes the gap that the issue names. It is not

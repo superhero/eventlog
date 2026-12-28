@@ -42,13 +42,13 @@ pace, does not wait for the pacer.
 
 ### The job runs
 
-- **Start:** pg_cron starts the pacer each minute.
+- **Start:** pg_cron keeps one job run of the pacer active.
 - **Pacer rounds:** the pacer then works in short pacer rounds. A pacer round is one pass
   of the pacer through its tasks.
 - **End:** each job run of the pacer ends after about 55 seconds. The next job run starts
-  at the next full minute.
-- **Start of the server:** after a start of the server, the pacer starts at the next full
-  minute. Thus an event assignment that depends on time can wait up to one minute.
+  immediately after it. If a job run ends early, the next one starts after about one second or less.
+- **Start of the server:** after a start of the server, the pacer starts when pg_cron starts,
+  after some seconds. An event assignment that depends on time waits until then.
 
 ### The pacer round
 

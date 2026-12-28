@@ -249,7 +249,7 @@ async function drainPaced()
   assert.equal(context.consumer_errors, 0, `every confirmation succeeds: ${JSON.stringify(context.errors)}`);
   assert.equal(context.pending.size, 0, 'no notifications for unacknowledged events');
 }
-// The pacer job starts at each whole minute and runs for about 55 seconds (RFC 0035). A paced
+// A run of the pacer job takes about 55 seconds, and the next one follows it (RFC 0035). A paced
 // window waits until a run has the window and a margin left, so the job steps the groups
 // throughout the window. False when no run had enough time left.
 async function waitForPacer(needed)

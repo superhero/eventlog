@@ -365,7 +365,7 @@ test('an upgrade stops at a change that is not a routine', () =>
   const without = name => setup().filter(({ body }) => body.name !== name);
   assert.match(plan(without('consumer_queue_read_expired')).problems[0], /^the routine consumer_queue_read_expired is not in the database/u);
   assert.match(plan(without('system_settings')).problems[0], /^the table system_settings is not in the database/u);
-  assert.match(plan(edit(setup(), 'pacer', body => ({ ...body, definition: body.definition.replace('* * * * *', '*/2 * * * *') }))).problems[0], /^the job pacer has another definition/u);
+  assert.match(plan(edit(setup(), 'pacer', body => ({ ...body, definition: body.definition.replace("'1 second'", "'2 seconds'") }))).problems[0], /^the job pacer has another definition/u);
   assert.match(plan(edit(setup(), 'event_read', ({ granted_to, ...body }) => body)).problems[0], /^the routine event_read is not granted to reader_log/u);
   const values = runtimeValues();
   values.delete('pacer.run_length_seconds');

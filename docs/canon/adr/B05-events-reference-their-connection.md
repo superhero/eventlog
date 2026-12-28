@@ -52,7 +52,7 @@ whether its client is still connected (RFC 0024).
   the interval").
 - A system job is a connection too. Its connection is recorded at its first append, so a
   job that appends nothing records nothing. The connection watcher and the job for due work
-  (ADR E04) each start a run each minute, with a new connection, and loop in it. The
+  (ADR E04) each start a run about each minute, with a new connection, and loop in it. The
   connection watcher does a round each short interval, so an idle round must append nothing
   (RFC 0057). A run keeps one connection, so it appends at most one "connection registered"
   (RFC 0035).

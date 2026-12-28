@@ -1,10 +1,10 @@
 BEGIN;
 SELECT
   plan (15);
--- The pacer is one system job for all paced and due work (RFC 0035). It runs each minute, and
+-- The pacer is one system job for all paced and due work (RFC 0035). One run is always active, and
 -- steps the groups that need it, one group in each transaction.
 SELECT
-  results_eq ($$SELECT schedule, command, active FROM cron.job WHERE jobname = 'pacer'$$, $$VALUES ('* * * * *'::TEXT, 'CALL consumer_queues_pace ()'::TEXT, TRUE)$$, 'the pacer job runs the pacer each minute');
+  results_eq ($$SELECT schedule, command, active FROM cron.job WHERE jobname = 'pacer'$$, $$VALUES ('1 second'::TEXT, 'CALL consumer_queues_pace ()'::TEXT, TRUE)$$, 'the pacer job starts the next run of the pacer one second after a start, or at the end of a longer run');
 SELECT
   ok
   (

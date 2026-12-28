@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { setTimeout as delay } from 'node:timers/promises';
 
-// RFC 0035: the pacer is a pg_cron job that runs each minute and loops for about 55 seconds.
+// RFC 0035: the pacer is a pg_cron job that keeps one run active, which loops for about 55 seconds.
 // Here it runs in the QA database, so committed due work is assigned without a test clock.
 // The assignment is appended from the job's own connection, which its first append identified
 // (ADR B05). A schedule that missed runs gets each of them, in order, from the job.
 // The probe can start before the job's first run: in a full check it starts about 15 seconds
-// after the server, and alone (ONLY=pacer) sooner. pg_cron starts a job at a minute boundary,
-// not in the minute the scheduler starts, and not before the job is committed. So the probe first waits for a running pacer, for up to two minute
-// boundaries. Due work published before the first run waited up to 50 seconds of its 75-second
-// window for it, so a first run that started late or failed failed the probe.
+// after the server, and alone (ONLY=pacer) sooner. pg_cron starts no job before it is
+// committed. So the probe first waits for a running pacer.
 export async function validatePacer(client, connectionUri)
 {
   console.log('Pacer: the system job assigns committed due work, and runs schedules');
@@ -35,10 +33,10 @@ export async function validatePacer(client, connectionUri)
       running = (await started()).length;
     }
     if (running !== 1) console.error(`Pacer diagnostics:\n${await diagnose(client, null)}`);
-    assert.equal(running, 1, 'the pacer job runs within two minute boundaries of the server start');
+    assert.equal(running, 1, 'the pacer job runs within 135 seconds of the server start');
     const { event_id: eventId } = (await consumer.query("CALL log_insert_and_queue_due_with_retry ('qa-pacer-live', '1', 'created', '1.0', '{}'::JSONB, pg_catalog.now(), NULL, NULL);")).rows[0];
     const assigned = async () => (await client.query("SELECT\n  consumer_id\nFROM\n  consumer_queues\nWHERE\n  consumer_group_name = 'qa-pacer-live'\n  AND event_id = $1;", [eventId])).rows[0]?.consumer_id;
-    // A run is active, or the next starts within about 5 seconds, so 75 seconds is a wide margin.
+    // A run is active, or the next one starts immediately, so 75 seconds is a wide margin.
     const published = Date.now();
     const until = published + 75_000;
     while (!await assigned() && Date.now() < until) await delay(200);
@@ -48,7 +46,7 @@ export async function validatePacer(client, connectionUri)
     assert.equal(assignedTo, consumerId, 'the pacer assigns the due work to the free consumer');
     const recorded = (await client.query("SELECT\n  e.connection_id <> $2\n  AND n.pg_backend_pid <> pg_catalog.pg_backend_pid() AS other,\n  n.pg_session_user = 'owner_log' AS owner\nFROM\n  log AS e\n  JOIN connections AS n ON n.connection_id = e.connection_id\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event = 'event assigned'\n  AND e.event_body ->> 'event_id' = $1::TEXT;", [eventId, consumerId])).rows;
     assert.deepEqual(recorded, [{ other: true, owner: true }], 'one event assigned, from a connection of the owner that is not the probe\'s');
-    // A run ends after about 55 seconds, and the next starts at the next minute boundary.
+    // A run ends after about 55 seconds, and the next one starts immediately after it.
     const visibleBy = Date.now() + 75_000;
     let visible = await started();
     while (!visible.length && Date.now() < visibleBy)
@@ -72,7 +70,34 @@ export async function validatePacer(client, connectionUri)
     assert.equal((await runs()).length, 3, 'the published runs stay');
     const failed = (await client.query("SELECT\n  d.return_message\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.status = 'failed';")).rows;
     assert.deepEqual(failed, [], 'no pacer run failed');
-    console.log('Pacer passed: the job assigned the due work, and ran the missed runs of a schedule in order');
+    // A run that ends early is replaced, not only at the next minute (issue #32).
+    const active = "SELECT\n  pid\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  backend_type <> 'client backend'\n  AND query LIKE 'CALL consumer_queues_pace%'\n  AND state = 'active';";
+    const findBy = Date.now() + 10_000;
+    let stopped = (await client.query(active)).rows[0];
+    while (!stopped && Date.now() < findBy)
+    {
+      await delay(100);
+      stopped = (await client.query(active)).rows[0];
+    }
+    assert.ok(stopped, 'a run of the pacer is active');
+    // The next runs are short, so the probe also sees the time between two normal runs.
+    const runLength = seconds => client.query("CALL log_insert ('system setting', 'pacer.run_length_seconds', 'pacer run length changed', '1.0', jsonb_build_object('setting', 'pacer.run_length_seconds'::TEXT, 'value', $1::INTEGER));", [seconds]);
+    await runLength(2);
+    await client.query("SELECT\n  pg_catalog.pg_terminate_backend($1);", [stopped.pid]);
+    const stoppedAt = Date.now();
+    const replaced = async () => (await client.query(active)).rows.some(row => row.pid !== stopped.pid);
+    while (!await replaced() && Date.now() < stoppedAt + 10_000) await delay(100);
+    assert.ok(await replaced(), 'a new run of the pacer is active within 10 seconds of the end of the stopped one');
+    console.log(`Pacer: the run after the stopped one was active after ${((Date.now() - stoppedAt) / 1000).toFixed(1)} s`);
+    // Issue #32: with a schedule of each minute, no pacer ran between the end of a run and the next minute.
+    const short = async () => (await client.query("SELECT\n  EXTRACT(EPOCH FROM d.start_time - pg_catalog.lag(d.end_time) OVER (ORDER BY d.runid))::FLOAT8 AS gap\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.status = 'succeeded'\n  AND d.start_time >= pg_catalog.to_timestamp($1::FLOAT8 / 1000);", [stoppedAt])).rows.map(row => row.gap).filter(gap => gap !== null);
+    const shortBy = Date.now() + 30_000;
+    while ((await short()).length < 3 && Date.now() < shortBy) await delay(200);
+    const gaps = await short();
+    await runLength(55);
+    assert.ok(gaps.length >= 3 && gaps.every(gap => gap < 2), `the next run of the pacer starts within 2 seconds of the end of a run: ${JSON.stringify(gaps)}`);
+    console.log(`Pacer: the times between the runs were ${gaps.map(gap => gap.toFixed(2)).join(', ')} s`);
+    console.log('Pacer passed: the job assigned the due work, ran the missed runs of a schedule in order, replaced a stopped run, and left no pause between runs');
   }
   finally
   {
