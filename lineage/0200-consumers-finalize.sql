@@ -30,7 +30,8 @@ BEGIN
       limit_consumer_unconfirmed = limited.limit_consumer_unconfirmed
     WHERE
       limited.consumer_group_name = group_name;
-    IF consumer_queues_next_waiting (group_name, '{}', 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL THEN
+    -- Due work whose time has passed also gets the slot (RFC 0035, design C1).
+    IF consumer_queues_next_waiting (group_name, '{}', 'Infinity'::NUMERIC, pg_catalog.clock_timestamp()) IS NOT NULL OR consumer_queues_earliest_due (group_name) <= pg_catalog.clock_timestamp() THEN
       PERFORM
         consumer_queues_assign_waiting (ARRAY[group_name]);
     END IF;

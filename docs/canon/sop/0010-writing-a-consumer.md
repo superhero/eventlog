@@ -199,7 +199,8 @@ every payload form it can be sent.
      Do not hold a transaction or a handler that must finalize while you wait.
    - **Due work.** A publisher can give a due time, the earliest time of the assignment, and
      an optional deadline, the latest. Due work is never assigned before its time. After it,
-     the pacer assigns it in event order with the group's other work, within the pace:
+     the pacer, or a transition that frees a consumer, assigns it with the group's other work,
+     earliest first, within the pace:
 
      ```sql
      CALL log_insert_and_queue_due_with_retry('order', '123', 'reminded', '1.0', '{}'::JSONB,

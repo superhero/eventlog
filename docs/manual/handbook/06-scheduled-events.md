@@ -33,7 +33,7 @@ The pacer is a pg_cron job of the system. It does four tasks:
 - **Expired queued events:** it expires the unassigned queued events whose assignment
   deadline has passed.
 - **Assignment due times:** it makes the event assignments that wait for an assignment
-  due time.
+  due time, when a consumer is free at that time.
 - **Consumer group paces:** it makes the event assignments that wait for a consumer group
   pace (see chapter 5, "Consume events").
 
@@ -141,20 +141,22 @@ Rules for the two times:
   - Only a queued event with an assignment due time can have an assignment deadline.
   - Only this entry point and a publication schedule give an assignment deadline.
 
-Only the pacer assigns a queued event that has an assignment due time:
+The pacer assigns a queued event that has an assignment due time. After that time, an
+assignment pass that follows a registration, a confirmation, a finalization that frees a
+place in a limit, or an unregister can also assign it:
 
 - The event publication never assigns the queued event to a consumer at once. This is
   also true when its assignment due time has passed.
 - Until the event assignment, the queued event is unassigned. The unassigned list returns
   it (see chapter 4, "Read from projections").
-- After the assignment due time, the pacer assigns the queued event together with the
+- After the assignment due time, the queued event is assigned together with the
   other unassigned queued events of the consumer group.
   - These event assignments have the order of the assignment due times, earliest first.
     Two queued events with the same assignment due time have the order of their event IDs.
   - A queued event with no assignment due time counts with the time of its event
     publication.
-- The pacer stays within the consumer group pace.
-- If the queued event becomes unassigned again, only the pacer assigns it again.
+- Each of these event assignments stays within the consumer group pace.
+- If the queued event becomes unassigned again, it is assigned again in the same way.
 
 ## Expired queued events
 

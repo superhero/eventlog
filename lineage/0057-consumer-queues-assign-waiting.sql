@@ -25,7 +25,7 @@
 -- Its notification gives the attempt number (RFC 0057).
 -- A paced group gets at most its pace of assignments in any window (RFC 0035). The clock is
 -- clock_timestamp(), or the step's clock, which a test sets. The step assigns due work, and so
--- does a transition that frees capacity. A publication does not.
+-- does a transition that frees capacity. A publication does not, in the groups that it publishes to.
 -- The limits of a group are read after the closure, which frees slots, and under the group
 -- lock, so concurrent calls cannot give the same slot two times (RFC 0069). The limits of the
 -- whole group reduce the allowance, together with the pace. The limits of each consumer decide which
@@ -116,23 +116,19 @@ BEGIN
     due_position := 1;
     due_after_at := '-infinity';
     due_after := 0;
+    -- Consumers whose connection closed get no work (RFC 0026).
+    closed_consumers := consumer_queues_release_closed (group_name);
+    chosen_consumers := closed_consumers;
     due_clock := clock;
     IF clock IS NULL AND NOT consumer_first THEN
       -- A transition that frees capacity also assigns the due work whose time has passed, so a
       -- free consumer does not wait for the next round of the pacer (RFC 0035, design C1). One
-      -- probe of the due index finds that a group has no such work.
-      IF EXISTS
-      (
-        SELECT
-        FROM
-          consumer_queues_next_due (group_name, pg_catalog.clock_timestamp(), '-infinity', 0, 1)
-      ) THEN
+      -- probe of the due index finds that a group has no such work. It comes after the closure,
+      -- which can release due work.
+      IF consumer_queues_earliest_due (group_name) <= pg_catalog.clock_timestamp() THEN
         due_clock := pg_catalog.clock_timestamp();
       END IF;
     END IF;
-    -- Consumers whose connection closed get no work (RFC 0026).
-    closed_consumers := consumer_queues_release_closed (group_name);
-    chosen_consumers := closed_consumers;
     FOR other IN
       SELECT DISTINCT
         registered.consumer_group_name

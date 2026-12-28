@@ -1682,9 +1682,68 @@ The method is shorter than the evidence plan (RFC 0076): one design in the linea
 - **Not solved by C1:** work that becomes due while a consumer is already free waits for the pacer,
   also in the pause between two runs (issue #32).
 
+### Review of design C1 before the decision (2026-12-28)
+
+The developer asked for a review with the findings and the reasons, and decides after it. A second
+agent read the change, and each finding here was then checked in the code or measured. The numbers
+of the table above are from before the corrections.
+
+#### Findings on C1, corrected on the branch
+
+| Finding                                                                                                                                                                   | Correction                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| A finalization that freed a slot of a limit did not assign due work. A test step hid it.                                                                                  | `consumers_finalize` also reads the earliest due time. The test has no step after it.          |
+| Due work of a closed connection waited for the pacer, because the probe came before the closure.                                                                          | The probe is after the closure, with a test.                                                   |
+| The probe read the full queue: PostgreSQL cannot use the index with `clock_timestamp()`. In a group with 5,000 events that are due later, a confirmation was 19 % slower. | `consumer_queues_earliest_due` reads one entry, with sorting off, as the other queue reads do. |
+| One pgTAP assertion of the step passed also when the step did nothing.                                                                                                    | A group in which only the step can assign.                                                     |
+| Part A of `due-drain` and `due-read` confirmed with the new assignment, so they did not measure the step alone.                                                           | The stand-in consumers append the confirmation.                                                |
+| Comments, the handbook, SOP 0010 and a feature file said that only the pacer assigns due work.                                                                            | Corrected.                                                                                     |
+
+**Measured after the corrections** (workstation, not isolated)
+
+- **A confirmation with no passed due work:** 0.97 times the release branch in a group with no due
+  work, and 0.99 times with 5,000 events that are due later. The control gave 1.00 and 1.01 (30
+  pairs, medians). So no cost is proven.
+- **Drain**, in the order of the repeats:
+
+  | Cell     | Release branch | C1                     | Index entries for each event, release and C1 |
+  | -------- | -------------- | ---------------------- | -------------------------------------------- |
+  | 1000x1   | 111.0 s        | 9.7 s, 9.6 s, 9.6 s    | 111 and about 124                            |
+  | 1000x10  | 12.4 s         | 9.0 s                  | 18 and 146                                   |
+  | 10000x1  | not measured   | 97.2 s                 | about 125                                    |
+  | 10000x10 | not measured   | 89.0 s, 88.5 s, 88.7 s | about 146                                    |
+
+  These runs were before the read moved to its own function. The cost of the confirmation is from
+  after it.
+- **The reads do not grow with the square of the backlog:** 10 times the events gave 10 times the
+  time and the entries. With 10 consumers, C1 reads about 8 times the entries of the release branch,
+  because each transition reads for itself. The drain was still shorter.
+
+**Recommendation: accept C1.** The reasons, the most important first:
+
+1. A free consumer waits for no round while passed due work exists. With one consumer, the drain is
+   about 11 times faster. This was the problem of issue #30.
+2. The rules have one place. The window, the limits and the deadlines are checked by the same code,
+   under the same lock, for the step and for a transition. The review found no way to pass the pace,
+   to lose work or to assign it two times.
+3. It adds no process, no listener and no setting.
+
+#### Against C1
+
+- ADR E04 and decision 4 of RFC 0062 say that only the pacer assigns due work. C1 changes a rule
+  that the developer accepted.
+- With many consumers the gain is small (12.4 s to 9.0 s), and the index reads are higher.
+- A confirmation can now fail with 40001 under REPEATABLE READ when it meets the pacer. ADR C02
+  permits this, and the `_with_retry` routines are for it.
+
+**Not done from the evidence plan:** reserved CPUs, a control design in the drain, 100 consumers, a
+paced drain cell, the idle and time-only cells, two wake-ups for one change, a rollback of the
+confirmation, and other runners (T1, listener). The last ones matter only if C1 is not enough.
+
 ### Open for the developer
 
-- The design: C1 is recommended. Its merge also changes ADR E04 and decision 4 of RFC 0062.
+- The design: C1 is recommended, for the reasons of the review above. Its merge also changes ADR E04
+  and decision 4 of RFC 0062.
 - The runs of 2026-12-12 and 2026-12-13. **Decided by Claude Code (2026-12-24)**, because the
   developer delegated the questions that need no input of the developer: part B is accepted.
   Part A stays as history, because RFC 0062 replaced its read. The developer did not review

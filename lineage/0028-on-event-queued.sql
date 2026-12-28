@@ -6,7 +6,7 @@
 -- consumer chosen in each group, or null, at the same positions. The row is inserted with
 -- its consumer, and the assignment time comes from the event. A due time and a deadline
 -- come from the body, so a replay knows them (RFC 0035). Due work is never assigned when it is
--- queued: the step assigns it after its time.
+-- queued: the step, or a consumer that becomes free, gets it after its time.
 CREATE FUNCTION on_event_queued ()
   RETURNS TRIGGER
   LANGUAGE plpgsql

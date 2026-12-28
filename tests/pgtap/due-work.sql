@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (50);
+  plan (53);
 -- Work can become due at a time, and expire at a deadline (RFC 0035). The times are stored
 -- in the events in UTC, so a replay reads the same times.
 SELECT
@@ -118,7 +118,7 @@ SELECT
   results_eq ($$SELECT pg_temp.qa_owner ('past'), pg_temp.qa_owner ('later')$$, $$VALUES ('1000000000194'::NUMERIC, NULL::NUMERIC)$$, 'a registration assigns due work whose time has passed, and not work that is not due');
 CALL consumer_queues_step ('qa-due', pg_catalog.clock_timestamp());
 SELECT
-  results_eq ($$SELECT pg_temp.qa_owner ('past'), pg_temp.qa_owner ('later')$$, $$VALUES ('1000000000194'::NUMERIC, NULL::NUMERIC)$$, 'the step assigns due work whose time has passed, and not work that is not due');
+  results_eq ($$SELECT pg_temp.qa_owner ('past'), pg_temp.qa_owner ('later')$$, $$VALUES ('1000000000194'::NUMERIC, NULL::NUMERIC)$$, 'the step does not assign work that is not due');
 CALL consumers_register ('qa-due', '1000000000195');
 CALL consumer_queues_step ('qa-due', pg_catalog.now() + INTERVAL '90 minutes');
 SELECT
@@ -350,6 +350,32 @@ SELECT
   results_eq ($$SELECT d.label, q.consumer_id FROM qa_due AS d JOIN consumer_queues AS q USING (event_id) WHERE q.consumer_group_name = 'qa-due-refill' AND d.label LIKE 'refill _' ORDER BY q.event_id$$, $$VALUES ('refill 1', '1000000000194'::NUMERIC), ('refill 2', '1000000000195'::NUMERIC), ('refill 3', '1000000000196'::NUMERIC), ('refill 4', '1000000000197'::NUMERIC), ('refill 5', '1000000000193'::NUMERIC), ('refill 6', NULL::NUMERIC), ('refill 7', NULL::NUMERIC), ('refill 8', NULL::NUMERIC)$$, 'when a full due batch is used up, the step reads the next batch after its last row, and merges it with the waiting work');
 SELECT
   results_eq ($$SELECT COUNT(*)::INTEGER FROM log AS e JOIN qa_due AS d ON d.event_id = (e.event_body ->> 'event_id')::NUMERIC WHERE e.event = 'event assigned' AND d.label LIKE 'refill _'$$, ARRAY[5], 'the step records one event assigned for each of the 5 choices');
+-- A free consumer waits, so only the step can assign the work that becomes due.
+CALL log_insert ('system consumer coordination', 'qa-due-idle', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-due-idle","aggregate":"qa-due","event":"created","version":"1.0"}'::JSONB);
+CALL consumers_register ('qa-due-idle', '1000000000196');
+CALL pg_temp.qa_publish ('idle', pg_catalog.now() - INTERVAL '1 minute');
+SELECT
+  results_eq ($$SELECT q.consumer_id FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-due-idle'$$, ARRAY[NULL]::NUMERIC[], 'due work waits while no transition frees a consumer');
+CALL consumer_queues_step ('qa-due-idle', pg_catalog.clock_timestamp());
+SELECT
+  results_eq ($$SELECT q.consumer_id FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-due-idle'$$, ARRAY['1000000000196'::NUMERIC], 'the step assigns due work whose time has passed');
+-- The connection of the consumer closes while it holds the due work. The closure releases the work,
+-- and the same pass gives it to a free consumer (RFC 0035, design C1).
+CALL consumers_register ('qa-due-idle', '1000000000197');
+UPDATE
+  connections AS c
+SET
+  pg_backend_start = c.pg_backend_start - INTERVAL '1 day'
+WHERE
+  c.connection_id = '1000000000196';
+DO $$
+BEGIN
+  PERFORM
+    consumer_queues_assign_waiting (ARRAY['qa-due-idle']);
+END;
+$$;
+SELECT
+  results_eq ($$SELECT q.consumer_id FROM consumer_queues AS q WHERE q.consumer_group_name = 'qa-due-idle'$$, ARRAY['1000000000197'::NUMERIC], 'due work that a closure releases goes to a free consumer in the same pass');
 SELECT
   finish ();
 ROLLBACK;

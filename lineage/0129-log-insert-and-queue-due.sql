@@ -4,7 +4,7 @@
 -- time is the earliest time the work may be assigned, and the optional deadline the latest.
 -- Both are stored in "event queued", in UTC, so a replay knows them and the session time zone
 -- does not change the body (ADR B02, C02). It never assigns the event, even when its time has
--- passed: the step assigns it, in the order of the due times, within the group's pace. So it
+-- passed: the step or a consumer that becomes free gets it, in the order of the due times, within the group's pace. So it
 -- passes no event to the assignment, and "event queued" lists no consumer.
 -- `skipped` is true when the event is idempotent and its root has it already, so nothing is
 -- appended, and false otherwise. A schedule run records the skip from it (RFC 0057).

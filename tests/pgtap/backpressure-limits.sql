@@ -549,9 +549,8 @@ SELECT
   IS (pg_temp.qa_do ('qa-due', 'finalize', 3, 1),
     'ok',
     'consumer 3 finalizes');
-CALL consumer_queues_step ('qa-due', pg_catalog.clock_timestamp());
 SELECT
-  IS (pg_temp.qa_state ('qa-due'), 'f3 a4', 'the next step assigns the due work');
+  IS (pg_temp.qa_state ('qa-due'), 'f3 a4', 'the finalization frees the slot, and assigns the due work');
 -- All limits together, on 400 random transitions of three consumers, in two groups. In the second
 -- group each consumer has one unconfirmed event at most, so a pass can use the consumer choice of a
 -- group with no limits, but only while no consumer can be at its unfinished limit. After each transition,

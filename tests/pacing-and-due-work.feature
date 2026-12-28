@@ -6,7 +6,8 @@ Feature: Pacing and due work
 
   A pace is a sliding window: a paced group gets at most "events" assignments in any
   "seconds" (RFC 0035). A due time is the earliest time work may be assigned, and a deadline
-  the latest. A step assigns paced and due work when the clock allows it, and expires work
+  the latest. A step assigns paced and due work when the clock allows it, and a consumer that
+  becomes free gets due work whose time has passed. The step expires work
   after its deadline. The step is private to the owner, and a test gives it a clock.
 
   Rule: The pacing and due work events declare their payload contracts
@@ -126,7 +127,7 @@ Feature: Pacing and due work
       When publisher B retries in a new transaction
       Then its event waits, and the group has one assignment
 
-  Rule: Due work is assigned by the step after its due time
+  Rule: Due work is assigned after its due time, by the step or to a consumer that becomes free
 
     @pgtap:due-work
     Scenario: Due work is never assigned when it is published
@@ -158,6 +159,12 @@ Feature: Pacing and due work
       Then no due event is assigned
       When the step runs with a clock 61 seconds later
       Then the third due event is assigned
+
+    @pgtap:due-work
+    Scenario: Due work of a closed connection goes to a free consumer in the same pass
+      Given a consumer of group "qa-due-idle" holds due work, and another consumer is free
+      When the connection of the first consumer closes, and an assignment pass runs
+      Then the free consumer gets the due work
 
     @pgtap:due-work
     Scenario: The step assigns the older due work before newer work within the pace

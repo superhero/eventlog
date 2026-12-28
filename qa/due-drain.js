@@ -167,7 +167,8 @@ const assignedRows = `SELECT
         q.event_id`;
 
 // Part A: steps of one group, each in its own transaction, then the stand-in consumers confirm
-// and finish each assignment. It stops after run_for seconds, after max_steps steps, when no
+// and finish each assignment. They append the confirmation without consumers_confirm, which would
+// assign the next due work itself (RFC 0035, design C1), so only the step assigns. It stops after run_for seconds, after max_steps steps, when no
 // row is left, or when a step assigns nothing.
 const drainProcedure = `CREATE PROCEDURE qa_micro_due_drain (group_name TEXT, run_for DOUBLE PRECISION, max_steps INTEGER, INOUT remaining BIGINT, INOUT step_us DOUBLE PRECISION[] DEFAULT NULL, INOUT assigned INTEGER[] DEFAULT NULL, INOUT consumer_us DOUBLE PRECISION DEFAULT NULL, INOUT stalled BOOLEAN DEFAULT NULL)
 LANGUAGE plpgsql
@@ -195,7 +196,7 @@ BEGIN
       ${assignedRows}
     LOOP
       confirmed := NULL;
-      CALL consumers_confirm (group_name, item.consumer_id, item.event_id, confirmed);
+      CALL log_insert ('system consumer coordination', group_name, 'event confirmed', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id), 'event_id', event_id_text (item.event_id)), confirmed, item.consumer_id);
       appended := NULL;
       CALL log_insert ('system consumer coordination', group_name, 'event finalized', '1.0', pg_catalog.jsonb_build_object('consumer_group_name', group_name, 'consumer_id', event_id_text (item.consumer_id), 'event_id', event_id_text (item.event_id)), appended, item.consumer_id);
       chosen := chosen + 1;

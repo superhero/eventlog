@@ -154,7 +154,7 @@ Feature: Backpressure limits of a consumer group
       And the ongoing work of a consumer that drains keeps its slot until its finalization, which assigns waiting work
       And a recovery frees one slot, and the recovered event is the next to use it
       And a dead letter frees one slot, for one event
-      And due work waits for a slot, and the next step assigns it
+      And due work waits for a slot, and a finalization that frees the slot assigns it
 
     @qa:backpressure-limits
     Scenario: A crash of a consumer frees its slot with no other call in the group
