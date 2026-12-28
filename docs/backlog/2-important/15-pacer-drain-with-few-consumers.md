@@ -1,8 +1,8 @@
 As an operator, I want a due backlog to drain quickly after downtime also with few free
 consumers, so that the due work is not late for hours.
 
-Now each pacer round sleeps 0.1 s (`pg_sleep(0.1)` in
-`lineage/0142-consumer-queues-pace.sql`), and only the step assigns due work. Part B of RFC
+Now only the step assigns due work, and after a round with no progress the pacer sleeps up to 0.1 s
+(`consumer_queues_pace_sleep` in `lineage/0204`). Part B of RFC
 0035 measured about 8 events each second for each free consumer: 10,000 rows with one
 consumer took 20 minutes, and 100,000 rows take about 3.4 hours (computed). Issue #30 asks if
 event-driven pacing removes this wait. The runs of 2026-12-12 and 2026-12-13 are not accepted
@@ -23,7 +23,7 @@ Three values of the pacer wait for this decision, so that a setting does not get
 the design removes (RFC 0058, "Built: the remaining settings (2026-12-25)", "What waits"). When
 the design is decided, give each value that stays its class of RFC 0058, by SOP 0016:
 
-- **The round sleep,** `pg_sleep(0.1)` in `lineage/0142`: a build setting.
+- **The round sleep,** 10 to 100 ms in `lineage/0204`: a build setting.
 - **The run length,** `pacer.run_length_seconds`: it stays a runtime setting of the kind `RUN`
   (option B1).
 - **The job schedule,** `* * * * *` in `lineage/0143`: a runtime setting in integer minutes that

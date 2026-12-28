@@ -269,7 +269,8 @@ Feature: Pacing and due work
     @pgtap:pacer
     Scenario: The pacer job keeps one run active
       Then pg_cron has the job "pacer", active, which runs "CALL consumer_queues_pace ()" at an interval of 1 second
-      And the pacer loops for about 55 seconds, runs each due schedule and steps each listed group with clock_timestamp(), and sleeps 100 ms
+      And the pacer loops for about 55 seconds, runs each due schedule and steps each listed group with clock_timestamp()
+      And it sleeps only after a round that appended no event
       And a call inside a transaction raises SQLSTATE 2D000, because the pacer commits between steps
 
     @pgtap:pacer
@@ -283,7 +284,27 @@ Feature: Pacing and due work
 
     @pgtap:pacer
     Scenario: The pacer is private
-      Then no role can execute consumer_queues_pace, consumer_queues_step_groups or consumer_queues_pace_pause
+      Then no role can execute consumer_queues_pace, consumer_queues_step_groups, consumer_queues_pace_pause or consumer_queues_pace_sleep
+
+    @pgtap:pacer
+    Scenario Outline: The pacer sleeps until the next time that can give it work
+      Given a round of the pacer started 1 ms ago and appended no event
+      And <time> is in <before>
+      Then the pacer sleeps <sleep>
+
+      Examples:
+        | time                                           | before     | sleep  |
+        | the due time of waiting work                   | 10 minutes | 100 ms |
+        | the due time of waiting work                   | 40 ms      | 40 ms  |
+        | the deadline of waiting work                   | 40 ms      | 40 ms  |
+        | the release of a slot of a full window         | 40 ms      | 40 ms  |
+        | the next run of a schedule                     | 40 ms      | 40 ms  |
+
+    @pgtap:pacer
+    Scenario: A time that passed is a reason to wake up only once
+      Given the due time of waiting work passed 5 ms ago
+      Then the pacer sleeps 10 ms after a round that started before it
+      And 100 ms after a round that started after it
 
     @pgtap:pacer
     Scenario: The pause after a failure doubles up to a limit
@@ -319,6 +340,17 @@ Feature: Pacing and due work
       And each published run expires after its deadline
       When the publisher removes the schedule
       Then the schedule is deleted, and the three runs stay
+
+    @qa:pacer
+    Scenario: The pacer makes missed runs with no sleep between them
+      When the publisher registers a schedule that missed 100 runs
+      Then the running pacer job makes them in less than 9.9 seconds, the time of 99 sleeps of 100 ms
+
+    @qa:pacer
+    Scenario: The pacer sleeps while due work has no consumer
+      Given paced group "qa-pacer-alone" has work due now and no consumer
+      Then the pacer still steps the group in each round
+      And it sleeps after each round, so it makes at most 60 rounds in 3 seconds
 
     @qa:pacer-back-off
     Scenario: A failing group is logged once in a run of the pacer

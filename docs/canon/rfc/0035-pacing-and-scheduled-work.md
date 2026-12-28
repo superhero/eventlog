@@ -1610,10 +1610,40 @@ One free consumer got about 4 events in each second. Each event was due after 0.
   of starts is the same while the runs take 55 s, because a start occurs only after the end of a run.
 - **The run length stays.** A run with no end would keep the memory of its plv8 calls (RFC 0072), and
   would read a changed setting only at its next start.
-- **The 100 ms between two rounds stay** for this comparison, as the issue asks. A round with work can
-  continue without it: this is the next step (T1).
+- **The 100 ms between two rounds stayed** for this comparison, as the issue asks. The next section
+  changes them.
 - **Not built:** the durable record of a failure, and the hold and the release of failed work, from
   the same issue. They are a feature of their own.
+
+### The sleep of the pacer (design T1, built and measured 2026-12-28)
+
+- **After a round that appended an event,** the next round follows with no sleep.
+- **Else** the pacer sleeps until the next time that can give it work: a run of a schedule, a due
+  time, a deadline, or the release of a slot of a full window. It sleeps 100 ms at most, because
+  nothing tells it about an event that is published meanwhile. It sleeps 10 ms at least, so many near
+  times do not keep one CPU busy (`consumer_queues_pace_sleep`).
+- **What is progress:** a schedule run that published, or a step that inserted into the log. The
+  first version used the ID of the transaction, and that was an error: a step updates the pace row
+  and the limits row of its group also when it can assign nothing. With due work and no consumer, the
+  pacer then never slept. The probe `pacer` has this case.
+- **Not a second runner:** pg_cron still starts the only pacer, and ADR A12 does not change.
+
+**Method:** one container of 1 CPU for each design, on the workstation while other tests ran. So the
+CPU shares are only for a comparison of the two. The old design has three runs, and the final code of
+T1 has one.
+
+| Measure                                              | 100 ms after each round | T1     |
+| ---------------------------------------------------- | ----------------------- | ------ |
+| Lateness of 200 deadlines, median                    | 55 to 59 ms             | 2.3 ms |
+| Lateness of 200 deadlines, 95th percentile           | 101 to 105 ms           | 12 ms  |
+| 300 missed runs of a schedule                        | 32.7 to 32.9 s          | 1.7 s  |
+| CPU share, no work                                   | 17.6 to 18.3 %          | 18.4 % |
+| CPU share, 200 groups with work that is due in a day | 28.5 to 29.2 %          | 32.6 % |
+
+- **The cost** is one more index read for each group with due work and for each group with a
+  deadline, in each round with no progress. With 200 such groups it was 3 to 4 % of one core.
+- **The drain with few consumers does not change.** A step assigns one event to a free consumer, and
+  only design C1 removes the wait after the confirmation.
 
 ### Review of the schedule before the decision (2026-12-28)
 

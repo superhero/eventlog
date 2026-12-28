@@ -63,6 +63,9 @@ A pacer round has two parts, in this order:
    order of the names of the consumer groups. A pacer step is the work of the pacer for
    one consumer group.
 
+After a pacer round that did something, the next one follows immediately. Else the pacer sleeps
+until the next due time, deadline or free slot, for 100 ms at most.
+
 The schedule runs come first. Thus the pacer steps of the same pacer round can assign the
 events that the schedule runs publish.
 

@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (15);
+  plan (22);
 -- The pacer is one system job for all paced and due work (RFC 0035). One run is always active, and
 -- steps the groups that need it, one group in each transaction.
 SELECT
@@ -13,12 +13,12 @@ SELECT
         p.prosrc LIKE '%consumer_queues_step_groups (pg_catalog.clock_timestamp())%'
         AND p.prosrc ~ 'started_at := pg_catalog\.clock_timestamp\(\);\s+CALL consumer_queues_step \(stepped, started_at\);'
         AND p.prosrc ~ 'started_at := pg_catalog\.clock_timestamp\(\);\s+CALL schedules_run \(running, started_at, published\);'
-        AND p.prosrc LIKE '%pg_catalog.pg_sleep(0.1)%'
+        AND p.prosrc ~ 'IF NOT progressed THEN\s+PERFORM\s+pg_catalog\.pg_sleep\(consumer_queues_pace_sleep \(round_at, pg_catalog\.clock_timestamp\(\)\)\);'
       FROM
         pg_catalog.pg_proc AS p
       WHERE
         p.proname = 'consumer_queues_pace'
-    ), 'the pacer reads the clock directly before each schedule run and each group step, gives it to them, and sleeps 100 ms after a round'
+    ), 'the pacer reads the clock directly before each schedule run and each group step, gives it to them, and sleeps only after a round with no progress'
   );
 SELECT
   IS
@@ -97,8 +97,66 @@ SELECT
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
     AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE')
-    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE'),
-    'the pacer, its list and its pause are private');
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queues_pace_sleep(TIMESTAMPTZ,TIMESTAMPTZ)', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace_sleep(TIMESTAMPTZ,TIMESTAMPTZ)', 'EXECUTE'),
+    'the pacer, its list, its pause and its sleep are private');
+-- The sleep after a round with no progress (RFC 0035, design T1). The clocks are arguments, so no
+-- test waits. The times are read from the rows, and the clocks are set around them.
+DELETE FROM consumer_queues
+WHERE consumer_group_name NOT LIKE 'qa-pacer-%';
+DELETE FROM schedules;
+CREATE FUNCTION pg_temp.qa_sleep (at TIMESTAMPTZ, BEFORE INTERVAL, round INTERVAL DEFAULT '1 millisecond')
+  RETURNS NUMERIC
+  LANGUAGE sql
+  AS $$
+  SELECT
+    pg_catalog.round(consumer_queues_pace_sleep (at - BEFORE - round, at - BEFORE)::NUMERIC, 3);
+$$;
+CREATE FUNCTION pg_temp.qa_due (group_name TEXT)
+  RETURNS TIMESTAMPTZ
+  LANGUAGE sql
+  AS $$
+  SELECT
+    COALESCE(q.consumer_due_queued_event, q.consumer_deadline_queued_event)
+  FROM
+    consumer_queues AS q
+  WHERE
+    q.consumer_group_name = $1;
+$$;
+SELECT
+  IS (pg_temp.qa_sleep (pg_temp.qa_due ('qa-pacer-due'), '10 minutes'),
+    0.100,
+    'with no near time, the pacer sleeps 100 ms');
+SELECT
+  IS (pg_temp.qa_sleep (pg_temp.qa_due ('qa-pacer-due'), '40 milliseconds'),
+    0.040,
+    'the pacer sleeps until the next due time');
+SELECT
+  IS (pg_temp.qa_sleep (pg_temp.qa_due ('qa-pacer-late'), '40 milliseconds'),
+    0.040,
+    'the pacer sleeps until the next deadline');
+SELECT
+  IS (pg_temp.qa_sleep (pg_temp.qa_due ('qa-pacer-due'), '-5 milliseconds', '10 milliseconds'),
+    0.010,
+    'a time that passed during the round gives the shortest sleep, 10 ms');
+SELECT
+  IS (pg_temp.qa_sleep (pg_temp.qa_due ('qa-pacer-due'), '-5 milliseconds'),
+    0.100,
+    'work that already waited before the round gives no wake-up');
+SELECT
+  IS (pg_temp.qa_sleep (pace_assigned[1] + INTERVAL '60 seconds', '40 milliseconds'),
+    0.040,
+    'the pacer sleeps until a slot of a full window is free')
+FROM
+  consumer_group_paces
+WHERE
+  consumer_group_name = 'qa-pacer-paced';
+CALL log_insert ('system consumer coordination', 'qa-pacer-sleep', 'schedule registered', '1.0', '{"schedule_name":"qa-pacer-sleep","aggregate":"qa-pacer","root":"1","event":"created","version":"1.0","body":{},"due_at":"2090-01-01T00:00:00.000000Z","interval_seconds":60}'::JSONB);
+SELECT
+  IS (pg_temp.qa_sleep ('2090-01-01T00:00:00Z', '40 milliseconds'),
+    0.040,
+    'the pacer sleeps until the next run of a schedule');
 -- The pause after a failure, as a pure function: 0.2 s after the first failure, doubled after
 -- each next one, at most 10 s (RFC 0035, SOP 0021). The pacer uses it for schedules and groups.
 SELECT

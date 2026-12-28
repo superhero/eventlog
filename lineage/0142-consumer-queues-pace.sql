@@ -8,6 +8,11 @@
 -- passed, the earliest first, so the steps after them can assign the published work. Each
 -- schedule runs once in a round, so missed runs follow each other in order, one each round,
 -- and a schedule that fails cannot take the round. Then each step is one group, in name order.
+-- After a round that appended an event, the next round follows with no sleep, because more work
+-- can wait. Else the pacer sleeps until the next time that can give it work, at most 100 ms
+-- (consumer_queues_pace_sleep). The rows that a step inserted into the log show its progress. The ID
+-- of its transaction does not: a step updates the pace row and the limits row of its group also when
+-- it can assign nothing, and the pacer would then never sleep.
 -- Each run and each step is one transaction, with the clock read when it starts. A failure is
 -- logged and the loop goes on, so one schedule or group cannot stop the others (ADR B03). Not
 -- SECURITY DEFINER: such a procedure cannot commit. pg_cron runs it as the owner. A test runs
@@ -25,6 +30,9 @@ DECLARE
   started_at TIMESTAMPTZ;
   failed_at TIMESTAMPTZ;
   retry_at TIMESTAMPTZ;
+  round_at TIMESTAMPTZ;
+  progressed BOOLEAN;
+  inserted BIGINT;
   -- A schedule or group that failed waits before it is tried again. The pause doubles after
   -- each next failure, up to a limit (consumer_queues_pace_pause). Each is
   -- logged once in a run, so a persistent failure logs about once a minute. Each failed try sends a DEBUG message with
@@ -51,6 +59,8 @@ BEGIN
   COMMIT;
   ending := pg_catalog.clock_timestamp() + COALESCE(run_for, pg_catalog.make_interval(secs => (system_setting_value ('pacer.run_length_seconds'))::INTEGER));
   WHILE pg_catalog.clock_timestamp() < ending LOOP
+    round_at := pg_catalog.clock_timestamp();
+    progressed := FALSE;
     -- A limit of the schedules in each round, so the steps keep their pace after downtime.
     FOR running IN
       SELECT
@@ -71,6 +81,7 @@ BEGIN
         started_at := pg_catalog.clock_timestamp();
         CALL schedules_run (running, started_at, published);
         waiting := waiting - item;
+        progressed := progressed OR published IS NOT NULL;
       EXCEPTION
         WHEN OTHERS THEN
           failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
@@ -91,9 +102,11 @@ BEGIN
       item := 'group ' || stepped;
       CONTINUE WHEN (waiting -> item ->> 'until')::TIMESTAMPTZ > pg_catalog.clock_timestamp();
       BEGIN
+        inserted := pg_catalog.pg_stat_get_xact_tuples_inserted('log'::REGCLASS);
         started_at := pg_catalog.clock_timestamp();
         CALL consumer_queues_step (stepped, started_at);
         waiting := waiting - item;
+        progressed := progressed OR pg_catalog.pg_stat_get_xact_tuples_inserted('log'::REGCLASS) > inserted;
       EXCEPTION
         WHEN OTHERS THEN
           failures := COALESCE((waiting -> item ->> 'failures')::INTEGER, 0) + 1;
@@ -109,9 +122,11 @@ BEGIN
       END;
       COMMIT;
     END LOOP;
-    PERFORM
-      pg_catalog.pg_sleep(0.1);
-    COMMIT;
+    IF NOT progressed THEN
+      PERFORM
+        pg_catalog.pg_sleep(consumer_queues_pace_sleep (round_at, pg_catalog.clock_timestamp()));
+      COMMIT;
+    END IF;
   END LOOP;
 END;
 $$;
