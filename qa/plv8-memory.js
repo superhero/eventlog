@@ -38,8 +38,9 @@ export function sessionList(value)
   return names;
 }
 
-// The committed heap of all V8 isolates of a session, in kB, from the JSON of plv8_info ().
-export const heapKib = isolates => isolates.reduce((sum, isolate) => sum + isolate.total_heap_size, 0) / 1024;
+// The committed heap of all V8 isolates of a session, in kB, from the JSON of plv8_info (). In a
+// session with no isolate, it is an empty list in plv8 3.2.4 and null in 3.2.5.
+export const heapKib = isolates => (isolates ?? []).reduce((sum, isolate) => sum + isolate.total_heap_size, 0) / 1024;
 
 // A value at a fraction of the sorted values, as in qa/instrument-cost.js.
 export const at = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))] : null;

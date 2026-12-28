@@ -54,6 +54,7 @@ test('the heap is separate from the growth outside it', () =>
 {
   assert.equal(heapKib([{ user: 'a', total_heap_size: 2048 }, { user: 'b', total_heap_size: 1024 }]), 3);
   assert.equal(heapKib([]), 0);
+  assert.equal(heapKib(null), 0);
   const samples = session(275).map(sample => ({ ...sample, heap_kib: sample.operations * 83 / 1024 }));
   const facts = sessionFacts(samples, 6);
   assert.ok(Math.abs(facts.outside_heap_bytes_per_call - 32) < 1e-6);

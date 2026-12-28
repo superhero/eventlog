@@ -1297,6 +1297,40 @@ same in a new session.
 - **What the result changes:** at 1.4 bytes, 64 MiB is about 48,000,000 events. A linear growth of
   this size is a finding to explain. It is not a reason to select a different solution for plv8.
 
+### Result: the cause of the plv8 growth (2026-12-28)
+
+**Method:** plv8 3.2.5 and the same source with four more lines, built in the same stage. The two
+test images have 1,749 files of PostgreSQL, and only the plv8 library differs. `plv8_xact_cb`
+resets the receiver of each execution environment at the end of a transaction, but not its context
+handle. The four lines reset it. The source of 4.0.0-ALPHA does the same.
+
+| Session, `STEP=plv8-memory CPU=1` | plv8 3.2.5  | plv8 3.2.5, corrected |
+| --------------------------------- | ----------- | --------------------- |
+| `control_append`, 200,000 appends | 0.0 bytes   | 0.0 bytes             |
+| `writer`, 200,000 appends         | 64.4 bytes  | 0.0 bytes             |
+| `consumer`, 50,000 events         | 273.8 bytes | -6.0 bytes            |
+| `consumer_no_plv8`, 50,000 events | 3.4 bytes   | 2.2 bytes             |
+
+- **The missing reset is the cause of all measured growth of plv8**, also of the part of the
+  consumer above 32 bytes for each call. Why that part is larger than 32 bytes is not known. The
+  number of plv8 calls for each event was the same in both runs (5.996), and each event was
+  finalized once.
+- **With no project code:** 1,200,000 calls of an empty plv8 procedure by `pgbench` took `RssAnon`
+  from 10.4 MB (after 5 s) to 43.6 MB. With the correction, it went from 7.4 MB to 5.5 MB. An
+  empty plpgsql procedure stayed at 3.5 MB.
+- **Compatibility:** the 28 regression tests of plv8 pass with and without the correction.
+- **The memory contexts of PostgreSQL were flat** in 80,000 events with each version, so the
+  growth was outside them.
+
+**The growth with no plv8 is a different question, and it is open.** It was positive in each of
+the four runs of this step (1.1 to 3.4 bytes), but the sum is only about 100 kB in a short run,
+and the memory also goes down between two samples. A second test, with no samples in the measured
+session, gave -0.6, -0.4, -0.1 and 1.0 bytes in four windows of 40,000 events. The next runs add
+the notifications, then remove the samples of this step one by one. Level 3 has the long run.
+
+**Next for plv8:** the developer decides on a pull request to plv8. Until RDS has a release with
+the correction, the growth stays in production, and what 0.1.0 does about it is open.
+
 ## Not measured
 
 Written before the runs:
