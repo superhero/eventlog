@@ -267,8 +267,8 @@ Feature: Pacing and due work
   Rule: One system job steps the groups that need it
 
     @pgtap:pacer
-    Scenario: The pacer job runs each minute
-      Then pg_cron has the job "pacer", active, which runs "CALL consumer_queues_pace ()" each minute
+    Scenario: The pacer job keeps one run active
+      Then pg_cron has the job "pacer", active, which runs "CALL consumer_queues_pace ()" at an interval of 1 second
       And the pacer loops for about 55 seconds, runs each due schedule and steps each listed group with clock_timestamp(), and sleeps 100 ms
       And a call inside a transaction raises SQLSTATE 2D000, because the pacer commits between steps
 
@@ -298,6 +298,18 @@ Feature: Pacing and due work
       And its "event assigned" comes from the job's own connection, as the owner
       And pg_stat_activity shows the running job, with its command and a start time less than 60 seconds ago
       And no run of the pacer job failed
+
+    @qa:pacer
+    Scenario: A new run of the pacer starts soon after a run that ends early
+      Given a run of the pacer job is active
+      When its server process is stopped
+      Then a new run is active within 10 seconds
+
+    @qa:pacer
+    Scenario: The next run of the pacer follows the end of a run
+      Given each run of the pacer job ends after 2 seconds
+      When three runs have ended
+      Then each next run started within 2 seconds of the end of the run before it
 
     @qa:pacer
     Scenario: The pacer job runs the missed runs of a schedule

@@ -167,7 +167,7 @@
           "additionalProperties": false,
           "properties": {
             "run_length_seconds": {
-              "description": "How long, in seconds, each run of the pacer loops (RFC 0035). The job starts a run each minute, so the run must end before the next minute. The next run uses a new value.",
+              "description": "How long, in seconds, each run of the pacer loops (RFC 0035). The next run starts at the end of a run, so a short run makes many sessions. A long run keeps more memory (RFC 0072). The next run uses a new value.",
               "type": "integer",
               "minimum": 1,
               "maximum": 59,

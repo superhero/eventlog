@@ -1225,6 +1225,31 @@ review this, and can change it.
 - **Not done:** the report to plv8. It publishes text outside this project, so the developer
   decides it. The stop of the server after `plv8_reset ()` was tested only with 3.2.4.
 
+### Review of the decision (issue #31, 2026-12-28)
+
+The issue asks to open the memory requirement again. Its claims were compared with this record, and
+with the sources of plv8 3.2.5 and pg-pool. They are correct:
+
+- **The requirement is not met.** A consumer with no renewal and a client with no limit still grow.
+  The item needed a limit for each session, or the acceptance of the developer. Claude Code closed it
+  with neither, which was an error.
+- **`maxUses` counts the releases of a client, not the appends.** A client that does three appends for
+  each checkout grows three times as much before it closes. SOP 0009 is wrong here.
+- **P2 is too strong.** Better: all controls passed the tolerance of the comparison. The consumer with
+  no plv8 had a small positive slope, and its behavior over a long time is not known.
+- **The cause of 32 bytes** is probably a handle for each call that plv8 3.2.5 never resets. The source
+  shows it, and no changed build proves it. The next major version resets it, but it is an alpha, and
+  RDS does not have it.
+
+**Recommendation:** open the item again, and correct SOP 0009 and P2 before 0.1.0. They are wrong
+advice in a released document. Do not wait for a fix of plv8 in 0.1.0: the growth is 64 MiB after
+about 238,000 events, and a new connection removes it. Do the long test (does the growth stop?) as
+level 3 on the server.
+
+**The developer decides** if 0.1.0 can have the growth, with this limit in its documents.
+
+For the pacer, this is the reason to keep the end of a run after 55 s.
+
 ## Not measured
 
 Written before the runs:
