@@ -1134,7 +1134,9 @@ One MB is 1,000 kB of `/proc`. The warm-up growth of the first 20 % also contain
 the 15.4 MB of the long writer, about 12.6 MB is the slope, so the true warm-up is about 3 MB.
 
 - **P1 holds for the writer** and does not hold for the consumer. The growth of both is linear.
-- **P2 holds:** each control is valid. A session with no plv8 call does not increase.
+- **P2 holds:** each control is valid. The two controls with no plv8 call had
+  a slope of 0.0 bytes. The consumer with no plv8 call had a small positive slope, 1.1 and 1.4 bytes
+  for each event. Its behavior over a long time is not known (issue #31).
 - **P3 holds:** `plv8_reset ()` by the login of the writer changes nothing. The slope is the same
   as with no reset.
 - **P4:** the size, and the reset, agree with the cause in the source. No changed build of plv8
@@ -1246,9 +1248,54 @@ advice in a released document. Do not wait for a fix of plv8 in 0.1.0: the growt
 about 238,000 events, and a new connection removes it. Do the long test (does the growth stop?) as
 level 3 on the server.
 
-**The developer decides** if 0.1.0 can have the growth, with this limit in its documents.
+**Decision of the developer (2026-12-28):** 0.1.0 cannot have the growth, also not with the limit in
+its documents. Find the cause of each part, also of the growth with no plv8, and a real solution. A
+renewal of the connection stays only as a protection.
 
 For the pacer, this is the reason to keep the end of a run after 55 s.
+
+### Plan of the research (2026-12-28, written before the runs)
+
+The rounds follow SOP 0022: each takes the most valuable 20 % of what is left. A finding can add a
+test, in the round where it belongs.
+
+| Part                    | Growth now                  | State                                         |
+| ----------------------- | --------------------------- | --------------------------------------------- |
+| Each new plv8 call      | 32 bytes                    | Very probable: a context handle with no reset |
+| The rest of a consumer  | about 70 bytes each event   | Not known                                     |
+| A consumer with no plv8 | 1.1 to 1.4 bytes each event | Not known, and it can level off               |
+
+**Round 1, short runs that decide what to build:**
+
+1. plv8 3.2.5 against the same source with the missing reset, in PostgreSQL: an empty procedure, the
+   writer and the consumer. It shows what plv8 causes, and what stays after a correction.
+2. The steps of a consumer apart, with plv8 and with none: a confirmation with no waiting work, the
+   same with an assignment, the same with no notification, and a finalization.
+3. For each growth: is it in a memory context of PostgreSQL, in the V8 heap, or in neither? This
+   tells which code to read.
+4. The parts of the growth that stay with the corrected plv8 or with no plv8 get a solution here.
+
+**plv8 (decision of the developer, 2026-12-28):** when run 1 proves that the missing reset is the
+cause, the work on plv8 stops here. The developer gets the evidence, and we discuss a pull request
+to the plv8 repository before a publication. The correction is four lines, and 4.0.0-ALPHA has
+them already. RDS does not permit our own build (ADR A02), so what 0.1.0 does until a release of
+plv8 has the correction is open.
+
+**Level 1:** `make check`, with a new test that fails when a session grows more than its limit.
+
+**Level 2:** one run of 1,000,000 events with the selected solution, and one run each for a client
+that holds its connection, for batches, for several groups and for a slow handler.
+
+**Level 3:** the plateau. One session with no renewal, with checkpoints at 250,000, 500,000,
+1,000,000 and 2,000,000 events, then double. It stops when three windows of equal size show no
+growth, or when the growth is still linear after the last checkpoint of the time budget. Then the
+same in a new session.
+
+- **Machine:** a cluster of Raspberry Pi computers, which the developer offered. ARM can have other
+  sizes, so level 3 answers if and where the growth stops. The exact bytes come from x86-64.
+- **Start:** the run with no plv8 needs no solution, so it can start before round 1 ends.
+- **What the result changes:** at 1.4 bytes, 64 MiB is about 48,000,000 events. A linear growth of
+  this size is a finding to explain. It is not a reason to select a different solution for plv8.
 
 ## Not measured
 
