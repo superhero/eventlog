@@ -31,13 +31,14 @@ the rounds 1 and 2 (RFC 0076). The levels 2 and 3 run later, on a server with be
 | ------------------- | -------------------------------------------------- | ----------------------------------------------- |
 | `main`              |                                                    | Only released versions that passed `make check` |
 | `release/{version}` | `main`                                             | `main`, when the version is done                |
-| `feature/{foo}`     | `main`, or the feature that it needs               | The release branch, after level 1               |
+| `feature/{foo}`     | `main`, or the branch that has what it needs       | The release branch, after level 1               |
 | `patch/{foo}`       | The open release branch, or `main` if none is open | The release branch, after level 1               |
 | `qa/{foo}/lvl_{n}`  | The commit that waits for the check of the level   | Nowhere: delete it after the check              |
 
 - `{foo}` is the same name in all branches of one change.
 - A `qa` branch that exists is a check that waits. `git branch --list 'qa/*/lvl_1'` shows level 1.
 - Do not make a branch `qa` or `qa/{foo}`. Git cannot keep it together with `qa/{foo}/lvl_1`.
+- A feature starts from the open release branch when it needs a change that `main` does not have yet.
 - Do not start a branch from a `qa` branch, and do not commit on one.
 
 ## Push

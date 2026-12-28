@@ -68,6 +68,32 @@ export async function validatePacer(client, connectionUri)
     await consumer.query("CALL log_insert_with_retry ('system consumer coordination', 'qa-pacer-live', 'schedule removed', '1.0', jsonb_build_object('schedule_name', 'qa-pacer-live'::TEXT), NULL);");
     assert.equal((await client.query("SELECT\n  1\nFROM\n  schedules\nWHERE\n  schedule_name = 'qa-pacer-live';")).rowCount, 0, 'the removal deletes the schedule');
     assert.equal((await runs()).length, 3, 'the published runs stay');
+    // After a round with progress, the next round follows with no sleep (design T1). 100 missed runs are
+    // 100 rounds, so with a sleep of 100 ms after each round they take 9.9 s or more.
+    await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-pacer-missed'::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));");
+    await consumer.query("CALL log_insert_with_retry ('system consumer coordination', 'qa-pacer-missed', 'schedule registered', '1.0', jsonb_build_object('schedule_name', 'qa-pacer-missed'::TEXT, 'aggregate', 'qa-pacer-missed'::TEXT, 'root', '1', 'event', 'created'::TEXT, 'version', '1.0'::TEXT, 'body', '{}'::JSONB, 'due_at', to_char(timezone('UTC', now() - INTERVAL '5970 minutes'), 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), 'interval_seconds', 3600), NULL);");
+    const missed = async () => (await client.query("SELECT\n  COUNT(*)::INTEGER AS runs,\n  EXTRACT(EPOCH FROM MAX(e.recorded_at) - MIN(e.recorded_at))::FLOAT8 AS seconds\nFROM\n  log AS e\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.root = 'qa-pacer-missed'\n  AND e.event = 'schedule run';")).rows[0];
+    const missedBy = Date.now() + 75_000;
+    while ((await missed()).runs < 100 && Date.now() < missedBy) await delay(200);
+    const caught = await missed();
+    await consumer.query("CALL log_insert_with_retry ('system consumer coordination', 'qa-pacer-missed', 'schedule removed', '1.0', jsonb_build_object('schedule_name', 'qa-pacer-missed'::TEXT), NULL);");
+    assert.ok(caught.runs === 100 && caught.seconds < 9.9, `the pacer makes 100 missed runs with no sleep between them: ${JSON.stringify(caught)}`);
+    console.log(`Pacer: 100 missed runs of a schedule took ${caught.seconds.toFixed(1)} s`);
+    // Due work that no consumer can get stays in the list of the pacer. A step of its paced group
+    // writes the pace row but appends nothing, so the pacer must still sleep: about 10 rounds a second.
+    await client.query("CALL log_insert ('system contract', NULL, 'contract registered', '1.0', jsonb_build_object('aggregate', 'qa-pacer-alone'::TEXT, 'event', 'created'::TEXT, 'schema', '{}'::JSONB));");
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-pacer-alone', 'consumer group subscription registered', '1.0', jsonb_build_object('consumer_group_name', 'qa-pacer-alone'::TEXT, 'aggregate', 'qa-pacer-alone'::TEXT, 'event', 'created'::TEXT, 'version', '1.0'::TEXT));");
+    await client.query("CALL log_insert ('system consumer coordination', 'qa-pacer-alone', 'consumer group paced', '1.0', jsonb_build_object('consumer_group_name', 'qa-pacer-alone'::TEXT, 'events', 1, 'seconds', 60));");
+    await client.query("CALL log_insert_and_queue_due ('qa-pacer-alone', '1', 'created', '1.0', '{}'::JSONB, pg_catalog.clock_timestamp(), NULL);");
+    assert.deepEqual((await client.query("SELECT\n  'qa-pacer-alone' = ANY (consumer_queues_step_groups (pg_catalog.clock_timestamp())) AS listed;")).rows, [{ listed: true }], 'the pacer steps the group with due work and no consumer');
+    const rounds = async () => (await client.query("SELECT\n  COALESCE(SUM(s.calls), 0)::INTEGER AS calls\nFROM\n  pg_stat_statements AS s\nWHERE\n  s.query LIKE '%pg_sleep(consumer_queues_pace_sleep%'\n  AND s.query NOT LIKE '%pg_stat_statements%';")).rows[0].calls;
+    await delay(500);
+    const roundsBefore = await rounds();
+    await delay(3000);
+    const roundsAfter = await rounds();
+    const inSeconds = roundsAfter - roundsBefore;
+    assert.ok(inSeconds >= 1 && inSeconds <= 60, `the pacer sleeps after a round that assigns nothing: ${inSeconds} rounds with a sleep in 3 s`);
+    console.log(`Pacer: ${inSeconds} rounds in 3 s, with due work that no consumer can get`);
     const failed = (await client.query("SELECT\n  d.return_message\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.status = 'failed';")).rows;
     assert.deepEqual(failed, [], 'no pacer run failed');
     // A run that ends early is replaced, not only at the next minute (issue #32).

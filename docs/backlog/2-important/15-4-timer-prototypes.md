@@ -1,7 +1,9 @@
 As the developer of this project, I want prototypes of the timer designs T1, T2 and L, so
 that time-only work is assigned at its due time with no fixed poll.
 
-Now the pacer sleeps 100 ms after each round, and runs 55 s in each minute.
+T1 is built (2026-12-28): the pacer sleeps until the next time that can give it work, at most
+100 ms. T2 and L are not built. They matter only if 100 ms is too late for an event that is due
+immediately.
 
 - **Source:** [RFC 0035](../../canon/rfc/0035-pacing-and-scheduled-work.md), "Options" and
   "Evidence plan"
