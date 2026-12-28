@@ -1281,7 +1281,11 @@ to the plv8 repository before a publication. The correction is four lines, and 4
 them already. RDS does not permit our own build (ADR A02), so what 0.1.0 does until a release of
 plv8 has the correction is open.
 
-**Level 1:** `make check`, with a new test that fails when a session grows more than its limit.
+**Level 1:** `make check`, with a count of the plv8 calls (`tests/pgtap/plv8-calls.sql`): 2 for an
+append, 4 for a confirmation that gives the next work, and 2 for a finalization. The first plan was
+a test of the memory. Its samples move by about 100 kB, so a short test is not reliable, and a
+reliable test is too slow for each change. The count is the same in each run, and takes 1.1 to 1.5 s.
+It finds a new plv8 call, but not a growth with another cause. That is a question of level 2.
 
 **Level 2:** one run of 1,000,000 events with the selected solution, and one run each for a client
 that holds its connection, for batches, for several groups and for a slow handler.
@@ -1322,11 +1326,38 @@ handle. The four lines reset it. The source of 4.0.0-ALPHA does the same.
 - **The memory contexts of PostgreSQL were flat** in 80,000 events with each version, so the
   growth was outside them.
 
-**The growth with no plv8 is a different question, and it is open.** It was positive in each of
-the four runs of this step (1.1 to 3.4 bytes), but the sum is only about 100 kB in a short run,
-and the memory also goes down between two samples. A second test, with no samples in the measured
-session, gave -0.6, -0.4, -0.1 and 1.0 bytes in four windows of 40,000 events. The next runs add
-the notifications, then remove the samples of this step one by one. Level 3 has the long run.
+**The growth with no plv8 is a different question.** The next section has its answer. It was
+positive in each of the four runs of this step (1.1 to 3.4 bytes), but the sum is only about 100 kB
+in a short run, and the memory also goes down between two samples. A second test, with no samples in
+the measured session, gave -0.6, -0.4, -0.1 and 1.0 bytes in four windows of 40,000 events. The next
+runs add the notifications, then remove the samples of this step one by one. Level 3 has the long
+run.
+
+### Result: a consumer with no plv8 call does not grow (2026-12-28)
+
+**Method:** the consumer of `consumer_no_plv8` with its confirmations and finalizations, one event
+at a time, and with its notifications. Another session read `RssAnon` each 2,000 events, so the
+measured session had no samples of its own. Two sessions, each on its own server with 1 CPU and
+1 GiB, on x86-64. Each value is the median of 25 samples.
+
+| Events    | Session 1 | Session 2 |
+| --------- | --------- | --------- |
+| 50,000    | 11,528 kB | 11,524 kB |
+| 250,000   | 11,536 kB | 11,528 kB |
+| 500,000   | 11,532 kB | 11,540 kB |
+| 750,000   | 11,556 kB | 11,536 kB |
+| 1,000,000 | 11,556 kB | 11,540 kB |
+
+- **The plateau is about 11.5 MB, and a session is there before 50,000 events.** From 50,000 to
+  1,000,000 events the slope is 0.02 to 0.03 bytes for each event, which is about 25 kB for each
+  million events. The samples of one window differ by more than that.
+- **The correct work:** each session got 1,000,000 notifications and finalized 1,000,000 events.
+- **The 1.1 to 3.4 bytes of the short runs are not a growth that continues.** The runs with one
+  part of the step at a time (notifications, samples, `track_functions`) showed no part that gives
+  a steady growth. What moves the memory by about 100 kB in a short run is not known.
+- **Not tested here:** batches, several groups, a slow handler and a client that holds its
+  connection. They are in level 2. The run stopped at 1,000,000 events, not at 2,000,000, because
+  the stop rule of level 3 was met.
 
 **Next for plv8:** the developer decides on a pull request to plv8. Until RDS has a release with
 the correction, the growth stays in production, and what 0.1.0 does about it is open.
