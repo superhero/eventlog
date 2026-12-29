@@ -1645,6 +1645,28 @@ T1 has one.
 - **The drain with few consumers does not change.** A step assigns one event to a free consumer, and
   only design C1 removes the wait after the confirmation.
 
+### The pace of late work (measured 2026-12-29)
+
+**Rule of the developer:** a pace protects a downstream service with a rate limit. It also applies to
+late work, so work never goes faster because it is late.
+
+**Method:** 300 late events for each of two groups, with four consumers each: 100 that were due a
+minute ago, and 200 missed runs of a schedule. One container of 1 CPU for each design.
+
+| Group               | Measure                 | 100 ms after each round | T1     |
+| ------------------- | ----------------------- | ----------------------- | ------ |
+| A pace of 10 in 1 s | Most assignments in 1 s | 10                      | 10     |
+| A pace of 10 in 1 s | Time of all 300         | 31.5 s                  | 29.7 s |
+| No pace             | Most assignments in 1 s | 36                      | 96     |
+| No pace             | Time of all 300         | 25.4 s                  | 6.8 s  |
+
+- **The pace holds** in both designs, also for late work.
+- **A group with no pace has no limit.** The sleep after each round made it slower, but it was never
+  a limit. The handbook now tells the operator to set a pace for a service with a rate limit.
+
+**Decision of the developer (2026-12-29): design C1 is rejected** for issue #30. The transition does
+not assign due work, and the pacer stays the only one that does.
+
 ### Review of the schedule before the decision (2026-12-28)
 
 The developer asked for a review with the findings and the reasons, and decides after it.
