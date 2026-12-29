@@ -12,7 +12,8 @@ parameters, its extensions and the setup administrator.
   - The system is built to be compatible with Amazon RDS for PostgreSQL.
   - RDS is not a dependency. The system does not use a feature that only RDS has.
   - Because of this intent, the system does not support a custom engine build, a patch or
-    a changed compile-time parameter.
+    a changed compile-time parameter. The correction of plv8 is the one exception (see
+    "Extensions").
 - **Databases with the system:** one for each instance.
   - pg_cron runs its jobs in only one database of an instance. The system needs two pg_cron
     jobs: the index builder and the pacer.
@@ -137,7 +138,7 @@ already installed. The setup then enables each extension in the event database, 
 
 - **`plv8`:** functions and triggers in JavaScript, for example the validation of event
   contracts.
-  - Version: 3.2.4.
+  - Version: 3.2.4, with a correction. The container image has it.
   - Preload: no.
 - **`pg_stat_statements`:** statistics for each statement, to find slow queries.
   - Version: the version of the engine.
@@ -152,6 +153,8 @@ already installed. The setup then enables each extension in the event database, 
 Rules for the versions:
 
 - The versions are the versions that RDS for PostgreSQL 18 supplies.
+- The plv8 of RDS does not have the correction. Without it, a connection keeps memory for each
+  event, until it closes. Support for RDS waits for a plv8 with the correction.
 - The system is tested only with these versions.
 - The system needs only these four extensions.
 

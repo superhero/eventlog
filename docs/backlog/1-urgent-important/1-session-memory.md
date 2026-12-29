@@ -8,14 +8,16 @@ consumer with no plv8 call stays at about 11.5 MB for 1,000,000 events. The item
 - **Source:** [RFC 0072](../../canon/rfc/0072-instrument-cost.md), "Plan of the research", and
   issue #31
 - **plv8:** the cause is a handle that plv8 does not reset. A correction of four lines removes all
-  growth from plv8. The developer decides on a pull request.
+  growth from plv8.
 - **Level 1:** `tests/pgtap/plv8-calls.sql` counts the plv8 calls of each operation.
 - **Level 2:** passed on 2026-12-29. With the corrected plv8, no session grew in 1,000,000 events:
   a writer, batches, a consumer, several groups and a slow handler. All held one connection.
-- **Next step:** the decision of the developer on the plv8 part. With plv8 3.2.5 the growth stays.
-- **Done when:** the cause of each part of the growth is known, the parts that are not from plv8
-  meet the limit L1 with no renewal, levels 1 and 2 passed, and the developer decided on the plv8
-  part.
+- **Decision (2026-12-29):** the image has the corrected plv8, and its memory is not a reason for a
+  design. Support for RDS waits for a plv8 with the correction (ADR A02).
+- **Next step:** Remove what exists only because of the growth: the end of each pacer run, and the
+  option `renewAfterEvents` of the SDK.
+- **Done when:** levels 1 and 2 passed with the image, and no code or document gives the growth as a
+  reason for a limit, a renewal or an end of a run.
 - **Estimate:**
   - Process time: `make check`: 10 to 15 minutes, 2 runs. The build of plv8 and the long runs:
     unknown.
