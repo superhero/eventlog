@@ -47,8 +47,6 @@ Feature: Keep a consumer online with the SDK
         | no group                       |
         | a base wait of 0               |
         | a cap below the base wait      |
-        | a renewal after 0 events       |
-        | a renewal after 1.5 events     |
 
   Rule: Start
 
@@ -122,59 +120,6 @@ Feature: Keep a consumer online with the SDK
       When the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
       Then onError gets the fatal error of the handler, and the stop signal is not aborted
       And the helper made 1 connection
-
-  Rule: A renewal after a number of events
-
-    Scenario: The helper replaces its connection, and the new consumer gets the later events
-      Given the helper starts in group "tasks", with a renewal after 2 events and a handler that completes, confirms and finalizes each event
-      When the publisher publishes 5 events "placed" to aggregate "order"
-      Then the handler gets each of the 5 events one time
-      And the ongoing list of group "tasks" becomes empty
-      And no connection of the helper got more events than it can, and the helper made 3 connections
-      And the helper did not wait before a connection, and onError got no error
-
-    Scenario: A renewal waits for the work in flight
-      Given the helper starts in group "tasks", with a renewal after 1 event and a handler that holds each event
-      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
-      And the handler holds the event with attempt 1
-      Then group "tasks" has no online consumer
-      And the helper made 1 connection
-      When the test releases the held event, and the handler finalizes it
-      Then the helper is online in group "tasks" with a new consumer ID
-      And onError got no error, and the stop signal of the held event is not aborted
-      And the ongoing list of group "tasks" becomes empty
-
-    Scenario: A stop during a renewal makes no new connection
-      Given the helper starts in group "tasks", with a renewal after 1 event and a handler that holds each event
-      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
-      And the handler holds the event with attempt 1
-      And group "tasks" has no online consumer
-      When the application starts to stop the helper
-      And the test releases the held event, and the handler finalizes it
-      Then the stop ends
-      And the helper made 1 connection
-      And no server process of the helper stays
-
-    Scenario: The time limit of a stop ends a renewal that waits for a hung handler
-      Given the helper starts in group "tasks", with a renewal after 1 event and a handler that confirms each event and then ignores its stop signal
-      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
-      And the handler holds the event with attempt 1
-      And group "tasks" has no online consumer
-      When the application starts to stop the helper with a time limit of 100 milliseconds
-      Then the stop ends
-      And onError got only that error
-      And the helper made 1 connection
-
-    Scenario: A renewal that cannot connect waits as after a lost connection
-      Given the helper starts in group "tasks", with a renewal after 1 event and a handler that holds each event
-      And the publisher publishes event "placed" to aggregate "order" with root "123" and body '{}'
-      And the handler holds the event with attempt 1
-      And the next 1 connections of the helper use a wrong password
-      When the test releases the held event, and the handler finalizes it
-      Then the helper waits 100 milliseconds before it connects again
-      When the test lets the helper continue
-      Then the helper is online in group "tasks" with a new consumer ID
-      And onError got only an error with SQLSTATE "28P01"
 
   Rule: Stop
 

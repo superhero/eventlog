@@ -132,7 +132,7 @@ together, and together with a pace. A limit that is left out is no limit, except
 
 ```ts
 // Each consumer runs at most 4 tasks, and can have one more assigned event ready.
-await limitConsumerGroup(limiter, { consumerGroupName: 'billing', consumerOngoing: 4 });
+await limitConsumerGroup(limiter, { consumerGroupName: 'billing', consumerOngoing: 4, consumerUnfinished: 5 });
 ```
 
 When a limit of the ongoing work is full, `consumersConfirmWithRetry` fails with SQLSTATE 53400
@@ -201,15 +201,6 @@ process.once('SIGTERM', () => void consumer.stop({ timeoutMilliseconds: 20_000 }
   connection, and closes the connection. During a wait, it stops the wait. After the
   unregistration, a handler of released work fails with `UnassignedWorkError` or SQLSTATE
   55000. Skip it. Without a time limit, a handler that does not end blocks the stop.
-- **Renewal:** set `renewAfterEvents` for a consumer that stays online for days. The memory of its
-  server process increases by about 280 bytes for each event, until the connection closes (RFC
-  0072). After that number of events, the helper stops the consumer as `stop()` does, and connects
-  at once as a new consumer with a new consumer ID. 125,000 events keep the growth below 64 MiB.
-  Without the option, the helper does not renew.
-  - During the renewal, this consumer gets no work. With an idle handler, that was 135 ms (median)
-    in RFC 0072. A renewal waits for the handlers, so a handler that does not end keeps the
-    consumer offline. Give each handler a time limit.
-  - `onError` gets no error for a renewal, and `onOnline` gets the new context.
 - **Time limit of the stop:** `stop({ timeoutMilliseconds })` waits at most that time, from the
   call. After the limit:
   - The helper aborts the signal and closes the connection, also during a statement. `onError`
