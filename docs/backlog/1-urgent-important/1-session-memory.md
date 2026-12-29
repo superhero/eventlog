@@ -12,6 +12,7 @@ on 2026-12-26 with a workaround. The developer opened it again, and 0.1.0 waits 
 - **Level 1:** `tests/pgtap/plv8-calls.sql` counts the plv8 calls of each operation.
 - **Level 2:** passed on 2026-12-29. With the corrected plv8, no session grew in 1,000,000 events:
   a writer, batches, a consumer, several groups and a slow handler. All held one connection.
+  On 2026-12-30 it also passed with the image: 1,000,000 appends, and 250,000 events of a consumer.
 - **Decision (2026-12-29):** the image has the corrected plv8, and its memory is not a reason for a
   design. Support for RDS waits for a plv8 with the correction (ADR A02).
 - **Removed (2026-12-29):** the end of each pacer run, and the option `renewAfterEvents` of the SDK.

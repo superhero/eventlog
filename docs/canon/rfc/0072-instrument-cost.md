@@ -1400,6 +1400,18 @@ version in production, the growth stays.
   update of its extension.
 - **Measured with this image** (`STEP=plv8-memory CPU=1`): a writer kept 0.0 bytes for each of
   200,000 appends. A consumer had no growth in 50,000 events, and its slope was -27.7 bytes.
+- **Level 2 with this image passed** (2026-12-30, commit `a6c9a10`, `STEP=plv8-memory SIZES=1000 CPU=1`,
+  report `micro/plv8-memory-level2-image-2026-12-29.json`). 1,000,000 operations are 1,000,000 appends
+  of a writer and 250,000 events of a consumer. No session had a linear growth:
+
+  | Session            | Bytes for each append or event | After the warm-up | Between the halves |
+  | ------------------ | ------------------------------ | ----------------- | ------------------ |
+  | `writer`           | 0.0                            | 0 kB              | 0 kB               |
+  | `writer_batch`     | 0.0                            | 0 kB              | 0 kB               |
+  | `consumer`         | -0.2                           | -180 kB           | 0 kB               |
+  | `consumer_groups`  | 0.0                            | -44 kB            | -52 kB             |
+  | `consumer_ongoing` | 0.4                            | 484 kB            | 236 kB             |
+
 - **The memory of standard plv8 is not a reason for a design.** We assume that plv8 gets the
   correction. So no renewal of a connection and no end of a run exists only for this. The option
   `renewAfterEvents` of the SDK is removed.
