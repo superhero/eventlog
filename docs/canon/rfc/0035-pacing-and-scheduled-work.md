@@ -1690,6 +1690,43 @@ tries after the pauses. `make check` has no test of the value, because it would 
 
 **To stop the pacer,** set its job to not active and end its session. The handbook has these steps.
 
+### The drain of the run with no end (measured 2026-12-30)
+
+**Question:** does the pacer with no end drain late work as fast as the pacer before it?
+
+**Limit, set before the runs:** no cell is more than 5 % slower. **Result: the limit fails** in the
+cells with 1 and 10 consumers. It does not change.
+
+**Method:** `due-drain-pacer` on sds-01, reserved CPUs (SOP 0019), CPUs 4 to 6, in the order old, new,
+new, old. Old is `ec16087` and new is `a6c9a10`. Each run has 3 repeats of a cell, so each value is
+the median of 6. No run of the new pacer ended during a drain. The reports are
+`micro/pacer-end-{a1,b1,b2,a2}.json`.
+
+| Cell      | Old, median (min–max) | New, median (min–max) | New against old | Limit |
+| --------- | --------------------- | --------------------- | --------------- | ----- |
+| 1000x1    | 85.6 s (82.8–104.4)   | 104.8 s (103.2–107.1) | +22 %           | fails |
+| 10000x10  | 113.1 s (112.6–115.8) | 120.1 s (119.7–120.4) | +6 %            | fails |
+| 10000x100 | 26.8 s (26.7–26.9)    | 26.7 s (26.5–26.9)    | 0 %             | holds |
+
+**Cause: a wrong plan made the old pacer faster.** Two more runs had the new version with one old
+function each (`micro/pacer-end-c1.json` and `-d1.json`, 3 repeats):
+
+| Version                                    | 1000x1  | 10000x10 | Scans of `consumer_queues_unassigned` |
+| ------------------------------------------ | ------- | -------- | ------------------------------------- |
+| New, with the old choice of groups (0141)  | 88.8 s  | 112.9 s  | about 1,700 to 1,900                  |
+| New, with the old read of deadlines (0118) | 104.7 s | 119.9 s  | none                                  |
+
+- The old `consumer_queues_step_groups` read about 10,000 entries of that index in each of these scans.
+  The first repeat of 1000x1 did not have this plan, and it took 104 s in the old version too.
+- The pacer assigns an event, and the next round follows with no sleep. The likely effect of the slow
+  read is that the consumer confirms its event before the step looks for a free consumer. The step
+  then assigns again with no sleep. With a fast read, the step finds no free consumer, and the pacer
+  sleeps for up to 100 ms. This order of events is a conclusion from the times. It was not traced.
+
+**No change.** The time of the new pacer is the sleep of design T1, and the plan is the correct one
+(RFC 0073). The old plan reads all unassigned work of all groups, so its cost grows with that work.
+`pacer.sleep_max_ms` can make the sleep shorter.
+
 ### Review of the schedule before the decision (2026-12-28)
 
 The developer asked for a review with the findings and the reasons, and decides after it.
