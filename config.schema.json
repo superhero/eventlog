@@ -104,6 +104,12 @@
               "minimum": 1000,
               "maximum": 60000
             },
+            "failure_log_seconds": {
+              "description": "How often, in seconds, the pacer logs a failure of the same schedule or group that continues (RFC 0035).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            },
             "round_schedules": {
               "description": "The largest number of publication schedules that the pacer runs in one round (RFC 0035). The groups wait for these runs.",
               "type": "integer",
@@ -115,6 +121,18 @@
               "type": "integer",
               "minimum": 60,
               "maximum": 86400
+            },
+            "sleep_min_ms": {
+              "description": "The shortest sleep, in milliseconds, of the pacer after a round that appended nothing (RFC 0035). A lower value uses more CPU when many times are near.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "sleep_max_ms": {
+              "description": "The longest sleep, in milliseconds, of the pacer after a round that appended nothing (RFC 0035). An event that is published during the sleep, and is due at once, can wait for this time.",
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 1000
             }
           }
         },
@@ -158,19 +176,6 @@
               "type": "integer",
               "minimum": 100,
               "maximum": 59000,
-              "x-kind": "RUN"
-            }
-          }
-        },
-        "pacer": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "run_length_seconds": {
-              "description": "How long, in seconds, each run of the pacer loops (RFC 0035). The next run starts at the end of a run, so a short run makes many sessions. A long run keeps more memory (RFC 0072). The next run uses a new value.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 59,
               "x-kind": "RUN"
             }
           }

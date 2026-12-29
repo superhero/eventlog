@@ -261,8 +261,14 @@ holds each other setting:
   after failure n is the first value times 2 to the power of n, and at most the second value.
   They are `100` and `10000` milliseconds, so the pauses are 0.2 s, 0.4 s and so on, up to 10 s.
   The ranges are 10 to 1000 and 1000 to 60000.
+- **`pacer.failure_log_seconds`:** the time between two warnings for the same failure that
+  continues, `60` seconds. The range is 1 to 86400.
 - **`pacer.round_schedules`:** the largest number of schedule runs in a pacer round, `100`. The
   range is 1 to 1000.
+- **`pacer.sleep_min_ms`** and **`pacer.sleep_max_ms`:** the shortest and the longest sleep of the
+  pacer after a pacer round that did nothing, `10` and `100` milliseconds. The ranges are 1 to 50 and
+  50 to 1000. An event that is published during the sleep, and is due at once, can wait for the
+  longest sleep.
 - **`index_builder.build_interval_seconds`:** the time between two tries of an index build, `10`
   seconds. The range is 1 to 59.
 - **`index_builder.wait_poll_ms`:** the time between two checks while the index builder waits

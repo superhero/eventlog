@@ -132,7 +132,7 @@ Feature: Bounded event publication capacity curves
   Scenario: Measure that a paced group keeps its pace under load
     Given make bench PROFILE=capacity JOBS=1 ONLY=publish-paced
     And groups capacity-group-0 and capacity-group-1 get every event, paced at 50 and 10 events in each second
-    And the writers publish above both paces, and each window starts when a run of the pacer job has the window and 3 seconds left
+    And the writers publish above both paces, and each window starts when a run of the pacer job is active
     When the window ends
     Then the harness waits only for the consumers' confirmations, not for every notification
     And each paced group reports the largest number of assignments in any window of its seconds, from the stored "event queued" and "event assigned" times

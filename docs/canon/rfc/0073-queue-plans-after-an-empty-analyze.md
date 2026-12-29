@@ -69,7 +69,8 @@ group. "Seq" is a sequential scan. With generic plans only, the counters of the 
 they make their plans at the real size of the queue: the step and its list of groups (0118,
 0141, called by the pacer job 0142), the list of closed groups (0179, the watcher) and the
 index builder (0102). Lineage 0179 also needs a hash join over all connections, so a setting
-could harm it. A pacer session can keep a bad plan until its end. This is not measured.
+could harm it. **Changed on 2026-12-29:** a run of the pacer has no end now, so its statements are
+corrected ("The pacer").
 
 ## Options
 
@@ -323,4 +324,35 @@ verdict.
   they are smaller. Not measured, and not in this item.
 - **`consumer_queues_next_waiting` (0150)** can use two indexes with the same order on an empty
   queue, `waiting` and `unassigned_group`. In each run here it used `waiting`.
-- **The pacer** can keep a sequential scan for the life of its session. Not measured.
+- **The pacer** kept its sequential scans for the life of its session. Corrected ("The pacer").
+
+## The pacer (Claude Code, 2026-12-29)
+
+A run of the pacer has no end now (RFC 0035), so its statements can no longer stay unchanged.
+
+**Measured.** Workstation, 1 CPU and 1 GiB, 10 paced groups, autovacuum off for the queue. One session
+makes its plans on the analyzed empty queue. Then the queue gets rows, with no analyze. The median of
+5 calls, in ms:
+
+| Routine                       | Queue                       | Before, kept plan | Before, new session | After, kept plan | After, new session |
+| ----------------------------- | --------------------------- | ----------------- | ------------------- | ---------------- | ------------------ |
+| `consumer_queues_step_groups` | 100,000 finalized rows      | 26.8              | 5.3                 | 1.1              | 2.6                |
+| `consumer_queues_pace_sleep`  | 100,000 finalized rows      | 270.1             | 5.5                 | 0.6              | 1.6                |
+| `consumer_queues_step`        | 100,000 finalized rows      | 10.7              | 8.5                 | 1.8              | 5.6                |
+| `consumer_queues_step_groups` | and 100,000 rows, due later | 1150.3            | 62.6                | 0.9              | 1.6                |
+| `consumer_queues_pace_sleep`  | and 100,000 rows, due later | 506.9             | 1.7                 | 1.3              | 2.4                |
+| `consumer_queues_step`        | and 100,000 rows, due later | 32.5              | 2.5                 | 2.0              | 4.1                |
+
+An idle round calls the first two. A kept plan read the whole queue up to 23 times in a call. After
+the change, no call has a sequential scan of the queue. A new session also read all due work of a
+group that is not due yet, from an index with the group only.
+
+**Build.** The method of "Decision", rule 1:
+
+- `consumer_queues_step_groups` (0141) and `consumer_queues_pace_sleep` (0204) have the two settings,
+  and each read has the order of its index. The first reads the oldest time of a group with the group,
+  so it has no second probe.
+- `consumer_queues_past_deadline` (0205) is new: the read of the step for the passed deadlines.
+
+**Tests.** `queue-plans-after-empty-analyze.sql` has the three routines as paths, with a paced
+group of 10,000 waiting rows and a group of 10,000 rows that are due later.

@@ -25,25 +25,25 @@ EXCEPTION
 END;
 $$;
 SELECT
-  results_eq ($$SELECT setting FROM system_settings ORDER BY setting$$, $$VALUES ('connection_watcher.interval_ms'::TEXT), ('index_builder.interval_seconds'), ('pacer.run_length_seconds')$$, 'the setup gives each setting of the kinds CALL, RUN and SCHEDULE its value');
+  results_eq ($$SELECT setting FROM system_settings ORDER BY setting$$, $$VALUES ('connection_watcher.interval_ms'::TEXT), ('index_builder.interval_seconds')$$, 'the setup gives each setting of the kinds CALL, RUN and SCHEDULE its value');
 SELECT
-  results_eq ($$SELECT event FROM contract WHERE aggregate = 'system setting' ORDER BY event$$, $$VALUES ('connection watcher interval changed'::TEXT), ('index builder interval changed'), ('pacer run length changed')$$, 'each setting has a contract of its own');
+  results_eq ($$SELECT event FROM contract WHERE aggregate = 'system setting' ORDER BY event$$, $$VALUES ('connection watcher interval changed'::TEXT), ('index builder interval changed')$$, 'each setting has a contract of its own');
 SELECT
   is_empty ($$SELECT s.setting FROM system_settings AS s JOIN log AS e ON e.event_id = s.event_id WHERE e.aggregate <> 'system setting' OR e.root <> s.setting OR e.event_body -> 'value' <> s.value$$, 'the row of each setting is the value of its last event, which has the key as its root');
 SELECT
-  results_eq ($$SELECT system_setting_value ('pacer.run_length_seconds')$$, $$SELECT value FROM system_settings WHERE setting = 'pacer.run_length_seconds'$$, 'system_setting_value reads the value of a setting');
+  results_eq ($$SELECT system_setting_value ('connection_watcher.interval_ms')$$, $$SELECT value FROM system_settings WHERE setting = 'connection_watcher.interval_ms'$$, 'system_setting_value reads the value of a setting');
 SELECT
   throws_ok ($$SELECT system_setting_value ('pacer.unknown')$$, '42704', NULL, 'a setting without a value is an error, not a silent default');
 SELECT
-  IS (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('pacer run length changed', '{"setting":"pacer.run_length_seconds","value":30}'::JSONB, NULL)$$), NULL, 'a login with writer_setting changes a setting');
+  IS (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('connection watcher interval changed', '{"setting":"connection_watcher.interval_ms","value":2000}'::JSONB, NULL)$$), NULL, 'a login with writer_setting changes a setting');
 SELECT
-  IS ((system_setting_value ('pacer.run_length_seconds'))::INTEGER, 30, 'the change replaces the value of the setting');
+  IS ((system_setting_value ('connection_watcher.interval_ms'))::INTEGER, 2000, 'the change replaces the value of the setting');
 SELECT
-  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('pacer run length changed', '{"setting":"pacer.run_length_seconds","value":60}'::JSONB, NULL)$$), NULL, 'the contract refuses a value outside the range of the key');
+  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('connection watcher interval changed', '{"setting":"connection_watcher.interval_ms","value":60000}'::JSONB, NULL)$$), NULL, 'the contract refuses a value outside the range of the key');
 SELECT
-  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('pacer run length changed', '{"setting":"pacer.run_length_seconds","value":"30 seconds"}'::JSONB, NULL)$$), NULL, 'the contract refuses a value of another type');
+  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('connection watcher interval changed', '{"setting":"connection_watcher.interval_ms","value":"2 seconds"}'::JSONB, NULL)$$), NULL, 'the contract refuses a value of another type');
 SELECT
-  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('pacer run length changed', '{"setting":"connection_watcher.interval_ms","value":30}'::JSONB, NULL)$$), NULL, 'the event of one key cannot change another key');
+  isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('connection watcher interval changed', '{"setting":"index_builder.interval_seconds","value":30}'::JSONB, NULL)$$), NULL, 'the event of one key cannot change another key');
 SELECT
   isnt (pg_temp.qa_as ('qa_setting_writer', $$CALL system_settings_change_with_retry ('index builder interval changed', '{"setting":"index_builder.interval_seconds","value":20,"job":"pacer"}'::JSONB, NULL)$$), NULL, 'the event of a schedule key cannot name another job');
 SELECT
@@ -74,7 +74,7 @@ SELECT
 SELECT
   results_eq ($$SELECT recovery_mode, recovery_limit FROM consumer_groups WHERE consumer_group_name = 'qa-setting-group'$$, $$VALUES ('ACK_RECOVERY'::TEXT, 3)$$, 'a new subscription without a mode gets the default mode and limit of the build');
 SELECT
-  IS (pg_temp.qa_as ('qa_setting_log_writer', $$CALL log_insert_with_retry ('system setting', 'pacer.run_length_seconds', 'pacer run length changed', '1.0', '{"setting":"pacer.run_length_seconds","value":20}'::JSONB, NULL)$$),
+  IS (pg_temp.qa_as ('qa_setting_log_writer', $$CALL log_insert_with_retry ('system setting', 'connection_watcher.interval_ms', 'connection watcher interval changed', '1.0', '{"setting":"connection_watcher.interval_ms","value":3000}'::JSONB, NULL)$$),
     '42501',
     'a writer cannot append a setting through log_insert_with_retry');
 SELECT

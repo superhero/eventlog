@@ -1667,6 +1667,29 @@ minute ago, and 200 missed runs of a schedule. One container of 1 CPU for each d
 **Decision of the developer (2026-12-29): design C1 is rejected** for issue #30. The transition does
 not assign due work, and the pacer stays the only one that does.
 
+### A run with no end (decision of the developer, 2026-12-29)
+
+Issue #32 asks for a continuous pacer. The end after 55 s stayed only because standard plv8 keeps
+memory for each call. The developer decided that this is not a reason for a design (ADR A02), and
+pg_cron starts no second run while one runs. So the end is removed, with its setting
+`pacer.run_length_seconds`. This replaces "The run length stays" above.
+
+Two things depended on the end of a run:
+
+- **A replaced procedure:** a procedure that loops keeps its old definition, so an upgrade would have
+  no effect on it. Each round compares the version of its own row in `pg_proc`, and the run ends when
+  it changed. pg_cron then starts the new definition. A routine that the pacer calls needs no new run.
+- **The warning of a failure** came once in each run. Now it comes again while the failure continues,
+  at most each 60 s for one schedule or group (`pacer.failure_log_seconds`, a build setting).
+- **The query plans** are now kept for the life of the server, not for a minute. The reads of the pacer
+  got a form that keeps its index plans (RFC 0073, "The pacer").
+
+**Checked:** the probe `pacer` replaces the procedure, and a new run was active after 0.9 s. With a
+value of 2 s, a group that failed for 15 s gave warnings after 0.1, 3.3, 6.5 and 13.0 s, which are its
+tries after the pauses. `make check` has no test of the value, because it would wait for 60 s.
+
+**To stop the pacer,** set its job to not active and end its session. The handbook has these steps.
+
 ### Review of the schedule before the decision (2026-12-28)
 
 The developer asked for a review with the findings and the reasons, and decides after it.
@@ -1707,16 +1730,16 @@ The CPU time is the same. The log would grow by about 45 MB in a day. The rows s
 
 #### The checklist of issue #32
 
-| Check                                                                              | State                                         |
-| ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| The three schedules, a run of 185 s, the pending starts, one active run            | Done                                          |
-| Short deadlines through the seconds 55 to 60                                       | Done                                          |
-| The pace of late work                                                              | Done: "The pace of late work"                 |
-| Long deadlines                                                                     | Open: backlog item `pacer-failure-record`     |
-| An early end, repeated failures, the CPU time and the log                          | Done                                          |
-| A hung round, a maintenance stop, the detection of no progress, a pause that grows | Open: backlog item `pacer-failure-record`     |
-| The record of a failure, hold and release                                          | Open: backlog item `pacer-failure-record`     |
-| Housekeeping in a long session, a changed setting, the memory                      | Not necessary while a run ends after 55 s     |
+| Check                                                                              | State                                     |
+| ---------------------------------------------------------------------------------- | ----------------------------------------- |
+| The three schedules, a run of 185 s, the pending starts, one active run            | Done                                      |
+| Short deadlines through the seconds 55 to 60                                       | Done                                      |
+| The pace of late work                                                              | Done: "The pace of late work"             |
+| Long deadlines                                                                     | Open: backlog item `pacer-failure-record` |
+| An early end, repeated failures, the CPU time and the log                          | Done                                      |
+| A hung round, a maintenance stop, the detection of no progress, a pause that grows | Open: backlog item `pacer-failure-record` |
+| The record of a failure, hold and release                                          | Open: backlog item `pacer-failure-record` |
+| Housekeeping in a long session, a changed setting, the memory                      | See "A run with no end"                   |
 
 The comparison of the schedules had design C1 in each container. This branch has no C1, and has only
 the tests of the suite.

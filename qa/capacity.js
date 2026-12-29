@@ -249,17 +249,16 @@ async function drainPaced()
   assert.equal(context.consumer_errors, 0, `every confirmation succeeds: ${JSON.stringify(context.errors)}`);
   assert.equal(context.pending.size, 0, 'no notifications for unacknowledged events');
 }
-// A run of the pacer job takes about 55 seconds, and the next one follows it (RFC 0035). A paced
-// window waits until a run has the window and a margin left, so the job steps the groups
-// throughout the window. False when no run had enough time left.
-async function waitForPacer(needed)
+// A paced window waits until a run of the pacer job is active. The run has no end (RFC 0035), so the
+// job steps the groups throughout the window. False when no run started.
+async function waitForPacer()
 {
   const until = Date.now() + 130000;
   while (Date.now() < until)
   {
     check();
-    const left = (await client.query("SELECT\n  55 - EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - query_start)::FLOAT8 AS seconds\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  datname = current_database()\n  AND backend_type <> 'client backend'\n  AND query LIKE 'CALL consumer_queues_pace%'\n  AND state = 'active';")).rows[0]?.seconds;
-    if (left >= needed) return true;
+    const running = (await client.query("SELECT\n  1\nFROM\n  pg_catalog.pg_stat_activity\nWHERE\n  datname = current_database()\n  AND backend_type <> 'client backend'\n  AND query LIKE 'CALL consumer_queues_pace%'\n  AND state = 'active';")).rowCount;
+    if (running) return true;
     await delay(250);
   }
   return false;
@@ -900,7 +899,7 @@ async function measure(test, count, repetition, variant)
       await measurePlans(test, variant, template, cloneSeconds);
       return;
     }
-    const pacerRunning = test.paces ? await waitForPacer(options.seconds + 3) : null;
+    const pacerRunning = test.paces ? await waitForPacer() : null;
     const projectionStart = (await client.query("SELECT\n  pg_catalog.clock_timestamp() AS now;")).rows[0].now;
     const explainSamples = [];
     let explainStart = 0;
@@ -1456,7 +1455,7 @@ async function prefetchCell(test, design, round)
     }
     await client.query("SELECT\n  pg_stat_statements_reset ();");
     const countersBefore = await waitCounters(watched), clockBefore = Date.now();
-    const pacerRunning = pace ? await waitForPacer(warm + window + 5) : null;
+    const pacerRunning = pace ? await waitForPacer() : null;
     const t0 = performance.now(), from = t0 + warm * 1000, to = from + window * 1000;
     const until = async time =>
     {

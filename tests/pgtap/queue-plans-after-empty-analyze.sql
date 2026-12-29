@@ -1,13 +1,14 @@
 BEGIN;
 SELECT
   plan (10);
--- The queue statements of the publish, confirm, finalize, assign and recovery paths keep index
+-- The queue statements of the publish, confirm, finalize, assign, recovery and pacer paths keep index
 -- plans when the queue grows after it was analyzed while empty (RFC 0073). PL/pgSQL keeps a
 -- generic plan after five calls. A plan made while the queue has no or few pages stays until
 -- the next analyze of the queue, so the test keeps one session: it makes the plans on the empty
 -- queue, adds rows with no analyze, and runs each path again. Four groups get 10,000 rows of
 -- history each. A fifth group, with no consumer, gets 10,000 waiting rows: a statement that
--- reads the unconfirmed work of all groups reads them. One of the groups with history has
+-- reads the unconfirmed work of all groups reads them. That group has a pace, for the pacer. A sixth
+-- group gets 10,000 rows of due work. One of the groups with history has
 -- limits (RFC 0069).
 -- The counters of the transaction give the reads of the real routines, so no copy of a
 -- statement can differ from the lineage. A sequential scan counts in seq_scan. An index scan
@@ -23,6 +24,10 @@ CALL log_insert ('system consumer coordination', 'qa-empty-b', 'consumer group s
 CALL log_insert ('system contract', NULL, 'contract registered', '1.0', '{"aggregate":"qa-empty-limits","event":"created","schema":{"type":"object"}}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-empty-limits', 'consumer group subscription registered', '1.0', '{"consumer_group_name":"qa-empty-limits","aggregate":"qa-empty-limits","event":"created","version":"1.0"}'::JSONB);
 CALL log_insert ('system consumer coordination', 'qa-empty-limits', 'consumer group limited', '1.0', '{"consumer_group_name":"qa-empty-limits","consumer_unconfirmed":2,"consumer_ongoing":1,"consumer_unfinished":3,"group_unconfirmed":3,"group_ongoing":2,"group_unfinished":3}'::JSONB);
+-- The pace of the waiting group. Its window is full at the clock of the sleep, and empty at the clock
+-- of the groups, so both read its waiting work.
+INSERT INTO consumer_group_paces (consumer_group_name, pace_events, pace_seconds, pace_assigned)
+  VALUES ('qa-empty-waiting', 1, 1, ARRAY['2026-12-25 09:59:59.05Z'::TIMESTAMPTZ]);
 -- The events of the history are stored first, with no triggers. The setting removes each plan of
 -- the session, so it must not change after the rounds on the empty queue.
 SET LOCAL session_replication_role = REPLICA;
@@ -274,6 +279,12 @@ BEGIN
     q.consumer_group_name = 'qa-empty-a'
     AND q.consumer_id = second_closed;
   PERFORM
+    pg_temp.qa_call (round, 'pacer: groups', 'SELECT consumer_queues_step_groups (''2026-12-25 10:00:10Z'')');
+  PERFORM
+    pg_temp.qa_call (round, 'pacer: sleep', 'SELECT consumer_queues_pace_sleep (''2026-12-25 10:00Z'', ''2026-12-25 10:00Z'')');
+  PERFORM
+    pg_temp.qa_call (round, 'pacer: step', 'CALL consumer_queues_step (''qa-empty-due'', ''2026-12-25 10:00Z'')');
+  PERFORM
     pg_temp.qa_call (round, 'handle dead letter', pg_catalog.format('CALL consumers_handle_dead_letter (''qa-empty-a'', %L, %L)', me, target));
 END;
 $$;
@@ -328,6 +339,18 @@ FROM
 WHERE
   l.aggregate = 'qa-empty'
   AND l.root = 'history';
+INSERT INTO consumer_queues (consumer_group_name, event_id, aggregate, consumer_due_queued_event, consumer_deadline_queued_event)
+SELECT
+  'qa-empty-due',
+  l.event_id,
+  'qa-empty',
+  '2026-12-26 10:00Z',
+  '2026-12-27 10:00Z'
+FROM
+  log AS l
+WHERE
+  l.aggregate = 'qa-empty'
+  AND l.root = 'history';
 DO $$
 BEGIN
   PERFORM
@@ -349,7 +372,7 @@ $$;
 SELECT
   results_eq ($$SELECT c.relpages, c.reltuples::INTEGER FROM pg_catalog.pg_class AS c WHERE c.oid = 'consumer_queues'::REGCLASS$$, $$VALUES (0, 0)$$, 'the queue still has the statistics of an empty queue');
 SELECT
-  results_eq ($$SELECT pg_catalog.count(*) FROM consumer_queues AS q INNER JOIN log AS l ON l.event_id = q.event_id WHERE l.aggregate = 'qa-empty' AND l.root = 'history'$$, $$VALUES (50000::BIGINT)$$, 'the queue has 40,000 rows of history and 10,000 waiting rows');
+  results_eq ($$SELECT pg_catalog.count(*) FROM consumer_queues AS q INNER JOIN log AS l ON l.event_id = q.event_id WHERE l.aggregate = 'qa-empty' AND l.root = 'history'$$, $$VALUES (60000::BIGINT)$$, 'the queue has 40,000 rows of history, 10,000 waiting rows and 10,000 due rows');
 -- Each of the 11 rounds has the same events, so the counts below are not empty.
 SELECT
   results_eq ($$SELECT l.event, pg_catalog.count(*) FROM log AS l WHERE l.aggregate = 'system consumer coordination' AND l.root LIKE 'qa-empty-%' AND l.event IN ('event released', 'event expired', 'event recovered', 'event dead-lettered', 'dead letter handled') GROUP BY 1 ORDER BY 1$$, $$VALUES ('dead letter handled', 11::BIGINT), ('event dead-lettered', 44::BIGINT), ('event expired', 11::BIGINT), ('event recovered', 44::BIGINT), ('event released', 11::BIGINT)$$, 'each round releases, expires, recovers and dead-letters work');
@@ -415,11 +438,13 @@ SELECT
     '{}'::JSONB,
     'with generic plans only, no path scans the queue');
 SELECT
-  IS (pg_temp.qa_wide ('generic'), '{}'::JSONB, 'with generic plans only, no path reads its whole group or all waiting work');
+  IS (pg_temp.qa_wide ('generic'),
+    '{}'::JSONB,
+    'with generic plans only, no path reads its whole group or all waiting work');
 -- At this size, the costs alone select the right plan for some of the routines. The settings make
 -- the plan independent of the costs, so the test also keeps the settings.
 SELECT
-  is_empty ($$SELECT kept.routine FROM (VALUES ('consumer_queue_read_groups', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_attempts', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_closed_holders', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_held', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_locate', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_select_consumer', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_select_limited', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_unfinished', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('on_dead_letter_handled', '{enable_seqscan=off}'::TEXT[]), ('on_event_assigned', '{enable_seqscan=off}'::TEXT[]), ('on_event_dead_lettered', '{enable_seqscan=off}'::TEXT[]), ('on_event_expired', '{enable_seqscan=off}'::TEXT[]), ('on_event_progressed', '{enable_seqscan=off,enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('on_event_recovered', '{enable_seqscan=off}'::TEXT[]), ('on_event_released', '{enable_seqscan=off}'::TEXT[])) AS kept (routine, settings) LEFT JOIN pg_catalog.pg_proc AS p ON p.proname = kept.routine AND p.proconfig @> kept.settings WHERE p.oid IS NULL$$, 'each routine keeps its planner settings');
+  is_empty ($$SELECT kept.routine FROM (VALUES ('consumer_queue_read_groups', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_attempts', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_closed_holders', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_held', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_locate', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_pace_sleep', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_past_deadline', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_step_groups', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_select_consumer', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_select_limited', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('consumer_queues_unfinished', '{enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('on_dead_letter_handled', '{enable_seqscan=off}'::TEXT[]), ('on_event_assigned', '{enable_seqscan=off}'::TEXT[]), ('on_event_dead_lettered', '{enable_seqscan=off}'::TEXT[]), ('on_event_expired', '{enable_seqscan=off}'::TEXT[]), ('on_event_progressed', '{enable_seqscan=off,enable_sort=off,enable_incremental_sort=off}'::TEXT[]), ('on_event_recovered', '{enable_seqscan=off}'::TEXT[]), ('on_event_released', '{enable_seqscan=off}'::TEXT[])) AS kept (routine, settings) LEFT JOIN pg_catalog.pg_proc AS p ON p.proname = kept.routine AND p.proconfig @> kept.settings WHERE p.oid IS NULL$$, 'each routine keeps its planner settings');
 SELECT
   finish ();
 ROLLBACK;

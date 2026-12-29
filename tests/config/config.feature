@@ -51,13 +51,13 @@ Feature: The config commands
     Then the plan runs "EVENTLOG_ENV=staging npm run build"
 
   Scenario: get prints the value of the first source that has it
-    When the operator runs "config get pacer.run_length_seconds"
-    Then the command prints "55"
-    Given the file "config.qa.json" sets "pacer.run_length_seconds" to 50
-    When the operator runs "config get pacer.run_length_seconds --env qa"
+    When the operator runs "config get index_builder.interval_seconds"
+    Then the command prints "10"
+    Given the file "config.qa.json" sets "index_builder.interval_seconds" to 50
+    When the operator runs "config get index_builder.interval_seconds --env qa"
     Then the command prints "50"
-    Given the variable "EVENTLOG_PACER_RUN_LENGTH_SECONDS" is "45"
-    When the operator runs "config get pacer.run_length_seconds --env qa"
+    Given the variable "EVENTLOG_INDEX_BUILDER_INTERVAL_SECONDS" is "45"
+    When the operator runs "config get index_builder.interval_seconds --env qa"
     Then the command prints "45"
 
   Scenario: The named environment local has no TLS to the database, unless the file or a variable sets it
@@ -92,9 +92,9 @@ Feature: The config commands
     And the command does not print "qa-secret-tagged"
 
   Scenario: A config file of the old layout is refused, with the new place of each key
-    Given the file "config.qa.json" holds the text "{ \"pacer\": { \"run_length_seconds\": 50 }, \"pg\": { \"password\": \"qa-secret-old\" } }"
-    When the operator runs "config get pacer.run_length_seconds --env qa"
-    Then the command fails with a message that contains "Move pacer.run_length_seconds to runtime.pacer.run_length_seconds, pg.password to runtime.pg.password"
+    Given the file "config.qa.json" holds the text "{ \"index_builder\": { \"interval_seconds\": 50 }, \"pg\": { \"password\": \"qa-secret-old\" } }"
+    When the operator runs "config get index_builder.interval_seconds --env qa"
+    Then the command fails with a message that contains "Move index_builder.interval_seconds to runtime.index_builder.interval_seconds, pg.password to runtime.pg.password"
     And the command does not print "qa-secret-old"
 
   Scenario: get refuses a key that is not in the schema
@@ -131,9 +131,9 @@ Feature: The config commands
     Then the connection goes to the host "db.example", port 5432 and database "eventlog"
 
   Scenario: A variable with the wrong type names the variable
-    Given the variable "EVENTLOG_PACER_RUN_LENGTH_SECONDS" is "soon"
-    When the operator runs "config get pacer.run_length_seconds"
-    Then the command fails with a message that contains "(from EVENTLOG_PACER_RUN_LENGTH_SECONDS)"
+    Given the variable "EVENTLOG_INDEX_BUILDER_INTERVAL_SECONDS" is "soon"
+    When the operator runs "config get index_builder.interval_seconds"
+    Then the command fails with a message that contains "(from EVENTLOG_INDEX_BUILDER_INTERVAL_SECONDS)"
 
   Scenario: A raw ? in the pg.url password does not show the password in the message
     Given the variable "EVENTLOG_PG_URL" is "postgres://app:12?Xy9z@db.example/eventlog"
@@ -193,34 +193,34 @@ Feature: The config commands
     When the operator answers the wizard for the environment "qa":
       | key                            | answer |
       | connection_watcher.interval_ms |        |
-      | pacer.run_length_seconds       |        |
+      | index_builder.interval_seconds       |        |
     Then the file "config.qa.json" now sets "connection_watcher.interval_ms" to 2000
-    And the file "config.qa.json" does not set "pacer.run_length_seconds"
+    And the file "config.qa.json" does not set "index_builder.interval_seconds"
 
   Scenario: The wizard writes a build setting into the object build
     When the operator answers the wizard for the environment "qa":
       | key                | answer |
       | limits.batch_items | 500    |
     Then the file "config.qa.json" now sets "limits.batch_items" to 500
-    And the wizard printed "A build setting: the setup of a new database or make upgrade applies it." 16 times
+    And the wizard printed "A build setting: the setup of a new database or make upgrade applies it." 19 times
 
   Scenario: The wizard asks again after an incorrect value
     When the operator answers the wizard for the environment "qa":
       | key                      | answer |
-      | pacer.run_length_seconds | soon   |
-      | pacer.run_length_seconds | 60     |
-      | pacer.run_length_seconds | 50     |
+      | index_builder.interval_seconds | soon   |
+      | index_builder.interval_seconds | 60     |
+      | index_builder.interval_seconds | 50     |
     Then the wizard printed "Try again." 2 times
-    And the file "config.qa.json" now sets "pacer.run_length_seconds" to 50
+    And the file "config.qa.json" now sets "index_builder.interval_seconds" to 50
 
   Scenario: The wizard asks again when a variable has the wrong type and the answer is empty
-    Given the variable "EVENTLOG_PACER_RUN_LENGTH_SECONDS" is "soon"
+    Given the variable "EVENTLOG_INDEX_BUILDER_INTERVAL_SECONDS" is "soon"
     When the operator answers the wizard for the environment "qa":
       | key                      | answer |
-      | pacer.run_length_seconds |        |
-      | pacer.run_length_seconds | 50     |
+      | index_builder.interval_seconds |        |
+      | index_builder.interval_seconds | 50     |
     Then the wizard printed "Try again." 1 times
-    And the file "config.qa.json" now sets "pacer.run_length_seconds" to 50
+    And the file "config.qa.json" now sets "index_builder.interval_seconds" to 50
 
   Scenario: The wizard asks again after a refused pg.url, and does not show it
     When the operator answers the wizard for the environment "qa":
@@ -246,7 +246,7 @@ Feature: The config commands
     And the file "config.qa.json" now sets "pg.password" to the text "qa-secret-not-seen"
 
   Scenario: The wizard makes a replaced file private
-    Given the file "config.qa.json" sets "pacer.run_length_seconds" to 50
+    Given the file "config.qa.json" sets "index_builder.interval_seconds" to 50
     When the operator answers the wizard for the environment "qa":
       | key         | answer    |
       | replace     | y         |
@@ -254,23 +254,23 @@ Feature: The config commands
     Then only the owner can read the file "config.qa.json"
 
   Scenario: apply appends one event for each changed setting, and none for the same values
-    Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50
+    Given the configurator applies with the file "config.qa.json" that sets "index_builder.interval_seconds" to 50
     Then the command prints "config: applied 1 runtime setting"
-    And the database has 1 more event for setting "pacer.run_length_seconds"
-    And the database holds 50 for setting "pacer.run_length_seconds"
+    And the database has 1 more event for setting "index_builder.interval_seconds"
+    And the database holds 50 for setting "index_builder.interval_seconds"
     When the configurator applies again
     Then the command prints "config: the database has each runtime value already"
-    And the database has 0 more events for setting "pacer.run_length_seconds"
+    And the database has 0 more events for setting "index_builder.interval_seconds"
 
   Scenario: apply gives a removed key its default again
-    Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50
-    When the key "pacer.run_length_seconds" is removed from "config.qa.json"
+    Given the configurator applies with the file "config.qa.json" that sets "index_builder.interval_seconds" to 50
+    When the key "index_builder.interval_seconds" is removed from "config.qa.json"
     And the configurator applies again
     Then the command prints "config: applied 1 runtime setting"
-    And the database holds 55 for setting "pacer.run_length_seconds"
+    And the database holds 10 for setting "index_builder.interval_seconds"
 
   Scenario: apply succeeds for a login that is not a superuser, after its report of the parameters
-    Given the configurator applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 55
+    Given the configurator applies with the file "config.qa.json" that sets "index_builder.interval_seconds" to 10
     Then the command succeeds
     And the command does not print "cannot read the server parameters"
 
@@ -291,20 +291,20 @@ Feature: The config commands
     And the command prints "connection_watcher.interval_ms = 2000"
     And the command prints "limits.batch_items: the config has 500, the database has 1000. The change is pending until make upgrade"
     And the database holds 2000 for setting "connection_watcher.interval_ms"
-    And the database holds 55 for setting "pacer.run_length_seconds"
+    And the database holds 10 for setting "index_builder.interval_seconds"
 
   Scenario: apply changes nothing when one of two values is not valid
-    Given the file "config.qa.json" sets "pacer.run_length_seconds" to 60
+    Given the file "config.qa.json" sets "index_builder.interval_seconds" to 60
     And the configurator applies with the file "config.qa.json" that sets "connection_watcher.interval_ms" to 2000
-    Then the command fails with a message that contains "pacer.run_length_seconds: 60 is more than 59"
+    Then the command fails with a message that contains "index_builder.interval_seconds: 60 is more than 59"
     And the database has 0 more events for setting "connection_watcher.interval_ms"
     And the database holds 1000 for setting "connection_watcher.interval_ms"
 
   Scenario: The entry point changes nothing when one of two values in a transaction is not valid
-    When the configurator changes "connection_watcher.interval_ms" to 2000 and "pacer.run_length_seconds" to 60 in one transaction
-    Then the transaction fails, and the database holds 1000 for "connection_watcher.interval_ms" and 55 for "pacer.run_length_seconds"
+    When the configurator changes "connection_watcher.interval_ms" to 2000 and "index_builder.interval_seconds" to 60 in one transaction
+    Then the transaction fails, and the database holds 1000 for "connection_watcher.interval_ms" and 10 for "index_builder.interval_seconds"
 
   Scenario: apply refuses a login without writer_setting
-    Given the writer applies with the file "config.qa.json" that sets "pacer.run_length_seconds" to 50
+    Given the writer applies with the file "config.qa.json" that sets "index_builder.interval_seconds" to 50
     Then the command fails with a message that contains "permission denied"
-    And the database holds 55 for setting "pacer.run_length_seconds"
+    And the database holds 10 for setting "index_builder.interval_seconds"

@@ -45,8 +45,10 @@ pace, does not wait for the pacer.
 - **Start:** pg_cron keeps one job run of the pacer active.
 - **Pacer rounds:** the pacer then works in short pacer rounds. A pacer round is one pass
   of the pacer through its tasks.
-- **End:** each job run of the pacer ends after about 55 seconds. The next job run starts
-  immediately after it. If a job run ends early, the next one starts after about one second or less.
+- **End:** the job run has no end. If it fails or its session ends, the next one starts after about
+  one second or less. An upgrade that replaces the pacer also starts a new job run.
+- **Stop for maintenance:** as the setup administrator, set the pg_cron job `pacer` to not active,
+  then end its session with `pg_terminate_backend`. To start the pacer again, set the job to active.
 - **Start of the server:** after a start of the server, the pacer starts when pg_cron starts,
   after some seconds. An event assignment that depends on time waits until then.
 
@@ -64,7 +66,8 @@ A pacer round has two parts, in this order:
    one consumer group.
 
 After a pacer round that did something, the next one follows immediately. Else the pacer sleeps
-until the next due time, deadline or free slot, for 100 ms at most.
+until the next due time, deadline or free slot, for 100 ms at most. The build setting
+`pacer.sleep_max_ms` can change this limit.
 
 The schedule runs come first. Thus the pacer steps of the same pacer round can assign the
 events that the schedule runs publish.
@@ -95,8 +98,9 @@ A pacer step has two parts, in this order:
   after a pause. The pause becomes two times as long after each failure: 0.2 s, 0.4 s and so on, up
   to 10 s. The build settings `pacer.failure_pause_ms` and `pacer.failure_pause_max_ms` can
   change it.
-- **Server log:** the server log records the failure as a warning, one time in each job
-  run of the pacer.
+- **Server log:** the server log records the failure as a warning. While the failure continues, the
+  warning comes again after 60 seconds. The build setting `pacer.failure_log_seconds` can change
+  this time.
 
 ## Assignment due time
 
