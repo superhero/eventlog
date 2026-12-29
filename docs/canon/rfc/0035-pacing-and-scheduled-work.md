@@ -1744,6 +1744,39 @@ The CPU time is the same. The log would grow by about 45 MB in a day. The rows s
 The comparison of the schedules had design C1 in each container. This branch has no C1, and has only
 the tests of the suite.
 
+### Options for the record of a failure (Claude Code, 2026-12-29)
+
+The developer selects one. Nothing of this is built.
+
+**Now:** a schedule or a group that fails gives a warning in the server log, then at most one each
+60 s. The number of failures and the pause are in the memory of the run, so a new run forgets
+them. No client can see a failure, and nobody can stop the tries of one schedule or group.
+
+| Option                       | After a restart | Seen by a client | Rebuilt by a replay | Hold and release  | Cost                                     |
+| ---------------------------- | --------------- | ---------------- | ------------------- | ----------------- | ---------------------------------------- |
+| R0. The server log, as now   | Forgotten       | No               | No                  | No                | None                                     |
+| R1. An event for each change | Kept            | Yes, a read      | Yes                 | Yes, also events  | At most 2 events for each failure period |
+| R2. A row in its own table   | Kept            | Yes, a read      | No                  | Only as a setting | One update for each failed try           |
+
+**R1 in detail.**
+
+- **Start:** `pacer failure started`, with the schedule or the group, the SQLSTATE, the message
+  and the time of the first failure. It comes after the third failure in a row, so one lock
+  timeout gives no event.
+- **End:** `pacer failure ended`, with the number of tries, after the first try that succeeds.
+- **Hold and release:** `pacer work held` and `pacer work released`, from an administrator. The
+  pacer does not list a held schedule or group. A deadline continues to run during a hold: the
+  work expires after the release, as after downtime.
+- **When the record fails too,** for example because no append works: the warning in the server
+  log stays, and the next failed try records again. The rows of the projection prevent a second
+  event.
+- **A failure never holds work automatically.** An automatic hold would stop a group after a short
+  disturbance, and its work would pass its deadlines with nobody there.
+
+**Recommendation: R1.** A hold is a decision, so it must be an event (ADR B02), and R2 needs an
+event for it too. R2 also writes on each try. R0 is sufficient only if the server log has an
+alarm.
+
 ### Baseline of main (set 2026-12-22, before the run)
 
 Part B of main with the read of RFC 0062. It closes the gap that the issue names. It is not
