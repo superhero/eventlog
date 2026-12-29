@@ -1363,8 +1363,35 @@ measured session had no samples of its own. Two sessions, each on its own server
   part of the step at a time (notifications, samples, `track_functions`) showed no part that gives
   a steady growth. What moves the memory by about 100 kB in a short run is not known.
 - **Not tested here:** batches, several groups, a slow handler and a client that holds its
-  connection. They are in level 2. The run stopped at 1,000,000 events, not at 2,000,000, because
-  the stop rule of level 3 was met.
+  connection. The next section has them. The run stopped at 1,000,000 events, not at 2,000,000,
+  because the stop rule of level 3 was met.
+
+### Result: no session grows with the corrected plv8 (level 2, 2026-12-29)
+
+**Method:** `STEP=plv8-memory CPU=1` on 2026-12-28, with the two images of "Result: the cause of
+the plv8 growth". Each session holds one connection and has no renewal. The host was shared and
+busy, so the times of these runs are not a result. The growth is in bytes for each appended event
+(writers) or finalized event (consumers).
+
+| Session            | plv8 3.2.5, 200,000 operations | Corrected, 1,000,000 events | After the warm-up | Between the halves |
+| ------------------ | ------------------------------ | --------------------------- | ----------------- | ------------------ |
+| `writer`           | 64.4                           | 0.0                         | 44 kB             | 4 kB               |
+| `writer_batch`     | 79.8                           | 0.0                         | 0 kB              | 0 kB               |
+| `consumer`         | 273.8                          | 0.2                         | 32 kB             | 0 kB               |
+| `consumer_groups`  | 276.3                          | 0.2                         | -264 kB           | 0 kB               |
+| `consumer_ongoing` | 266.2                          | 0.3                         | 1,572 kB          | -280 kB            |
+
+The values of `writer` and `consumer` with plv8 3.2.5 are from the first result above. 200,000
+operations are 50,000 events of a consumer.
+
+- **Level 2 passed.** Each session meets the memory limit L1 with no renewal: at most 64 MiB after
+  the warm-up, and at most 4 MiB between the two halves.
+- **The test finds the growth.** With plv8 3.2.5, the three new sessions had a linear growth.
+- **A batch does not prevent the growth.** Each event of a batch has its two plv8 calls.
+- **The work was correct.** Each consumer had 6 plv8 calls for each event in both versions.
+
+**What this does not solve:** the result is for the corrected plv8. With plv8 3.2.5, which is the
+version in production, the growth stays.
 
 **Next for plv8:** the developer decides on a pull request to plv8. Until RDS has a release with
 the correction, the growth stays in production, and what 0.1.0 does about it is open.
