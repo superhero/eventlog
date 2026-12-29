@@ -1398,6 +1398,8 @@ version in production, the growth stays.
 - **The image has plv8 3.2.4 with the four lines** (`patches/plv8-context-handle.patch`, ADR A02).
   Its transaction callback is the same as in 3.2.5. 3.2.4 stays, so an existing database needs no
   update of its extension.
+- **Measured with this image** (`STEP=plv8-memory CPU=1`): a writer kept 0.0 bytes for each of
+  200,000 appends. A consumer had no growth in 50,000 events, and its slope was -27.7 bytes.
 - **The memory of standard plv8 is not a reason for a design.** We assume that plv8 gets the
   correction. So no renewal of a connection and no end of a run exists only for this.
 - **RDS:** its support waits for a plv8 with the correction.
