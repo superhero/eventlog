@@ -1407,6 +1407,46 @@ version in production, the growth stays.
 - **This replaces** the decision to keep the renewal as a protection, and the reason to end each run
   of the pacer.
 
+### PostgreSQL keeps 16 bytes for each commit in a procedure (Claude Code, 2026-12-29)
+
+A run of the pacer has no end now, so its session was measured. It grew by 31.5 bytes for each run
+of a schedule (from 13.6 to 20.0 MB, over 202,000 runs). plv8 is not the cause.
+
+**Cause, proved.** `pgstat_get_transactional_drops` of PostgreSQL allocates a list of the
+statistics to drop, also when the list is empty. `RecordTransactionCommit` frees it only when it
+has items. An empty allocation still takes 16 bytes. In a normal transaction the memory ends with
+the transaction. A `COMMIT` in a procedure allocates it in the memory of the procedure, which
+stays until the procedure ends. Each run of a schedule has two such commits, the publication and
+the step.
+
+- A loop of `INSERT` and `COMMIT` in a `DO` block, with no extension, keeps 16 bytes for each
+  commit in PostgreSQL 16.14, 17.11 and 18.6. A debugger showed the allocation in 18.7. The source
+  of the main branch still has it.
+- A search found no report of it.
+
+**Correction, proved.** Two times the same word in `src/backend/access/transam/xact.c`:
+
+```diff
+- if (ndroppedstats)
++ if (droppedstats)
+   pfree(droppedstats);
+```
+
+| Pacer, one session  | 12,000 runs | 73,000 runs | Growth for each commit in the loop |
+| ------------------- | ----------- | ----------- | ---------------------------------- |
+| PostgreSQL 18.6     | 13,584 kB   | 15,476 kB   | 16 bytes                           |
+| The same, corrected | 13,192 kB   | 13,196 kB   | 0 bytes                            |
+
+**Effect.** Only a procedure that commits in a long loop is affected: here, the pacer. A writer
+and a consumer commit from the client. With 10 paced events each second, it is about 28 MB in a
+day. A new run of the pacer frees it.
+
+**Not decided.** The image has the PostgreSQL package of Debian. The correction needs a server
+that we build. A build of the PostgreSQL source with the options of the package started only after
+two paths were set again (the libraries and the socket), because the package has patches of its
+own. So a build for the image must use the source package of Debian. The pacer gets no workaround
+(decision of the developer, 2026-12-29).
+
 ## Not measured
 
 Written before the runs:
