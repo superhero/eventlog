@@ -9,7 +9,7 @@ the count of the failures and the pause before the next try.
 - **Next step:** Write the options for the record in RFC 0035: an event for a change of state, or a
   row of its own. Then ask the developer to select one.
 - **Done when:** a failure and its recovery each have one record, a held schedule or group is not
-  tried, and a test covers a hung round and a maintenance stop.
+  tried, and tests cover a hung round, a maintenance stop and a long deadline.
 - **Estimate:**
   - Process time: `make check`: 10 to 15 minutes, 2 runs.
   - AI work: unknown.
