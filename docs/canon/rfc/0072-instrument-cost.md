@@ -1134,7 +1134,9 @@ One MB is 1,000 kB of `/proc`. The warm-up growth of the first 20 % also contain
 the 15.4 MB of the long writer, about 12.6 MB is the slope, so the true warm-up is about 3 MB.
 
 - **P1 holds for the writer** and does not hold for the consumer. The growth of both is linear.
-- **P2 holds:** each control is valid. A session with no plv8 call does not increase.
+- **P2 holds:** each control is valid. The two controls with no plv8 call had
+  a slope of 0.0 bytes. The consumer with no plv8 call had a small positive slope, 1.1 and 1.4 bytes
+  for each event. Its behavior over a long time is not known (issue #31).
 - **P3 holds:** `plv8_reset ()` by the login of the writer changes nothing. The slope is the same
   as with no reset.
 - **P4:** the size, and the reset, agree with the cause in the source. No changed build of plv8
@@ -1246,9 +1248,153 @@ advice in a released document. Do not wait for a fix of plv8 in 0.1.0: the growt
 about 238,000 events, and a new connection removes it. Do the long test (does the growth stop?) as
 level 3 on the server.
 
-**The developer decides** if 0.1.0 can have the growth, with this limit in its documents.
+**Decision of the developer (2026-12-28):** 0.1.0 cannot have the growth, also not with the limit in
+its documents. Find the cause of each part, also of the growth with no plv8, and a real solution. A
+renewal of the connection stays only as a protection.
 
 For the pacer, this is the reason to keep the end of a run after 55 s.
+
+### Plan of the research (2026-12-28, written before the runs)
+
+The rounds follow SOP 0022: each takes the most valuable 20 % of what is left. A finding can add a
+test, in the round where it belongs.
+
+| Part                    | Growth now                  | State                                         |
+| ----------------------- | --------------------------- | --------------------------------------------- |
+| Each new plv8 call      | 32 bytes                    | Very probable: a context handle with no reset |
+| The rest of a consumer  | about 70 bytes each event   | Not known                                     |
+| A consumer with no plv8 | 1.1 to 1.4 bytes each event | Not known, and it can level off               |
+
+**Round 1, short runs that decide what to build:**
+
+1. plv8 3.2.5 against the same source with the missing reset, in PostgreSQL: an empty procedure, the
+   writer and the consumer. It shows what plv8 causes, and what stays after a correction.
+2. The steps of a consumer apart, with plv8 and with none: a confirmation with no waiting work, the
+   same with an assignment, the same with no notification, and a finalization.
+3. For each growth: is it in a memory context of PostgreSQL, in the V8 heap, or in neither? This
+   tells which code to read.
+4. The parts of the growth that stay with the corrected plv8 or with no plv8 get a solution here.
+
+**plv8 (decision of the developer, 2026-12-28):** when run 1 proves that the missing reset is the
+cause, the work on plv8 stops here. The developer gets the evidence, and we discuss a pull request
+to the plv8 repository before a publication. The correction is four lines, and 4.0.0-ALPHA has
+them already. RDS does not permit our own build (ADR A02), so what 0.1.0 does until a release of
+plv8 has the correction is open.
+
+**Level 1:** `make check`, with a count of the plv8 calls (`tests/pgtap/plv8-calls.sql`): 2 for an
+append, 4 for a confirmation that gives the next work, and 2 for a finalization. The first plan was
+a test of the memory. Its samples move by about 100 kB, so a short test is not reliable, and a
+reliable test is too slow for each change. The count is the same in each run, and takes 1.1 to 1.5 s.
+It finds a new plv8 call, but not a growth with another cause. That is a question of level 2.
+
+**Level 2:** one run of 1,000,000 events with the selected solution, and one run each for a client
+that holds its connection, for batches, for several groups and for a slow handler.
+
+- **The sessions of the step:** each session of `plv8-memory` holds one connection from start to
+  end, so `writer` and `consumer` are the client that holds its connection. `writer_batch` appends
+  batches of 100. `consumer_groups` is one consumer of 5 groups. `consumer_ongoing` is the slow
+  handler: it confirms at once, and has up to 100 events that are confirmed and not finalized.
+- **The test of the test:** the new sessions also run with the original plv8, for 200,000
+  operations. They must show its growth, or they cannot show that a correction removes it.
+
+**Level 3:** the plateau. One session with no renewal, with checkpoints at 250,000, 500,000,
+1,000,000 and 2,000,000 events, then double. It stops when three windows of equal size show no
+growth, or when the growth is still linear after the last checkpoint of the time budget. Then the
+same in a new session.
+
+- **Machine:** a cluster of Raspberry Pi computers, which the developer offered. ARM can have other
+  sizes, so level 3 answers if and where the growth stops. The exact bytes come from x86-64.
+- **Start:** the run with no plv8 needs no solution, so it can start before round 1 ends.
+- **What the result changes:** at 1.4 bytes, 64 MiB is about 48,000,000 events. A linear growth of
+  this size is a finding to explain. It is not a reason to select a different solution for plv8.
+
+### Result: the cause of the plv8 growth (2026-12-28)
+
+**Method:** plv8 3.2.5 and the same source with four more lines, built in the same stage. The two
+test images have 1,749 files of PostgreSQL, and only the plv8 library differs. `plv8_xact_cb`
+resets the receiver of each execution environment at the end of a transaction, but not its context
+handle. The four lines reset it. The source of 4.0.0-ALPHA does the same.
+
+| Session, `STEP=plv8-memory CPU=1` | plv8 3.2.5  | plv8 3.2.5, corrected |
+| --------------------------------- | ----------- | --------------------- |
+| `control_append`, 200,000 appends | 0.0 bytes   | 0.0 bytes             |
+| `writer`, 200,000 appends         | 64.4 bytes  | 0.0 bytes             |
+| `consumer`, 50,000 events         | 273.8 bytes | -6.0 bytes            |
+| `consumer_no_plv8`, 50,000 events | 3.4 bytes   | 2.2 bytes             |
+
+- **The missing reset is the cause of all measured growth of plv8**, also of the part of the
+  consumer above 32 bytes for each call. Why that part is larger than 32 bytes is not known. The
+  number of plv8 calls for each event was the same in both runs (5.996), and each event was
+  finalized once.
+- **With no project code:** 1,200,000 calls of an empty plv8 procedure by `pgbench` took `RssAnon`
+  from 10.4 MB (after 5 s) to 43.6 MB. With the correction, it went from 7.4 MB to 5.5 MB. An
+  empty plpgsql procedure stayed at 3.5 MB.
+- **Compatibility:** the 28 regression tests of plv8 pass with and without the correction.
+- **The memory contexts of PostgreSQL were flat** in 80,000 events with each version, so the
+  growth was outside them.
+
+**The growth with no plv8 is a different question.** The next section has its answer. It was
+positive in each of the four runs of this step (1.1 to 3.4 bytes), but the sum is only about 100 kB
+in a short run, and the memory also goes down between two samples. A second test, with no samples in
+the measured session, gave -0.6, -0.4, -0.1 and 1.0 bytes in four windows of 40,000 events. The next
+runs add the notifications, then remove the samples of this step one by one. Level 3 has the long
+run.
+
+### Result: a consumer with no plv8 call does not grow (2026-12-28)
+
+**Method:** the consumer of `consumer_no_plv8` with its confirmations and finalizations, one event
+at a time, and with its notifications. Another session read `RssAnon` each 2,000 events, so the
+measured session had no samples of its own. Two sessions, each on its own server with 1 CPU and
+1 GiB, on x86-64. Each value is the median of 25 samples.
+
+| Events    | Session 1 | Session 2 |
+| --------- | --------- | --------- |
+| 50,000    | 11,528 kB | 11,524 kB |
+| 250,000   | 11,536 kB | 11,528 kB |
+| 500,000   | 11,532 kB | 11,540 kB |
+| 750,000   | 11,556 kB | 11,536 kB |
+| 1,000,000 | 11,556 kB | 11,540 kB |
+
+- **The plateau is about 11.5 MB, and a session is there before 50,000 events.** From 50,000 to
+  1,000,000 events the slope is 0.02 to 0.03 bytes for each event, which is about 25 kB for each
+  million events. The samples of one window differ by more than that.
+- **The correct work:** each session got 1,000,000 notifications and finalized 1,000,000 events.
+- **The 1.1 to 3.4 bytes of the short runs are not a growth that continues.** The runs with one
+  part of the step at a time (notifications, samples, `track_functions`) showed no part that gives
+  a steady growth. What moves the memory by about 100 kB in a short run is not known.
+- **Not tested here:** batches, several groups, a slow handler and a client that holds its
+  connection. The next section has them. The run stopped at 1,000,000 events, not at 2,000,000,
+  because the stop rule of level 3 was met.
+
+### Result: no session grows with the corrected plv8 (level 2, 2026-12-29)
+
+**Method:** `STEP=plv8-memory CPU=1` on 2026-12-28, with the two images of "Result: the cause of
+the plv8 growth". Each session holds one connection and has no renewal. The host was shared and
+busy, so the times of these runs are not a result. The growth is in bytes for each appended event
+(writers) or finalized event (consumers).
+
+| Session            | plv8 3.2.5, 200,000 operations | Corrected, 1,000,000 events | After the warm-up | Between the halves |
+| ------------------ | ------------------------------ | --------------------------- | ----------------- | ------------------ |
+| `writer`           | 64.4                           | 0.0                         | 44 kB             | 4 kB               |
+| `writer_batch`     | 79.8                           | 0.0                         | 0 kB              | 0 kB               |
+| `consumer`         | 273.8                          | 0.2                         | 32 kB             | 0 kB               |
+| `consumer_groups`  | 276.3                          | 0.2                         | -264 kB           | 0 kB               |
+| `consumer_ongoing` | 266.2                          | 0.3                         | 1,572 kB          | -280 kB            |
+
+The values of `writer` and `consumer` with plv8 3.2.5 are from the first result above. 200,000
+operations are 50,000 events of a consumer.
+
+- **Level 2 passed.** Each session meets the memory limit L1 with no renewal: at most 64 MiB after
+  the warm-up, and at most 4 MiB between the two halves.
+- **The test finds the growth.** With plv8 3.2.5, the three new sessions had a linear growth.
+- **A batch does not prevent the growth.** Each event of a batch has its two plv8 calls.
+- **The work was correct.** Each consumer had 6 plv8 calls for each event in both versions.
+
+**What this does not solve:** the result is for the corrected plv8. With plv8 3.2.5, which is the
+version in production, the growth stays.
+
+**Next for plv8:** the developer decides on a pull request to plv8. Until RDS has a release with
+the correction, the growth stays in production, and what 0.1.0 does about it is open.
 
 ## Not measured
 

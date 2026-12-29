@@ -25,10 +25,15 @@ export const CONTROL_BAND = [0.95, 1.05];
 // append has 2, so a consumer does a quarter of the operations, with a quarter of the interval.
 export const RESET_INTERVAL = 10_000;
 export const CONSUMER_SHARE = 0.25;
+// The size of a batch of writer_batch, the groups of consumer_groups, and the events that a slow
+// handler of consumer_ongoing has confirmed and not finalized.
+export const BATCH = 100;
+export const GROUP_COUNT = 5;
+export const ONGOING = 100;
 
 // The sessions, in the order of their runs. SESSIONS names some of them, and then the step measures no
 // cost and runs no probe.
-export const SESSIONS = ['control_read', 'control_append', 'writer', 'writer_sql_connection', 'writer_client_reset', 'writer_owner_reset', 'consumer', 'consumer_owner_reset', 'consumer_no_plv8'];
+export const SESSIONS = ['control_read', 'control_append', 'writer', 'writer_sql_connection', 'writer_client_reset', 'writer_owner_reset', 'consumer', 'consumer_owner_reset', 'consumer_no_plv8', 'writer_batch', 'consumer_groups', 'consumer_ongoing'];
 export function sessionList(value)
 {
   if (value === null) return null;
@@ -38,8 +43,9 @@ export function sessionList(value)
   return names;
 }
 
-// The committed heap of all V8 isolates of a session, in kB, from the JSON of plv8_info ().
-export const heapKib = isolates => isolates.reduce((sum, isolate) => sum + isolate.total_heap_size, 0) / 1024;
+// The committed heap of all V8 isolates of a session, in kB, from the JSON of plv8_info (). In a
+// session with no isolate, it is an empty list in plv8 3.2.4 and null in 3.2.5.
+export const heapKib = isolates => (isolates ?? []).reduce((sum, isolate) => sum + isolate.total_heap_size, 0) / 1024;
 
 // A value at a fraction of the sorted values, as in qa/instrument-cost.js.
 export const at = (values, fraction) => values.length ? [...values].sort((a, b) => a - b)[Math.floor(fraction * (values.length - 1))] : null;
@@ -219,6 +225,8 @@ const asOwner = async (admin, statements) =>
 };
 
 const GROUP = 'qa-plv8-memory';
+const GROUPS_AGGREGATE = 'qa-plv8-memory-groups';
+const GROUPS = Array.from({ length: GROUP_COUNT }, (_, index) => `${GROUPS_AGGREGATE}-${index + 1}`);
 const contract = (aggregate, schema) => ({ aggregate: 'system contract', root: null, event: 'contract registered', version: '1.0', eventBody: { aggregate, event: 'created', schema } });
 const orderSchema = { type: 'object', required: ['order_id'], properties: { order_id: { type: 'integer' } }, additionalProperties: false };
 const order = (root, id) => ({ aggregate: GROUP, root, event: 'created', version: '1.0', eventBody: { order_id: id } });
@@ -238,9 +246,12 @@ async function prepare(admin, sdk)
   await admin.query('GRANT EXECUTE ON FUNCTION plv8_info () TO qa_memory_writer, qa_memory_reader;');
   await asOwner(admin, ['CREATE SEQUENCE qa_plv8_memory_connection;', resetRoutines]);
   await admin.query('GRANT EXECUTE ON FUNCTION qa_plv8_reset (), qa_plv8_reset_guarded (), qa_plv8_reset_first () TO writer_log;');
-  await sdk.logInsertWithRetry(admin, contract(GROUP, orderSchema));
-  await sdk.logInsertWithRetry(admin, { aggregate: 'system consumer coordination', root: GROUP, event: 'consumer group subscription registered', version: '1.0',
-    eventBody: { consumer_group_name: GROUP, aggregate: GROUP, event: 'created', version: '1.0' } });
+  for (const [aggregate, groups] of [[GROUP, [GROUP]], [GROUPS_AGGREGATE, GROUPS]])
+  {
+    await sdk.logInsertWithRetry(admin, contract(aggregate, orderSchema));
+    for (const group of groups) await sdk.logInsertWithRetry(admin, { aggregate: 'system consumer coordination', root: group, event: 'consumer group subscription registered', version: '1.0',
+      eventBody: { consumer_group_name: group, aggregate, event: 'created', version: '1.0' } });
+  }
 }
 
 const connector = uri => login =>
@@ -374,20 +385,43 @@ export async function plv8Memory({ client: admin, container, limits, operations 
     await writer.end();
   }
 
+  // The writer that appends batches. An operation is one event.
+  if (runs('writer_batch'))
+  {
+    if (operations / SAMPLES % BATCH) throw new Error(`plv8-memory: writer_batch needs a multiple of ${BATCH * SAMPLES} operations`);
+    await install([]);
+    const batch = from => ({ aggregate: GROUP, event: 'created', version: '1.0', items: Array.from({ length: BATCH }, (_, index) => ({ root: `batch-${from + index}`, eventBody: { order_id: from + index } })) });
+    const calls = await counted('qa_memory_writer', async client =>
+    {
+      await sdk.logInsertBatchWithRetry(client, batch(0));
+      return await countCalls(client, () => sdk.logInsertBatchWithRetry(client, batch(BATCH))) / BATCH;
+    });
+    const writer = await open('qa_memory_writer');
+    await sdk.logInsertBatchWithRetry(writer, batch(0));
+    await measure('writer_batch', writer, calls, async (from, count) =>
+    {
+      for (let done = 0; done < count; done += BATCH) await sdk.logInsertBatchWithRetry(writer, batch(from + done));
+    });
+    await writer.end();
+  }
+
   // The consumers. The publisher sends the events of an interval, then the consumer does them, so
   // work waits at each confirmation but the last of the interval.
   const publisher = await open('qa_memory_publisher');
-  const publish = async (name, from, count) =>
+  const publish = async (name, from, count, aggregate = GROUP) =>
   {
     for (let done = 0; done < count; done += 100)
     {
       const size = Math.min(100, count - done);
-      await sdk.logInsertAndQueueBatchWithRetry(publisher, { aggregate: GROUP, event: 'created', version: '1.0',
+      await sdk.logInsertAndQueueBatchWithRetry(publisher, { aggregate, event: 'created', version: '1.0',
         items: Array.from({ length: size }, (_, index) => ({ root: `${name}-${from + done + index}`, eventBody: { order_id: from + done + index } })) });
     }
   };
-  for (const [name, statements, reset] of [['consumer', [], null], ['consumer_owner_reset', [], ownerReset], ['consumer_no_plv8', [sequenceConnection, checked], null]])
+  // An operation is one event of one group. A slow handler confirms each event when it comes, and
+  // finalizes it after ONGOING later events, or at the end of the interval.
+  for (const [name, statements, reset, groups = [GROUP], ongoing = 0] of [['consumer', [], null], ['consumer_owner_reset', [], ownerReset], ['consumer_no_plv8', [sequenceConnection, checked], null], ['consumer_groups', [], null, GROUPS], ['consumer_ongoing', [], null, [GROUP], ONGOING]])
   {
+    const aggregate = groups.length > 1 ? GROUPS_AGGREGATE : GROUP;
     if (!runs(name)) continue;
     await install(statements);
     const parts = await counted('qa_memory_writer', async client =>
@@ -411,13 +445,14 @@ export async function plv8Memory({ client: admin, container, limits, operations 
     await admin.query("ALTER ROLE qa_memory_writer SET track_functions = 'pl';");
     const callsBefore = await totalCalls(admin);
     const errors = [];
-    let finished = 0, target = 0, wake, stop, online;
+    let finished = 0, confirmed = 0, target = 0, wake, stop, online;
+    const held = [];
     const ready = new Promise(done => void (online = done));
     const fail = new Promise((_, reject) => void (stop = reject));
     fail.catch(() =>
     {});
     const consumer = await sdk.startConsumer({
-      createClient: () => connect('qa_memory_writer'), groups: [GROUP],
+      createClient: () => connect('qa_memory_writer'), groups,
       onOnline: online,
       onError: error =>
       {
@@ -426,9 +461,17 @@ export async function plv8Memory({ client: admin, container, limits, operations 
       },
       handler: async (notification, { client }) =>
       {
-        await sdk.consumersConfirmWithRetry(client, GROUP, notification.eventId);
-        await sdk.consumersFinalizeWithRetry(client, GROUP, notification.eventId);
-        if (++finished === target) wake();
+        for (const group of notification.groups)
+        {
+          await sdk.consumersConfirmWithRetry(client, group, notification.eventId);
+          confirmed++;
+          held.push([group, notification.eventId]);
+        }
+        while (held.length > (confirmed === target ? 0 : ongoing))
+        {
+          await sdk.consumersFinalizeWithRetry(client, ...held.shift());
+          if (++finished === target) wake();
+        }
       },
     });
     const context = await Promise.race([ready, fail]);
@@ -436,13 +479,14 @@ export async function plv8Memory({ client: admin, container, limits, operations 
     {
       target += count;
       const complete = new Promise(done => void (wake = done));
-      await publish(name, from, count);
+      if (count % groups.length) throw new Error(`plv8-memory: ${name} needs a multiple of ${groups.length * SAMPLES / CONSUMER_SHARE} operations`);
+      await publish(name, from / groups.length, count / groups.length, aggregate);
       await Promise.race([complete, fail]);
     };
     await measure(name, context.client, parts.confirm_waiting + parts.finalize, run, reset, CONSUMER_SHARE);
     // L3 for a consumer that is online: one identity, and each event finalized once.
     const { connectionId } = await sdk.connectionsIdentify(context.client);
-    const { rows: [facts] } = await admin.query("SELECT\n(\n    SELECT\n      pg_catalog.count(*)::INTEGER\n    FROM\n      connections AS n\n    WHERE\n      n.pg_backend_pid = $2\n      AND n.pg_backend_start =\n      (\n        SELECT\n          a.backend_start\n        FROM\n          pg_catalog.pg_stat_activity AS a\n        WHERE\n          a.pid = $2\n      )\n) AS registrations,\npg_catalog.count(*)::INTEGER AS finalizations,\npg_catalog.count(DISTINCT e.event_body ->> 'event_id')::INTEGER AS finalized\nFROM\n  log AS e\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event = 'event finalized'\n  AND e.connection_id = $1::NUMERIC;", [context.consumerId, context.client.processID]);
+    const { rows: [facts] } = await admin.query("SELECT\n(\n    SELECT\n      pg_catalog.count(*)::INTEGER\n    FROM\n      connections AS n\n    WHERE\n      n.pg_backend_pid = $2\n      AND n.pg_backend_start =\n      (\n        SELECT\n          a.backend_start\n        FROM\n          pg_catalog.pg_stat_activity AS a\n        WHERE\n          a.pid = $2\n      )\n) AS registrations,\npg_catalog.count(*)::INTEGER AS finalizations,\npg_catalog.count(DISTINCT (e.root, e.event_body ->> 'event_id'))::INTEGER AS finalized\nFROM\n  log AS e\nWHERE\n  e.aggregate = 'system consumer coordination'\n  AND e.event = 'event finalized'\n  AND e.connection_id = $1::NUMERIC;", [context.consumerId, context.client.processID]);
     Object.assign(sessions[name], { calls_of: parts, same_id: connectionId === context.consumerId, ...facts, errors,
       correct: connectionId === context.consumerId && facts.registrations === 1 && facts.finalizations === finished && facts.finalized === finished && !errors.length });
     console.log(`plv8-memory: ${name}: calls ${JSON.stringify(parts)}, correct ${sessions[name].correct}`);

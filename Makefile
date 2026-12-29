@@ -753,7 +753,7 @@ PERFORMANCE
       idempotent-probe-plan, SIZES sets the numbers of other aggregates after
       0 (default 100,500,1000), and SIZES=0 runs only 0. For
       plv8-memory, SIZES sets the operations of each session in thousands
-      (default 200): one integer from 1 to 1000. For instrument-idle and
+      (default 200): one integer from 1 to 4000. For instrument-idle and
       instrument-busy, SIZES sets the measured rows of a pilot with no
       neighbor: one multiple of 6 (RFC 0072). SESSIONS runs only the
       named sessions of plv8-memory, with no cost and no probes.

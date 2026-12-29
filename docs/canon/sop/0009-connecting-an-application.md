@@ -60,8 +60,10 @@ so every write and failure can be traced to who made it.
 5. **Limit the use of each connection.** The memory of a server process increases by about 65 bytes
    for each append, until its connection closes (RFC 0072, "Memory of a real session"). Thus an
    application that writes for days closes its connections at an interval. With node-postgres,
-   set `maxUses: 500000` or less in the pool. If it writes batches, divide that number by the
-   events of a batch. Do not use `plv8_reset ()`: it frees nothing for a login.
+   set `maxUses` in the pool. It counts how many times a client goes back to the pool, not the appends.
+   So divide 500,000 by the largest number of appends of one checkout, and count each event of a
+   batch. A client that never goes back to the pool has no limit: release it at an interval.
+   Do not use `plv8_reset ()`: it frees nothing for a login.
 6. **Write consumers** as in SOP 0010.
 7. **Use the SDK** from a TypeScript or JavaScript application: `src/sdk/` has a typed
    function for each routine of these roles, and helpers for the system events (RFC 0046).

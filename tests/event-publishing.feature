@@ -646,3 +646,21 @@ Feature: Publish stored events to consumer groups
         | consumer_queue_read_ongoing     |
         | consumer_queue_read_unconfirmed |
         | consumer_queue_read_unassigned  |
+
+  Rule: Each operation has a fixed number of plv8 calls
+
+    Each plv8 call keeps memory in its session until the session ends (RFC 0072). A new call in an
+    operation makes a long session grow faster.
+
+    @pgtap:plv8-calls
+    Scenario Outline: Count the plv8 calls of an operation
+      Given a session that has loaded its validators
+      When the session does <operation>
+      Then the operation has <calls> plv8 calls
+
+      Examples:
+        | operation                                | calls |
+        | an append                                | 2     |
+        | a confirmation that gives the next work  | 4     |
+        | a confirmation with no waiting work      | 2     |
+        | a finalization                           | 2     |
