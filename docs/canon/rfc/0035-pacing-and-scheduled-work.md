@@ -1711,9 +1711,10 @@ The CPU time is the same. The log would grow by about 45 MB in a day. The rows s
 | ---------------------------------------------------------------------------------- | --------------------------------------------- |
 | The three schedules, a run of 185 s, the pending starts, one active run            | Done                                          |
 | Short deadlines through the seconds 55 to 60                                       | Done                                          |
-| Long deadlines, and the pace after downtime                                        | Open. The assignment code is not changed here |
+| The pace of late work                                                              | Done: "The pace of late work"                 |
+| Long deadlines                                                                     | Open: backlog item `pacer-failure-record`     |
 | An early end, repeated failures, the CPU time and the log                          | Done                                          |
-| A hung round, a maintenance stop, the detection of no progress, a pause that grows | Open                                          |
+| A hung round, a maintenance stop, the detection of no progress, a pause that grows | Open: backlog item `pacer-failure-record`     |
 | The record of a failure, hold and release                                          | Open: backlog item `pacer-failure-record`     |
 | Housekeeping in a long session, a changed setting, the memory                      | Not necessary while a run ends after 55 s     |
 
@@ -1789,7 +1790,7 @@ pacer needed no reload, and no OOM kill occurred. Each cell is valid by the rows
 
 ### Open for the developer
 
-- The design, after the evidence.
+- The design. **Decided (2026-12-29):** T1 is built, and C1 is rejected ("The pace of late work").
 - The runs of 2026-12-12 and 2026-12-13. **Decided by Claude Code (2026-12-24)**, because the
   developer delegated the questions that need no input of the developer: part B is accepted.
   Part A stays as history, because RFC 0062 replaced its read. The developer did not review
