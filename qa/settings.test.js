@@ -62,7 +62,7 @@ test('a value outside the range of its key is refused, with its source', () =>
   assert.throws(() => loadSettings({ env: 'qa', environment: { EVENTLOG_CONNECTION_WATCHER_INTERVAL_MS: '50' }, root: directory }), /less than 100 \(from EVENTLOG_CONNECTION_WATCHER_INTERVAL_MS\)/u);
   assert.throws(() => loadSettings({ env: 'qa', environment: { EVENTLOG_RECOVERY_DEFAULT_MODE: 'SOME_RECOVERY' }, root: directory }), /not one of/u);
   assert.throws(() => loadSettings({ env: 'qa', environment: { EVENTLOG_PG_PORT: 'many' }, root: directory }), /is not an integer/u);
-  writeFileSync(join(directory, 'config.qa.json'), JSON.stringify({ runtime: { pacer: { run_length_seconds: 60 } } }));
+  writeFileSync(join(directory, 'config.qa.json'), JSON.stringify({ runtime: { index_builder: { interval_seconds: 60 } } }));
   assert.throws(() => loadSettings({ env: 'qa', environment: {}, root: directory }), /more than 59/u);
 });
 
@@ -108,12 +108,12 @@ test('the names, the contract and the body of a setting', () =>
   assert.equal(variableName('connection_watcher.interval_ms'), 'EVENTLOG_CONNECTION_WATCHER_INTERVAL_MS');
   assert.equal(variableName('pg.setup_login'), 'EVENTLOG_PG_SETUP_LOGIN');
   assert.equal(eventName('connection_watcher.interval_ms'), 'connection watcher interval changed');
-  assert.equal(eventName('pacer.run_length_seconds'), 'pacer run length changed');
+  assert.equal(eventName('index_builder.interval_seconds'), 'index builder interval changed');
   const contract = settingContract('index_builder.interval_seconds', spec('index_builder.interval_seconds'));
   assert.deepEqual(contract.properties, { setting: { const: 'index_builder.interval_seconds' }, value: { type: 'integer', minimum: 1, maximum: 59 }, job: { const: 'index builder' } });
   assert.deepEqual(contract.required, ['setting', 'value', 'job']);
   assert.equal(contract.additionalProperties, false);
-  assert.deepEqual(settingBody('pacer.run_length_seconds', spec('pacer.run_length_seconds'), 30), { setting: 'pacer.run_length_seconds', value: 30 });
+  assert.deepEqual(settingBody('connection_watcher.interval_ms', spec('connection_watcher.interval_ms'), 300), { setting: 'connection_watcher.interval_ms', value: 300 });
 });
 
 test('the lint check finds a key without a default, a default without a key, and an unknown read', () =>
@@ -141,8 +141,8 @@ test('x-local-default applies only to the environment local that a caller or EVE
 
 test('the lint check refuses a kind that is not in upper case (SOP 0017)', () =>
 {
-  const keys = settingKeys().map(entry => entry.key === 'pacer.run_length_seconds' ? { ...entry, spec: { ...entry.spec, 'x-kind': 'call' } } : entry);
-  assert.ok(settingsDiagnostics({ keys, defaultValues: defaults, sources: [] }).some(text => text.includes('pacer.run_length_seconds has the kind call, not one of')));
+  const keys = settingKeys().map(entry => entry.key === 'connection_watcher.interval_ms' ? { ...entry, spec: { ...entry.spec, 'x-kind': 'call' } } : entry);
+  assert.ok(settingsDiagnostics({ keys, defaultValues: defaults, sources: [] }).some(text => text.includes('connection_watcher.interval_ms has the kind call, not one of')));
 });
 
 test('the lint check fails when pg resolves another pg-connection-string than the pin', () =>
@@ -165,7 +165,7 @@ test('the loader refuses the old layout and a key in the wrong object, and names
     writeFileSync(join(directory, 'config.qa.json'), JSON.stringify(values));
     return loadSettings({ env: 'qa', environment: {}, root: directory }).values;
   };
-  assert.throws(() => load({ pg: { port: 6432 }, pacer: { run_length_seconds: 50 } }), /Move pg\.port to runtime\.pg\.port, pacer\.run_length_seconds to runtime\.pacer\.run_length_seconds$/u);
+  assert.throws(() => load({ pg: { port: 6432 }, connection_watcher: { interval_ms: 500 } }), /Move pg\.port to runtime\.pg\.port, connection_watcher\.interval_ms to runtime\.connection_watcher\.interval_ms$/u);
   assert.throws(() => load({ runtime: { limits: { batch_items: 5 } } }), /Move runtime\.limits\.batch_items to build\.limits\.batch_items$/u);
   assert.throws(() => load({ build: { limits: { batch_items: 5 } }, limits: { batch_items: 5 } }), /Move limits\.batch_items to build\.limits\.batch_items$/u, 'a key in two places is an error');
   assert.throws(() => load({ builds: { limits: {} } }), /builds is not build or runtime/u);
@@ -195,7 +195,7 @@ test('the render step writes each build setting as a literal, and only its own',
   const readers = key => lineage.filter(({ source }) => buildSettingReads(source).some(read => read.key === key)).map(({ file }) => file);
   const expected = { 'limits.event_body_bytes': 1, 'limits.batch_items': 3, 'limits.read_rows': 8, 'writes.retry_attempts': 15, 'writes.retry_pause_ms': 15,
     'recovery.default_mode': 4, 'recovery.default_limit': 4, 'connection_watcher.end_second': 1, 'connection_watcher.run_log_seconds': 1,
-    'pacer.failure_pause_ms': 1, 'pacer.failure_pause_max_ms': 1, 'pacer.round_schedules': 1, 'pacer.run_log_seconds': 1,
+    'pacer.failure_pause_ms': 1, 'pacer.failure_pause_max_ms': 1, 'pacer.failure_log_seconds': 1, 'pacer.sleep_min_ms': 1, 'pacer.sleep_max_ms': 1, 'pacer.round_schedules': 1, 'pacer.run_log_seconds': 1,
     'index_builder.build_interval_seconds': 1, 'index_builder.wait_poll_ms': 1, 'index_builder.run_log_seconds': 1 };
   assert.deepEqual(Object.keys(expected).sort(), settingKeys().filter(({ object }) => object === 'build').map(({ key }) => key).sort(), 'each build setting has its count of files');
   for (const [key, count] of Object.entries(expected))
@@ -212,16 +212,15 @@ test('the render step writes each build setting as a literal, and only its own',
   {
     assert.ok(!source.includes('build_setting'), `${file} has no placeholder after the render step`);
   }
-  // A constant that is not a build setting would keep its value in each build. The round sleep of
-  // the pacer, pg_sleep(0.1), waits for a decision of its design (RFC 0035).
-  const constants = /attempt >= \d|pg_sleep\([\d.]+ \* attempt|item_count > \d|row_limit > \d|end_time < pg_catalog\.now\(\) - INTERVAL|INTERVAL '59 seconds'|LEAST \(\d|cron\.schedule \(job_name, '|pg_sleep\(2\)|LIMIT 100\b|'recovery_(?:mode|limit)', (?!build_setting)|recovery_mode', '/u;
+  // A constant that is not a build setting would keep its value in each build.
+  const constants = /attempt >= \d|pg_sleep\([\d.]+ \* attempt|item_count > \d|row_limit > \d|end_time < pg_catalog\.now\(\) - INTERVAL|INTERVAL '59 seconds'|LEAST \(\d|cron\.schedule \(job_name, '|pg_sleep\([\d.]+\)|LIMIT 100\b|'recovery_(?:mode|limit)', (?!build_setting)|recovery_mode', '/u;
   for (const { file, source } of lineage) assert.doesNotMatch(source, constants, `${file} has a constant in place of a build setting`);
 });
 
 test('the build writes the keys that the database holds into the entry point of the settings', () =>
 {
   const source = lineage.find(({ file }) => file.includes('system-settings-change.sql')).source;
-  assert.match(renderBuildSettings(source, fixture()), /<> ALL \(ARRAY\['connection_watcher\.interval_ms', 'pacer\.run_length_seconds', 'index_builder\.interval_seconds'\]\)/u);
+  assert.match(renderBuildSettings(source, fixture()), /<> ALL \(ARRAY\['connection_watcher\.interval_ms', 'index_builder\.interval_seconds'\]\)/u);
   assert.throws(() => renderBuildSettings('SELECT runtime_setting_keys (1);', fixture()), /"runtime_setting_keys" in a form/u);
 });
 
@@ -262,7 +261,7 @@ test('the lint check keeps the build settings, the lineage and the kernel in agr
   const change = (key, fields) => settingKeys().map(entry => entry.key === key ? { ...entry, spec: { ...entry.spec, ...fields } } : entry);
   has(lint(lineage, change('limits.batch_items', { 'x-secret': true })), 'a secret never enters a definition');
   has(lint(lineage, change('limits.batch_items', { type: 'string' })), 'must be an integer, a boolean or an enum');
-  has(lint(lineage, [...settingKeys(), { ...settingKeys().find(entry => entry.key === 'pacer.run_length_seconds'), object: 'build' }]), 'pacer.run_length_seconds is in build and in runtime');
+  has(lint(lineage, [...settingKeys(), { ...settingKeys().find(entry => entry.key === 'connection_watcher.interval_ms'), object: 'build' }]), 'connection_watcher.interval_ms is in build and in runtime');
 });
 
 test('the build settings of a database come from its definitions, and a difference is pending', () =>
@@ -368,8 +367,8 @@ test('an upgrade stops at a change that is not a routine', () =>
   assert.match(plan(edit(setup(), 'pacer', body => ({ ...body, definition: body.definition.replace("'1 second'", "'2 seconds'") }))).problems[0], /^the job pacer has another definition/u);
   assert.match(plan(edit(setup(), 'event_read', ({ granted_to, ...body }) => body)).problems[0], /^the routine event_read is not granted to reader_log/u);
   const values = runtimeValues();
-  values.delete('pacer.run_length_seconds');
-  assert.match(plan(setup(), {}, values).problems[0], /^pacer\.run_length_seconds: the database does not hold this runtime setting/u);
+  values.delete('connection_watcher.interval_ms');
+  assert.match(plan(setup(), {}, values).problems[0], /^connection_watcher\.interval_ms: the database does not hold this runtime setting/u);
   const extra = plan([...setup(), { event: 'table created', body: { name: 'orders', definition: 'CREATE TABLE orders ();' } }]);
   assert.deepEqual([extra.problems, extra.routines, extra.notes], [[], [], ['the table orders is not in the lineage, and stays']]);
 });

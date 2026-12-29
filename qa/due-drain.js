@@ -769,7 +769,7 @@ ORDER BY
   return snapshot();
 }
 
-// Pauses the pacer job, and stops a run that loops: its run goes on for up to 55 seconds.
+// Pauses the pacer job, and stops its run, which has no end.
 async function pausePacer(client)
 {
   await client.query("SELECT\n  cron.alter_job (j.jobid, active => FALSE)\nFROM\n  cron.job AS j\nWHERE\n  j.jobname = 'pacer';");
@@ -878,15 +878,14 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, remo
         if (drained) await verify(group, cell.size);
         await retire(group);
         const times = (await client.query("SELECT\n  pg_catalog.min(q.consumer_assigned_queued_event) AS first,\n  pg_catalog.max(q.consumer_assigned_queued_event) AS last\nFROM\n  consumer_queues AS q\n  JOIN log AS e ON e.event_id = q.event_id\nWHERE\n  q.consumer_group_name = $1\n  AND e.root LIKE 'd%';", [group])).rows[0];
-        const runs = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs,\n  pg_catalog.count(DISTINCT pg_catalog.date_trunc('minute', d.start_time))::INTEGER AS minutes\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.start_time >= $1::TIMESTAMPTZ\n  AND d.start_time <= pg_catalog.clock_timestamp();", [from])).rows[0];
+        const runs = (await client.query("SELECT\n  pg_catalog.count(*)::INTEGER AS runs\nFROM\n  cron.job_run_details AS d\n  JOIN cron.job AS j ON j.jobid = d.jobid\nWHERE\n  j.jobname = 'pacer'\n  AND d.start_time >= $1::TIMESTAMPTZ\n  AND d.start_time <= pg_catalog.clock_timestamp();", [from])).rows[0];
         // The times are read, so the rows of the group can go (change 10).
         await remove(group);
         const lastAssigned = times.last ? time(times.last) : Date.now();
-        const wholeMinutes = Math.floor((lastAssigned - time(from)) / 60000);
         repeats.push({ group, drained, consumed, pacer_wait_seconds: (time(from) - time(committed)) / 1000, drain_seconds: drained ? (lastAssigned - time(from)) / 1000 : null,
           first_to_last_seconds: times.first ? (time(times.last) - time(times.first)) / 1000 : null,
-          events_per_second: drained ? cell.size / ((lastAssigned - time(from)) / 1000) : null, pacer_runs: runs.runs, pacer_minutes: runs.minutes,
-          pacer_minutes_missed: Math.max(0, wholeMinutes - runs.minutes), due_index_reads: indexes.consumer_queues_due?.idx_tup_read ?? 0, index_changes: indexes,
+          events_per_second: drained ? cell.size / ((lastAssigned - time(from)) / 1000) : null, pacer_runs: runs.runs, pacer_restarts: Math.max(0, runs.runs - 1),
+          due_index_reads: indexes.consumer_queues_due?.idx_tup_read ?? 0, index_changes: indexes,
           small_tables: small, database_size: await databaseSize(), load_start: loadStart, load_end: loadavg()[0],
           ...environment && { environment_start: environmentStart, environment_end: await environment() } });
         saved('due-drain-pacer', name, repeats.at(-1));
@@ -917,6 +916,6 @@ async function pacerDrain({ client, container, cells, seed, verify, retire, remo
   for (const cell of Object.values(measured))
   {
     for (const run of cell.repeats) run.pacer_warnings = text.split('\n').filter(line => line.includes(`the pacer step of group ${run.group} failed`)).length;
-    cell.valid = cell.repeats.every(run => run.pacer_warnings === 0 && run.pacer_minutes_missed === 0);
+    cell.valid = cell.repeats.every(run => run.pacer_warnings === 0 && run.pacer_restarts === 0);
   }
 }

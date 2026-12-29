@@ -23,11 +23,11 @@ Feature: Settings
     @pgtap:system-settings
     Scenario: A login with writer_setting changes a setting, and the contract checks the value
       Given the login "qa_setting_writer" has writer_setting
-      When it changes "pacer.run_length_seconds" to 30
-      Then system_setting_value returns 30 for the key
-      When it changes the key to 60, or to the text "30 seconds"
+      When it changes "connection_watcher.interval_ms" to 2000
+      Then system_setting_value returns 2000 for the key
+      When it changes the key to 60000, or to the text "2 seconds"
       Then the change fails
-      When it gives the key "connection_watcher.interval_ms" in the event of the pacer
+      When it gives the key "index_builder.interval_seconds" in the event of the connection watcher
       Then the change fails
 
     @pgtap:system-settings

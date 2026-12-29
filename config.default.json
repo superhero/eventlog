@@ -21,8 +21,11 @@
     "pacer": {
       "failure_pause_ms": 100,
       "failure_pause_max_ms": 10000,
+      "failure_log_seconds": 60,
       "round_schedules": 100,
-      "run_log_seconds": 3600
+      "run_log_seconds": 3600,
+      "sleep_min_ms": 10,
+      "sleep_max_ms": 100
     },
     "index_builder": {
       "build_interval_seconds": 10,
@@ -33,9 +36,6 @@
   "runtime": {
     "connection_watcher": {
       "interval_ms": 1000
-    },
-    "pacer": {
-      "run_length_seconds": 55
     },
     "index_builder": {
       "interval_seconds": 10

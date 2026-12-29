@@ -2,9 +2,9 @@
 -- name: consumer_queues_pace_sleep
 -- The seconds that the pacer sleeps after a round that appended nothing (RFC 0035, design T1). It
 -- sleeps until the next time that can give it work: a run of a schedule, a due time, a deadline, or
--- the release of a slot of a full pace window. It sleeps at most 100 ms, because an event that is
--- published meanwhile can be due earlier, and at least 10 ms, so that many near times do not keep
--- one CPU busy. since is the clock at the start of the round: a time that passed during the round
+-- the release of a slot of a full pace window. It sleeps at most pacer.sleep_max_ms, because an
+-- event that is published meanwhile can be due earlier, and at least pacer.sleep_min_ms, so that many
+-- near times do not keep one CPU busy (RFC 0058). since is the clock at the start of the round: a time that passed during the round
 -- still counts, and work that already waited then does not. Each group is one index probe, and a
 -- second one only when its oldest time has passed. With sorting off, the planner reads the index in its order, also
 -- before the first analyze of the queue (RFC 0073). Private: only the pacer calls it.
@@ -16,7 +16,7 @@ CREATE FUNCTION consumer_queues_pace_sleep (since TIMESTAMPTZ, clock TIMESTAMPTZ
   SET enable_incremental_sort = OFF
   AS $$
 DECLARE
-  latest CONSTANT TIMESTAMPTZ := clock + INTERVAL '100 milliseconds';
+  latest CONSTANT TIMESTAMPTZ := clock + build_setting_seconds ('pacer.sleep_max_ms') * INTERVAL '1 second';
   earliest TIMESTAMPTZ;
   visited TEXT;
   next_group TEXT;
@@ -53,29 +53,39 @@ BEGIN
     released.at < earliest
     AND
     (
-      EXISTS
       (
         SELECT
+          q.event_id
         FROM
           consumer_queues AS q
         WHERE
-          q.consumer_group_name = paced.consumer_group_name
+          q.consumer_group_name >= paced.consumer_group_name
+          AND q.consumer_group_name <= paced.consumer_group_name
           AND q.consumer_id IS NULL
           AND q.consumer_due_queued_event IS NULL
           AND q.consumer_expired_queued_event IS NULL
-      )
-        OR EXISTS
-        (
-          SELECT
-          FROM
-            consumer_queues AS q
-          WHERE
-            q.consumer_group_name = paced.consumer_group_name
-            AND q.consumer_id IS NULL
-            AND q.consumer_due_queued_event IS NOT NULL
-            AND q.consumer_due_queued_event <= clock
-            AND q.consumer_expired_queued_event IS NULL
-        )
+        ORDER BY
+          q.consumer_group_name,
+          q.event_id
+        LIMIT 1
+      ) IS NOT NULL
+      OR
+      (
+        SELECT
+          q.consumer_due_queued_event
+        FROM
+          consumer_queues AS q
+        WHERE
+          q.consumer_group_name >= paced.consumer_group_name
+          AND q.consumer_group_name <= paced.consumer_group_name
+          AND q.consumer_id IS NULL
+          AND q.consumer_due_queued_event IS NOT NULL
+          AND q.consumer_expired_queued_event IS NULL
+        ORDER BY
+          q.consumer_group_name,
+          q.consumer_due_queued_event
+        LIMIT 1
+      ) <= clock
     );
   -- The first due time after since in each group with unassigned due work.
   visited := '';
@@ -155,6 +165,6 @@ BEGIN
     earliest := LEAST (earliest, next_time);
     visited := next_group;
   END LOOP;
-  RETURN GREATEST (0.01, EXTRACT(EPOCH FROM earliest - clock));
+  RETURN GREATEST (build_setting_seconds ('pacer.sleep_min_ms'), EXTRACT(EPOCH FROM earliest - clock));
 END;
 $$;

@@ -32,7 +32,6 @@
 - **Consumer helper (2026-12-19).** `startConsumer` takes a function that makes a new client
   for each connection, not a client config. So the application still gives the client, and
   the SDK imports only the types of `pg` (RFC 0057, "Option G: the consumer helper").
-  Its option `renewAfterEvents` limits the memory of a session (RFC 0072, 2026-12-26).
 - **Latency.** The lists return an INTERVAL. node-postgres gives it as an object without a
   standard type, so the SDK returns milliseconds as a number.
 - **Roots.** The root of a coordination event is the normalized name of its group or

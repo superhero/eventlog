@@ -195,7 +195,7 @@ Feature: Pacing and due work
       And the step's due query reads consumer_queues_due in its order, with no sort
       And with a backlog of 20000 due rows, the step's due query takes only 100 rows from the index
       And with the statistics of a drained queue, the step's due query still reads consumer_queues_due with no sort
-      And the step's expiry query and the deadline probes read consumer_queues_deadline, and the due probes consumer_queues_due
+      And the step's expiry query and the pacer's deadline query read consumer_queues_deadline, and the pacer's due query consumer_queues_due
       And no plan sorts otherwise, and no plan removes a row
 
     @pgtap:due-work
@@ -269,7 +269,7 @@ Feature: Pacing and due work
     @pgtap:pacer
     Scenario: The pacer job keeps one run active
       Then pg_cron has the job "pacer", active, which runs "CALL consumer_queues_pace ()" at an interval of 1 second
-      And the pacer loops for about 55 seconds, runs each due schedule and steps each listed group with clock_timestamp()
+      And the pacer loops with no end, runs each due schedule and steps each listed group with clock_timestamp()
       And it sleeps only after a round that appended no event
       And a call inside a transaction raises SQLSTATE 2D000, because the pacer commits between steps
 
@@ -317,7 +317,7 @@ Feature: Pacing and due work
       When the publisher commits work due now
       Then the running pacer job assigns it to the consumer, within 75 seconds
       And its "event assigned" comes from the job's own connection, as the owner
-      And pg_stat_activity shows the running job, with its command and a start time less than 60 seconds ago
+      And pg_stat_activity shows the running job, with its command and its start time
       And no run of the pacer job failed
 
     @qa:pacer
@@ -327,10 +327,10 @@ Feature: Pacing and due work
       Then a new run is active within 10 seconds
 
     @qa:pacer
-    Scenario: The next run of the pacer follows the end of a run
-      Given each run of the pacer job ends after 2 seconds
-      When three runs have ended
-      Then each next run started within 2 seconds of the end of the run before it
+    Scenario: The pacer starts again when its procedure is replaced
+      Given a run of the pacer job is active
+      When the procedure consumer_queues_pace is replaced
+      Then the run ends, and a new run with the new definition is active within 10 seconds
 
     @qa:pacer
     Scenario: The pacer job runs the missed runs of a schedule
@@ -353,7 +353,7 @@ Feature: Pacing and due work
       And it sleeps after each round, so it makes at most 60 rounds in 3 seconds
 
     @qa:pacer-back-off
-    Scenario: A failing group is logged once in a run of the pacer
+    Scenario: A failing group is logged at an interval, not at each try
       Given group "qa-pacer-backoff" has due work, and another connection holds its group lock
       When the owner runs the pacer for 36 seconds with a lock timeout of 20 ms
       Then the server log gets one warning for the group, with SQLSTATE 55P03
@@ -365,7 +365,7 @@ Feature: Pacing and due work
       And the pacer tries the group 9 times
 
     @qa:pacer-failing-schedule
-    Scenario: A failing schedule is logged once in a run of the pacer
+    Scenario: A failing schedule is logged at an interval, not at each try
       Given schedule "qa-pacer-failing" is due, and another connection holds its schedule lock
       When the owner runs the pacer with a lock timeout of 20 ms until try 7 of the schedule
       Then the server log gets one warning for the schedule, with SQLSTATE 55P03

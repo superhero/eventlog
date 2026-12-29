@@ -1,7 +1,7 @@
 -- event: procedure created
 -- name: connections_watch
 -- The connection watcher: the system job starts it each minute, and it loops until a second of
--- that minute, as the pacer does: the build setting connection_watcher.end_second, 59 by default
+-- that minute: the build setting connection_watcher.end_second, 59 by default
 -- (lineage 0181, RFC 0057, question 7, RFC 0058). Without it, a group with
 -- no new events or registrations keeps the work of a closed consumer until its next one (RFC
 -- 0027). Each round calls the assignment of waiting work for each group of

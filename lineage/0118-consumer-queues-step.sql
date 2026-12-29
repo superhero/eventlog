@@ -22,18 +22,9 @@ BEGIN
   CALL consumer_group_lock (stepped);
   FOR expiring IN
     SELECT
-      q.event_id
+      past.event_id
     FROM
-      consumer_queues AS q
-    WHERE
-      q.consumer_group_name = stepped
-      AND q.consumer_id IS NULL
-      AND q.consumer_deadline_queued_event IS NOT NULL
-      AND q.consumer_deadline_queued_event <= clock
-      AND q.consumer_expired_queued_event IS NULL
-    ORDER BY
-      q.consumer_deadline_queued_event,
-      q.event_id
+      consumer_queues_past_deadline (stepped, clock) AS past
   LOOP
     appended := NULL;
     CALL log_insert ('system consumer coordination', stepped, 'event expired', '1.0', pg_catalog.jsonb_build_object('event_id', event_id_text (expiring), 'consumer_group_name', stepped), appended);

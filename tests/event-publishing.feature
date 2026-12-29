@@ -76,8 +76,8 @@ Feature: Publish stored events to consumer groups
   @pgtap:queue-plans-after-empty-analyze
   Scenario: The queue statements keep their index plans when an analyzed empty queue grows
     Given consumer_queues was analyzed while it was empty
-    And one session published, confirmed, finalized, released, expired, recovered and dead-lettered work, so it keeps its plans
-    When 40000 rows of history and 10000 waiting rows are added, with no analyze
+    And one session published, confirmed, finalized, released, expired, recovered and dead-lettered work, and stepped the pacer, so it keeps its plans
+    When 40000 rows of history, 10000 waiting rows and 10000 due rows are added, with no analyze
     And the session runs each path again, with its kept plans, with custom plans and with generic plans
     Then no path reads consumer_queues with a sequential scan
     And no path reads all rows of a group, or the waiting work of all groups

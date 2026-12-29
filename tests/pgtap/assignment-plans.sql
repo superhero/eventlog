@@ -1,6 +1,6 @@
 BEGIN;
 SELECT
-  plan (14);
+  plan (12);
 -- The assignment and the step read the indexes that were built for them, with no rows removed
 -- (RFC 0035). The seed: one busy group with 95 % of the table, 18,000 assigned rows, 2,000
 -- rows due tomorrow, then 5 rows whose due time has passed, and no waiting row. Nine quiet
@@ -115,7 +115,7 @@ BEGIN
       found := pg_catalog.substring(fragment, '\mSELECT\M.*$');
       found := pg_catalog.regexp_replace(found, '\s+LOOP\M.*$', '');
       found := pg_catalog.regexp_replace(found, '\)\s+THEN\M.*$', '');
-      found := pg_catalog.regexp_replace(found, '\s+INTO\s+\w+', '');
+      found := pg_catalog.regexp_replace(found, '\s+INTO\s+\w+(,\s+\w+)*', '');
     END IF;
   END LOOP;
   IF found IS NULL THEN
@@ -238,26 +238,18 @@ FROM
       'TEXT, TIMESTAMPTZ, TIMESTAMPTZ, NUMERIC, INTEGER',
       ', ''2026-11-29 12:00Z'', ''-infinity'', ''1000000000000'', 100',
       pg_temp.qa_settings ('consumer_queues_next_due(TEXT,TIMESTAMPTZ,TIMESTAMPTZ,NUMERIC,INTEGER)')),
-    ('step expiry', pg_temp.qa_statement ('consumer_queues_step(TEXT,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['stepped', 'clock']),
+    ('step expiry', pg_temp.qa_statement ('consumer_queues_past_deadline(TEXT,TIMESTAMPTZ)', 'consumer_queues AS q', ARRAY['group_name', 'clock']),
       'TEXT, TIMESTAMPTZ',
       ', ''2026-11-29 12:00Z''',
-      NULL),
+      pg_temp.qa_settings ('consumer_queues_past_deadline(TEXT,TIMESTAMPTZ)')),
     ('next due group', pg_temp.qa_statement ('consumer_queues_step_groups(TIMESTAMPTZ)', 'INTO next_group.*consumer_due_queued_event IS NOT NULL', ARRAY['visited']),
       'TEXT',
       '',
-      NULL),
+      pg_temp.qa_settings ('consumer_queues_step_groups(TIMESTAMPTZ)')),
     ('next deadline group', pg_temp.qa_statement ('consumer_queues_step_groups(TIMESTAMPTZ)', 'INTO next_group.*consumer_deadline_queued_event IS NOT NULL', ARRAY['visited']),
       'TEXT',
       '',
-      NULL),
-    ('due probe', 'SELECT EXISTS (' || pg_temp.qa_statement ('consumer_queues_step_groups(TIMESTAMPTZ)', '= next_group.*consumer_due_queued_event <= clock', ARRAY['next_group', 'clock']) || ')',
-      'TEXT, TIMESTAMPTZ',
-      ', ''2026-11-29 12:00Z''',
-      NULL),
-    ('deadline probe', 'SELECT EXISTS (' || pg_temp.qa_statement ('consumer_queues_step_groups(TIMESTAMPTZ)', '= next_group.*consumer_deadline_queued_event <= clock', ARRAY['next_group', 'clock']) || ')',
-      'TEXT, TIMESTAMPTZ',
-      ', ''2026-11-29 12:00Z''',
-      NULL)
+      pg_temp.qa_settings ('consumer_queues_step_groups(TIMESTAMPTZ)'))
 ) AS s (label, statement, types, arguments, settings);
 -- Each statement for the busy, a quiet and the late group, with the values and generic.
 CREATE TEMPORARY TABLE qa_shapes AS
@@ -403,30 +395,6 @@ SELECT
       WHERE
         label = 'next deadline group'
     ), ARRAY['consumer_queues_deadline, 0 sorts, 0 removed'], 'the pacer finds the next group with a deadline on the deadline index'
-  );
-SELECT
-  IS
-  (
-    (
-      SELECT
-        shapes
-      FROM
-        qa_shapes
-      WHERE
-        label = 'due probe'
-    ), ARRAY['consumer_queues_due, 0 sorts, 0 removed'], 'the pacer probes a group for due work on the due index'
-  );
-SELECT
-  IS
-  (
-    (
-      SELECT
-        shapes
-      FROM
-        qa_shapes
-      WHERE
-        label = 'deadline probe'
-    ), ARRAY['consumer_queues_deadline, 0 sorts, 0 removed'], 'the pacer probes a group for a passed deadline on the deadline index'
   );
 -- Statistics of a drained queue (RFC 0036, OL1). The queue is analyzed while no work waits, as
 -- after a quiet period, and then work waits in the busy group. A plan of the waiting read that

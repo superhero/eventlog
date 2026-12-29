@@ -1240,10 +1240,18 @@ The kind `CALL` stays, with no key.
 
 ### What waits
 
-The round sleep, the run length and the form of the job schedule of the pacer wait for the design
-of RFC 0035, "Event-driven pacing (issue #30, 2026-12-22)", because a design there can remove a
-value. This work did not decide or change them. The item `pacer-drain-with-few-consumers` now holds
-what is left for each.
+**Update (2026-12-29):** the run of the pacer has no end now, so `pacer.run_length_seconds` is removed.
+`pacer.failure_log_seconds` is a new build setting, `60`, with the range 1 to 86400: the time between
+two warnings for a failure that continues (RFC 0035, "A run with no end").
+
+**Each value that waited has its class now** (Claude Code, 2026-12-29):
+
+| Value          | Class | Key                  | Default  | Range      | Reason                                                                 |
+| -------------- | ----- | -------------------- | -------- | ---------- | ---------------------------------------------------------------------- |
+| Shortest sleep | build | `pacer.sleep_min_ms` | 10       | 1 to 50    | Baseline                                                               |
+| Longest sleep  | build | `pacer.sleep_max_ms` | 100      | 50 to 1000 | Baseline. The two ranges meet at 50, so the shortest is never above it |
+| Run length     | none  | none                 | no end   | none       | A run has no end (RFC 0035)                                            |
+| Job schedule   | none  | none                 | 1 second | none       | The shortest interval of pg_cron. It only starts a new run             |
 
 ### Decisions of the remaining settings (Claude Code)
 
@@ -1401,6 +1409,5 @@ default or as a runtime setting, with the baseline of "Build settings and runtim
 (2026-12-21)" (issue #22). The hot-path values become build settings, with no lookup in a
 call. "Decisions of 2026-12-24 (Claude Code)" gives the design of the build.
 The hot-path values are built ("Built: the hot-path build settings (2026-12-25)"), and so are
-the other values and the upgrade step ("Built: the remaining settings (2026-12-25)"). The round
-sleep, the run length and the job schedule of the pacer wait for the item
-`pacer-drain-with-few-consumers`.
+the other values and the upgrade step ("Built: the remaining settings (2026-12-25)"). The
+values of the pacer that waited have their class since 2026-12-29 ("What waits").

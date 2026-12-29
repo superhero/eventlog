@@ -1401,7 +1401,8 @@ version in production, the growth stays.
 - **Measured with this image** (`STEP=plv8-memory CPU=1`): a writer kept 0.0 bytes for each of
   200,000 appends. A consumer had no growth in 50,000 events, and its slope was -27.7 bytes.
 - **The memory of standard plv8 is not a reason for a design.** We assume that plv8 gets the
-  correction. So no renewal of a connection and no end of a run exists only for this.
+  correction. So no renewal of a connection and no end of a run exists only for this. The option
+  `renewAfterEvents` of the SDK is removed.
 - **RDS:** its support waits for a plv8 with the correction.
 - **This replaces** the decision to keep the renewal as a protection, and the reason to end each run
   of the pacer.

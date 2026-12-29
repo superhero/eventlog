@@ -4,7 +4,7 @@ SELECT
 -- The pacer is one system job for all paced and due work (RFC 0035). One run is always active, and
 -- steps the groups that need it, one group in each transaction.
 SELECT
-  results_eq ($$SELECT schedule, command, active FROM cron.job WHERE jobname = 'pacer'$$, $$VALUES ('1 second'::TEXT, 'CALL consumer_queues_pace ()'::TEXT, TRUE)$$, 'the pacer job starts the next run of the pacer one second after a start, or at the end of a longer run');
+  results_eq ($$SELECT schedule, command, active FROM cron.job WHERE jobname = 'pacer'$$, $$VALUES ('1 second'::TEXT, 'CALL consumer_queues_pace ()'::TEXT, TRUE)$$, 'the pacer job starts the next run one second after a start, or at the end of a longer run');
 SELECT
   ok
   (
@@ -30,7 +30,7 @@ SELECT
         pg_catalog.pg_proc AS p
       WHERE
         p.proname = 'consumer_queues_pace'
-    ), 'IN run_for interval DEFAULT NULL::interval', 'the pacer runs for the setting pacer.run_length_seconds, unless a test gives a shorter time'
+    ), 'IN run_for interval DEFAULT NULL::interval', 'the pacer runs with no end, unless a test gives a time'
   );
 SELECT
   throws_ok ($$CALL consumer_queues_pace ()$$, '2D000', NULL, 'the pacer commits between steps, so it runs only as the job');
@@ -96,6 +96,8 @@ SELECT
     AND NOT has_function_privilege('publisher_log', 'consumer_queues_step_groups(TIMESTAMPTZ)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
     AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace(INTERVAL)', 'EXECUTE')
+    AND NOT has_function_privilege('writer_log', 'consumer_queues_past_deadline(TEXT,TIMESTAMPTZ)', 'EXECUTE')
+    AND NOT has_function_privilege('publisher_log', 'consumer_queues_past_deadline(TEXT,TIMESTAMPTZ)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE')
     AND NOT has_function_privilege('publisher_log', 'consumer_queues_pace_pause(INTEGER)', 'EXECUTE')
     AND NOT has_function_privilege('writer_log', 'consumer_queues_pace_sleep(TIMESTAMPTZ,TIMESTAMPTZ)', 'EXECUTE')
