@@ -719,6 +719,15 @@ Each assignment pass stays within the consumer group pace:
 - **Replacement:** a new consumer group pace replaces the old one. The count keeps the
   latest event assignments, so the replacement does not start the count at zero.
 
+Set a consumer group pace for each consumer group that uses a service with a rate limit:
+
+- **Late queued events:** the consumer group pace also applies to them. After downtime, they do not
+  arrive faster than the consumer group pace.
+- **No consumer group pace:** the system does not limit the rate. Late queued events arrive as fast
+  as the consumers confirm them.
+- **Bursts:** all event assignments of a time range can come at its start. With 60 events in 60
+  seconds, 60 events can come in the first second. One event each second does not permit this.
+
 The pacer makes the event assignments that wait for a consumer group pace (see chapter 6,
 "Scheduled events").
 
