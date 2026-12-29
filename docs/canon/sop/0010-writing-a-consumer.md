@@ -27,11 +27,6 @@ every payload form it can be sent.
    SDK does steps 1 to 4, and connects again as a new consumer after a loss
    (`src/sdk/README.md`, "Connect again after a loss").
 
-   The memory of the server process of a consumer increases by about 280 bytes for each event,
-   until the connection closes (RFC 0072). If the consumer gets many events for days, replace its
-   connection at an interval: unregister, end the work, close, and start again at step 1. The
-   option `renewAfterEvents` of `startConsumer` does this. Use at most 125,000 events.
-
    The server ends the process of a client that stops to answer after about 60 s. The
    database sets this default. To change it for a network, use
    `ALTER ROLE <login> SET tcp_keepalives_idle = <seconds>`, and the same for

@@ -1393,8 +1393,18 @@ operations are 50,000 events of a consumer.
 **What this does not solve:** the result is for the corrected plv8. With plv8 3.2.5, which is the
 version in production, the growth stays.
 
-**Next for plv8:** the developer decides on a pull request to plv8. Until RDS has a release with
-the correction, the growth stays in production, and what 0.1.0 does about it is open.
+### Decision: our corrected plv8 (the developer, 2026-12-29)
+
+- **The image has plv8 3.2.4 with the four lines** (`patches/plv8-context-handle.patch`, ADR A02).
+  Its transaction callback is the same as in 3.2.5. 3.2.4 stays, so an existing database needs no
+  update of its extension.
+- **Measured with this image** (`STEP=plv8-memory CPU=1`): a writer kept 0.0 bytes for each of
+  200,000 appends. A consumer had no growth in 50,000 events, and its slope was -27.7 bytes.
+- **The memory of standard plv8 is not a reason for a design.** We assume that plv8 gets the
+  correction. So no renewal of a connection and no end of a run exists only for this.
+- **RDS:** its support waits for a plv8 with the correction.
+- **This replaces** the decision to keep the renewal as a protection, and the reason to end each run
+  of the pacer.
 
 ## Not measured
 

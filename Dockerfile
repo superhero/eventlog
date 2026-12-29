@@ -33,6 +33,12 @@ WORKDIR /plv8
 ARG PLV8_BUILD_JOBS=
 RUN build_jobs="${PLV8_BUILD_JOBS:-$(( $(nproc) / 2 ))}"; [ "$build_jobs" -ge 1 ] || build_jobs=1; \
   make NUMPROC="$build_jobs" && make install && strip /usr/lib/postgresql/18/lib/plv8-3.2.4.so
+# Our correction of plv8 (ADR A02): it releases the context handle of each call at the end of the
+# transaction. Without it, a session keeps about 32 bytes for each call (RFC 0072). A step of its
+# own, so a change of the correction does not build V8 again. Remove it when a release has it.
+COPY patches/plv8-context-handle.patch /tmp/
+RUN git apply /tmp/plv8-context-handle.patch \
+  && make && make install && strip /usr/lib/postgresql/18/lib/plv8-3.2.4.so
 
 # pg_cron 1.6.7 matches RDS for PostgreSQL 18. The pgdg pool has only 1.6.8 (ADR A12).
 # The headers must match the 18.6 runtime: the newest headers call symbols that 18.6 lacks.

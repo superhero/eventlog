@@ -1,6 +1,6 @@
 # ADR A02: Stay deployable on Amazon RDS for PostgreSQL
 
-Status: Accepted · 2026-11-10, revised 2026-12-02 (RFC 0049)
+Status: Accepted · 2026-11-10, revised 2026-12-02 (RFC 0049) and 2026-12-29 (RFC 0072)
 
 ## Context
 
@@ -11,6 +11,15 @@ settings.
 
 Use only what RDS provides. No custom engine builds, patches or changed compile-time
 settings, in production or in local experiments.
+
+**One exception (the developer, 2026-12-29):** the image has plv8 with our correction
+(`patches/plv8-context-handle.patch`). Standard plv8 keeps memory for each call until the session
+ends (RFC 0072). We assume that a release of plv8 will have the correction.
+
+- The system does not need to support RDS until RDS has a plv8 with the correction.
+- The memory that standard plv8 keeps is not a reason for a design, such as a limit, a renewal of a
+  connection or an end of a run.
+- Remove the patch when the pinned release has the correction.
 
 ## Consequences
 

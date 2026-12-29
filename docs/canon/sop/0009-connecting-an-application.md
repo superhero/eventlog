@@ -57,13 +57,9 @@ so every write and failure can be traced to who made it.
    The server log also records it, without the event body (ADR B03). A raise aborts an
    explicit transaction, so its earlier writes roll back. The entry point already made three
    attempts after a deadlock or a lock timeout; retry a serialization failure (`40001`) in a new transaction.
-5. **Limit the use of each connection.** The memory of a server process increases by about 65 bytes
-   for each append, until its connection closes (RFC 0072, "Memory of a real session"). Thus an
-   application that writes for days closes its connections at an interval. With node-postgres,
-   set `maxUses` in the pool. It counts how many times a client goes back to the pool, not the appends.
-   So divide 500,000 by the largest number of appends of one checkout, and count each event of a
-   batch. A client that never goes back to the pool has no limit: release it at an interval.
-   Do not use `plv8_reset ()`: it frees nothing for a login.
+5. **Keep a connection open for as long as you need it.** With the plv8 of the image, its memory does
+   not grow with the appends (RFC 0072, ADR A02). With standard plv8, it grows by about 65 bytes for
+   each append, until the connection closes.
 6. **Write consumers** as in SOP 0010.
 7. **Use the SDK** from a TypeScript or JavaScript application: `src/sdk/` has a typed
    function for each routine of these roles, and helpers for the system events (RFC 0046).

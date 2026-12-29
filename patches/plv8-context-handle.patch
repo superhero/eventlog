@@ -1,0 +1,13 @@
+--- a/plv8.cc
++++ b/plv8.cc
+@@ -470,6 +470,10 @@
+ 		{
+ 			env->recv.Reset();
+ 		}
++		if (!env->context.IsEmpty())
++		{
++			env->context.Reset();
++		}
+ 		env = env->next;
+ 		/*
+ 		 * Each item was allocated in TopTransactionContext, so
