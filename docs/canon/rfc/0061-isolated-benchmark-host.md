@@ -1295,6 +1295,25 @@ Decided by Claude Code, not reviewed by the developer. Backlog item
 - **Against `main-2026-12-25b`:** no cell is slower by the margin of 25 %. The 7 cells with the flag
   in the old report have no verdict.
 
+### Capacity of the release 0.1.0 (2026-12-30)
+
+`release-010-2026-12-30` at `da7f539` against `main-2026-12-26`, with the command of the reference and
+its own cache `rel010`. Receipt `421f8ff7`, 378 measurements, 44.4 minutes, no template built. Its
+pilot `release-010-pilot-2026-12-30` (receipt `233440f9`) built the seeds. The seed version is the same.
+
+- **No rate, CPU use or error count is worse by the margin of 25 %.** The largest loss of rate is
+  6 % (`lifecycle-history-10000000` with 4 writers), and the largest increase of CPU for each
+  event is 4 %, in the same cell. The median change of the CPU is below 1 %.
+- **`make bench-compare` exits 1:** 16 of 136 cells have a flag, the same 16 in the pilot.
+  - 15 cells are the five workloads of the open dead letters. Their plans with an aggregate or
+    with no filter now have an incremental sort. This is the decided order of RFC 0053: the group
+    is the last key, so rows with the same time always have the same order. The read of one quiet
+    aggregate has 9 more buffers (18 to 27, and 24 to 33), which is more than the margin. It takes
+    0.017 to 0.019 ms, against 0.016 ms. The rates changed by -2 % to +4 %.
+  - 1 cell is the statistics read with 4 writers: each call has a timeout, as in the reference.
+- **The reference of `make bench-compare` stays `main-2026-12-26`,** until a full run of main with
+  this version. That run will have the new plans.
+
 ## Session of 2026-12-24: decision of M21, the disk of a latency result
 
 On 2026-12-24 the developer wrote in the session: "point 3 I leave to ask you to review and
